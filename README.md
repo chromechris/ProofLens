@@ -28,29 +28,39 @@ ProofLens therefore never explains the source text directly. Instead:
    every step an "effect" is computed from Lean's goals by fixed rules, with no
    model involved: which facts it added, how the claim changed, whether it
    finished the goal, and whether it worked backwards ("it now suffices to
-   prove…"). The page shows this under each step, and the model is told to
-   agree with it.
-3. **Explain** (`prooflens/explain.py`). For each sub-proof and each reader, a
-   model writes the explanation from the trace. Every sentence cites the steps
-   it describes.
-4. **Audit** (same file), in two layers:
-   - fixed rules, with no model involved: every step is covered, every sentence
-     points at real steps, formulas are valid, no Lean jargon for readers who do
-     not know Lean. A failed rule sends the answer back to the model once for
-     repair;
-   - a second model pass that re-reads each sentence against Lean's goals. What
-     it questions goes back to the writer once; anything still questioned after
-     that is flagged on the page.
+   prove…"). Put in order, these effects are the Exact reading of a sub-proof
+   (next section): one line per step, with no model involved.
+3. **Restate** (`prooflens/explain.py`). The model does not explain the proof
+   from Lean's trace. It is given the lines of the Exact reading of one
+   sub-proof and asked to restate them for one reader, saying for each
+   sentence which lines it restates. (Asked to explain real proofs from the
+   raw trace, the model misread the structure of arguments and was wrong in
+   one sentence in thirteen; see "Tried on real proofs".)
+4. **Check every sentence** (same file), each on its own against the lines it
+   restates:
+   - by fixed rules, with no model involved: a line that works backwards is
+     not told as an established fact; no number appears that the sub-proof
+     does not contain; a variable Lean keeps apart (`n✝` beside `n`) is not
+     merged; formulas are valid; no Lean jargon for readers who do not know
+     Lean;
+   - by a second model request that is shown only the sentence and its lines
+     and reports anything the lines do not say.
+
+   A sentence that fails gets one rewrite. If that fails too, the sentence is
+   dropped and the exact line is shown in its place, as is any line the model
+   left out.
 5. **Render** (`prooflens/render.py`, `viewer.html`). One HTML page: Lean source
    on the left, explanations on the right. Clicking a sentence highlights the
-   Lean it describes and shows the goals Lean reported there.
+   Lean it describes, and shows the exact lines it restates and the goals Lean
+   reported there.
 
 Only proofs Lean fully accepts are explained. Proofs with errors or `sorry` are
 shown but marked and left unexplained.
 
-The explanations are still written by a language model, so they can be wrong.
-What the design guarantees is that a wrong sentence sits next to the Lean goals
-that contradict it.
+So everything on the page is either a line built from Lean's goals by fixed
+rules, or a model-written sentence that passed both checks against such lines.
+The second kind can still be wrong, because the checking model can miss an
+error; that is why each sentence shows the lines it stands for.
 
 ### The Exact reading
 
@@ -264,7 +274,7 @@ loads its maths renderer from the internet). Other commands:
 |---|---|
 | `run FILE --no-explain` | Lean's trace and the page with the Exact reading only, no model |
 | `extract FILE` | only run Lean and save the trace |
-| `show FILE` | print the trace text exactly as the model sees it |
+| `show FILE` | print each sub-proof exactly as the model is shown it |
 | `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem) |
 | `render FILE` | only rebuild the page |
 
@@ -280,6 +290,8 @@ trace, model or prompts changed.
 | `--backend claude` | use the Claude API instead (`pip install anthropic`, set `ANTHROPIC_API_KEY`); more accurate, paid per use |
 
 The environment variables `PROOFLENS_BACKEND` and `PROOFLENS_MODEL` set the defaults.
+`PROOFLENS_NUM_GPU=0` keeps a local model on the processor, for when the
+graphics card is busy; it is many times slower.
 
 ## Tests
 
