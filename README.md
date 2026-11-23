@@ -116,9 +116,8 @@ What this does and does not show:
 - Roughly 98–99% of sentences were judged accurate, and about three per run
   were plainly wrong. That number did not move across four runs and three sets
   of changes, so it looks like the limit of this model, not something more
-  prompt work will fix. Expect the same order of magnitude on similar
-  undergraduate-level proofs; nothing is known yet about longer or
-  research-level ones.
+  prompt work will fix. This holds for these short proofs only: on real
+  proofs from Mathlib the model does several times worse (next section).
 - Which sentences are wrong changes from run to run. The injectivity proof was
   explained correctly in one run and backwards in the next.
 - The larger local model was not better: the same number of major errors on
@@ -133,6 +132,60 @@ What this does and does not show:
 
 To compare models yourself: `python tools/compare_models.py MODEL_A MODEL_B`.
 `--backend claude` (the Claude API) is the untried option for higher accuracy.
+
+### Tried on real proofs
+
+The samples above were written for ProofLens. `tools/realworld.py` takes
+eighteen files written by other people out of the downloaded Mathlib: ten from
+its Archive (IMO problems, two of the "100 theorems") and eight library files
+(factorials, gcd, Bertrand's postulate, sums of four squares, coprimality,
+Cauchy sequences, specific limits).
+
+**Lean and the tree builder.** All eighteen files are checked and read: 314
+proofs, of which 233 have tactic steps (1,660 steps) and 81 are pure terms.
+Getting there took fixes for things no sample had: proofs written as a term
+with tactic blocks inside (66 of the 233), `calc` blocks, tactics run on
+several goals by `<;>`, hypotheses shadowed by `rw … at h`, and the new Lean
+module syntax. As a self-check, all 53,387 hypothesis names shown for these
+files equal the names Lean printed.
+
+**The Exact reading.** For 24 of these proofs (4 to 13 steps each, three of
+them terms) two auditors checked its 306 lines against Lean's raw goals. They
+found no false line and four imprecise ones; three of those shared one cause
+(hypotheses compared by name), since fixed.
+
+**The model-written readings** (`gemma4:12b`) of the same 24 proofs, 668
+sentences, audited the same way by three auditors:
+
+| | Sample proofs (12) | Real proofs (24) |
+|---|---|---|
+| Sentences | 190 | 668 |
+| Plainly wrong ("major") | 3 (1.6%) | 51 (7.6%) |
+| Imprecise ("minor") | 4 | 64 |
+| Proofs with a wrong sentence | 2 | 9 |
+| Proofs the model failed to explain at first | 0 | 3 |
+
+What this shows:
+
+- On real proofs the local model is wrong about five times as often as on the
+  samples. The errors come in clusters: five proofs hold 43 of the 51. Once
+  the model misreads a proof (a case split on `k` taken for an induction on
+  `n`; which of two quantities divides the other; "tends to infinity" read as
+  "tends to 0"), it repeats the misreading for all three readers.
+- Fifteen of the 24 proofs had no wrong sentence.
+- The page's own flags caught 9 of the 51. A sentence without a flag is not
+  thereby checked.
+- The three term proofs were not the problem (no wrong sentence among them).
+- Three proofs first failed with "the answer was cut off": the model fell
+  into a runaway answer and the retry repeated it exactly. Retries now differ
+  from the first attempt, and all three then went through.
+- Each figure is one run, one model, and auditors that are themselves AI
+  models; the eight or so findings they marked as borderline are counted as
+  major here.
+
+So for real proofs, as things stand: read the three model-written readings as
+a guide to what a proof is doing, and the Exact reading (and the goals under
+each step) for what it actually does.
 
 ## Setup
 
