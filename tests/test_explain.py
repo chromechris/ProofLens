@@ -144,6 +144,38 @@ def test_latex_broken_by_json_escapes_is_repaired():
     assert _fix_latex(broken) == r"$p \text{ and } q \to r$, $\frac{a}{b}$, $\rho \beta$, $a \neq b$"
 
 
+def test_calc_link_may_not_be_told_as_the_claim_being_reduced():
+    doc = load("MathlibBasics")
+    thm = next(t for t in doc.theorems if t.name == "abs_mul_le_one")
+    sh = sheet(thm, thm.root, doc.consts)
+    link = next(i for i, line in enumerate(sh.lines, 1) if line["lean"].startswith("|x * y| = |x| * |y|"))
+    assert "link of the calc chain" in sh.lines[link - 1]["text"]
+    wrong = rule_findings(sh, "undergraduate", [item("The claim reduces to $|x| \\cdot |y|$.", link)])
+    assert any("links of a calc chain" in f["problem"] for f in wrong)
+    right = rule_findings(sh, "undergraduate", [item("First, $|x y| = |x| \\cdot |y|$.", link)])
+    assert not any("links of a calc chain" in f["problem"] for f in right)
+
+
+def test_slips_of_form_are_put_right_without_asking_the_model():
+    # LaTeX inside quoted Lean code would be shown letter for letter.
+    assert _fix_latex(r"The tactic `obtain \langle m, hm \rangle := ha` gives $m$.") == \
+        "The tactic `obtain ⟨m, hm⟩ := ha` gives $m$."
+    assert _fix_latex(r"`rw [\leftarrow \text{Nat.add_assoc}, ih]` and `have : a \le b`") == \
+        "`rw [← Nat.add_assoc, ih]` and `have : a ≤ b`"
+    assert _fix_latex(r"`n : \mathbb{N}` and `\foo x`") == r"`n : ℕ` and `\foo x`"  # unknown: left alone
+    # One backslash too many is a line break to LaTeX; mathematics outside code is not touched.
+    assert _fix_latex("Let $n \\\\text{ be } \\le m$.") == r"Let $n \text{ be } \le m$."
+    # A remainder written with the macro for a congruence would display as "n (mod 3)".
+    assert _fix_latex(r"Let $t = n \pmod 3$; then $2^n \equiv 2^{n \pmod 3} \pmod 7$.") == \
+        r"Let $t = n \bmod 3$; then $2^n \equiv 2^{n \bmod 3} \pmod 7$."
+    assert _fix_latex(r"$2^t \equiv 1 \pmod 7 \leftrightarrow n \pmod 3 = 0$ and $c \pmod b < b$") == \
+        r"$2^t \equiv 1 \pmod 7 \leftrightarrow n \bmod 3 = 0$ and $c \bmod b < b$"
+    # The sheet's own labels, copied into a sentence.
+    assert _fix_latex("(inside the step of line 2) [step: rw [h, add_comm]] The claim becomes $b$.") == \
+        "The claim becomes $b$."
+    assert _fix_latex("[step: `exact this hn`] Done; see [step: never closed") == "Done; see [step: never closed"
+
+
 def test_raw_symbols_inside_maths_are_reported():
     doc, thm = and_swap()
     lines = (2, 3, 4, 5)

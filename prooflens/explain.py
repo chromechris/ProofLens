@@ -352,6 +352,9 @@ _INTERMEDIATE_RE = re.compile(r"\b(simplif\w*|reduc\w*)\b[^.$]{0,40}?\bto\b[^.$]
 _BACKWARD_RE = re.compile(
     r"suffic|reduc|remain|enough|need|rewr|replac|transform|becom|chang|equivalent|left to|"
     r"\bgoal|\bclaim|\bto (show|prove|establish|verify|check)\b|\bturns?\b", re.I)
+# Wording that says the claim itself was exchanged for another.
+_REDUCES_RE = re.compile(r"\breduc\w*|\bsuffic\w*|\b(claim|goal)\b[^.$]{0,30}\b(becomes?|is now|turns? into)\b|"
+                         r"\bit remains to\b", re.I)
 # LaTeX commands the page's renderer (KaTeX) displays. A command outside this list
 # is almost always a slip (\rin for \in) and would show as a red error.
 LATEX_COMMANDS = set("""
@@ -402,6 +405,12 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
         found.append("The lines replace the claim by another one (a backward step), and nothing new "
                      "is known yet. Say that it now suffices to prove the new claim; do not say "
                      "that it holds or has been shown.")
+    if about and all("link of the calc chain" in sh.lines[n - 1]["text"] for n in about) \
+            and _REDUCES_RE.search(text):
+        found.append("The lines are links of a calc chain. A link states a relation between two "
+                     "expressions (the left side is the previous link's right side); it does not "
+                     "replace the claim. Say what the link relates, for example \"next, A is "
+                     "equivalent to B\", and do not say that the claim reduces to or becomes something.")
     # Only automation that finishes its goal outright: where a step leaves a goal
     # behind, Lean did record what the claim became, and saying so is fine.
     if steps and all(n.automation and n.is_leaf and not n.focus()[1] for n in steps) \
@@ -475,6 +484,78 @@ def rule_findings(sh: Sheet, audience: str, items: list[dict]) -> list[dict]:
 # One sub-proof, one reader
 # ---------------------------------------------------------------------------
 
+# LaTeX a model writes inside quoted Lean code, where the page shows it letter for letter.
+_CODE_SYMBOLS = {
+    "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ne": "≠", "neq": "≠", "lt": "<", "gt": ">",
+    "langle": "⟨", "rangle": "⟩", "leftarrow": "←", "gets": "←", "rightarrow": "→", "to": "→",
+    "mapsto": "↦", "leftrightarrow": "↔", "iff": "↔", "land": "∧", "wedge": "∧", "lor": "∨",
+    "vee": "∨", "lnot": "¬", "neg": "¬", "forall": "∀", "exists": "∃", "in": "∈", "notin": "∉",
+    "subseteq": "⊆", "subset": "⊂", "cap": "∩", "cup": "∪", "emptyset": "∅", "varnothing": "∅",
+    "mid": "∣", "cdot": "*", "times": "*", "circ": "∘", "sum": "∑", "prod": "∏", "uparrow": "↑",
+    "lambda": "λ", "equiv": "≡", "infty": "∞", "top": "⊤", "bot": "⊥", "vdash": "⊢",
+}
+_CODE_SETS = {"N": "ℕ", "Z": "ℤ", "Q": "ℚ", "R": "ℝ", "C": "ℂ"}
+
+
+def _plain_code(code: str) -> str:
+    """Quoted Lean code with the LaTeX a model slipped into it turned back into Lean's symbols."""
+    if "\\" not in code:
+        return code
+    code = re.sub(r"\\mathbb\{([NZQRC])\}", lambda m: _CODE_SETS[m.group(1)], code)
+    code = re.sub(r"\\(?:text|mathrm|operatorname)\{([^{}]*)\}", r"\1", code)
+    code = re.sub(r"\\([A-Za-z]+) ?", lambda m: _CODE_SYMBOLS[m.group(1)] + " " if m.group(1) in _CODE_SYMBOLS
+                  else m.group(0), code)
+    return re.sub(r"\s+([⟩,)\]])", r"\1", re.sub(r"([⟨(\[])\s+", r"\1", code)).strip()
+
+
+_PMOD_BOUNDARY = {"\\le", "\\leq", "\\ge", "\\geq", "\\ne", "\\neq", "\\lt", "\\gt", "\\leftrightarrow",
+                  "\\iff", "\\to", "\\implies", "\\rightarrow", "\\Rightarrow", "\\land", "\\lor", "\\mid",
+                  "=", "<", ">", ","}
+
+
+def _remainders(math: str) -> str:
+    """`n \\pmod 3` displays as "n (mod 3)", the notation for a congruence. Where no
+    \\equiv stands before it in the same relation it is Lean's remainder `n % 3`, so
+    write it with \\bmod, which displays as "n mod 3"."""
+    def is_congruence(prefix: str) -> bool:
+        depth = 0
+        for token in reversed(re.findall(r"\\[A-Za-z]+|[{}()=<>,]", prefix)):
+            if token in "})":
+                depth += 1
+            elif token in "{(":
+                if depth == 0:
+                    return False  # the remainder sits inside this group, e.g. an exponent
+                depth -= 1
+            elif depth == 0 and token == "\\equiv":
+                return True
+            elif depth == 0 and token in _PMOD_BOUNDARY:
+                return False
+        return False
+
+    out, last = [], 0
+    for m in re.finditer(r"\\pmod(?![A-Za-z])", math):
+        out.append(math[last:m.start()])
+        out.append("\\pmod" if is_congruence(math[:m.start()]) else "\\bmod")
+        last = m.end()
+    return "".join(out) + math[last:]
+
+
+def _drop_step_labels(text: str) -> str:
+    """Remove the sheet's own labels where a model copies them into a sentence:
+    "(inside the step of line 2)" and "[step: rw [h]]" (brackets may nest)."""
+    text = re.sub(r"\(inside the step of line \d+\)\s*", "", text, flags=re.I)
+    while (at := text.find("[step:")) >= 0:
+        depth, end = 0, at
+        for end in range(at, len(text)):
+            depth += (text[end] == "[") - (text[end] == "]")
+            if depth == 0:
+                break
+        if depth:  # never closed: leave the rest alone
+            break
+        text = text[:at] + text[end + 1:].lstrip()
+    return text
+
+
 def _fix_latex(text: str) -> str:
     """Undo a JSON accident: a model that writes "\\text" or "\\frac" with a single
     backslash has it read as a tab or form feed followed by "ext" or "rac"."""
@@ -482,8 +563,13 @@ def _fix_latex(text: str) -> str:
         text = text.replace(char, "\\" + letter)
     # The same for "\\nu", "\\neq" and friends, which turn into a line break inside maths.
     text = _MATH_RE.sub(lambda m: re.sub(r"\n(?=[a-z])", r"\\n", m.group(0)), text)
-    # Step ids belong in "lines"; a model sometimes echoes them into the prose.
+    # The opposite accident: one backslash too many ("\\\\text"), a line break to LaTeX.
+    text = _MATH_RE.sub(lambda m: re.sub(r"\\\\(?=[A-Za-z])", r"\\", m.group(0)), text)
+    text = _MATH_RE.sub(lambda m: _remainders(m.group(0)), text)
+    # Step ids belong in "lines"; a model sometimes echoes them, or the sheet's labels, into the prose.
     text = re.sub(r"\s*[\[(]t\d+(?:\.\d+)*[\])]", "", text)
+    text = _drop_step_labels(text)
+    text = re.sub(r"`([^`\n]+)`", lambda m: "`" + _plain_code(m.group(1)) + "`", text)
     return " ".join(text.split())
 
 

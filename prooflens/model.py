@@ -224,6 +224,21 @@ class Node:
         own, produced, _ = self.focus()
         return own[0] if len(own) == 1 and not produced else None
 
+    def link_goal(self) -> dict | None:
+        """For a link of a calc chain justified by a tactic block and nothing else
+        (`_ = c := by ...`): the goal Lean records for that block, which is the relation
+        the link states. None where the block is only part of the justification, since
+        its goal is then some side condition and not the link."""
+        if not (self.synthetic and self.children):
+            return None
+        first, last = self.children[0], self.children[-1]
+        at = self.text.find(first.text)
+        if at < 0 or not re.search(r":=\s*(by\s*)?$", self.text[:at]) \
+                or not self.text.rstrip().endswith(last.text.rstrip()):
+            return None
+        acted = [] if first.no_change or not first.goals_before else first.focus()[0]
+        return acted[0] if len(acted) == 1 else None
+
     def exact(self, base: dict | None = None) -> list[dict]:
         """This sub-proof read out step by step, built from Lean's goals by the fixed
         rules of `effect` alone. No model writes or rewords any of it, so it is stiff,
@@ -268,7 +283,11 @@ class Node:
             goal = None
             if c.synthetic:
                 body = "one link of the calc chain, as the author wrote it"
-                if not c.children:
+                link = c.link_goal()
+                if link:
+                    # Without this a reader has to work out what `_ ↔ t = 0` stands for.
+                    body += f"; the steps written for it prove `{_one_line(link['target'])}`"
+                elif not c.children:
                     body += "; Lean records no goals for it"
                 prefix = ""
             else:
