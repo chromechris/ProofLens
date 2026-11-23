@@ -8,6 +8,8 @@ Lean, the tree builder and the Exact reading make of them:
     python tools/realworld.py Imo1964Q1    # only files whose name contains this
     python tools/realworld.py --reuse      # keep the traces, rebuild only the readings
     python tools/realworld.py --explain    # have the model explain the proofs in SELECTION
+                                           #   --samples: the two sample files as well
+                                           #   --share-gpu: wait while another program uses the card
     python tools/realworld.py --bundle     # write audit bundles for SELECTION
 
 Copies go to build/realworld/, next to each file's trace and a text dump of its
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -101,14 +104,90 @@ def load(name: str):
     return build_document(trace, (OUT / f"{name}.lean").read_text(encoding="utf-8"))
 
 
+def gpu_used_mb() -> int | None:
+    """Graphics memory in use, by anyone; None where that cannot be asked."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=20).stdout
+        return int(out.split()[0])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+
+
+class Polite:
+    """A backend that shares the graphics card: it starts only when nobody else is
+    using the card, and when someone else starts, it unloads its model and waits."""
+    IDLE_MB = 3500  # the card counts as free below this
+    CALM_SECONDS = 60  # ... for this long
+    HEADROOM_MB = 3000  # others may use this much beside our model before we yield
+
+    def __init__(self, backend):
+        self.backend = backend
+        self.with_us: int | None = None  # memory in use when only our model is loaded
+
+    def __getattr__(self, name):
+        return getattr(self.backend, name)
+
+    def _wait_until_free(self) -> None:
+        try:  # our own model, left loaded by an earlier run, must not look like someone else
+            self.backend._request("/api/generate", {"model": self.backend.model, "keep_alive": 0})
+        except Exception:  # noqa: BLE001  (not loaded, or Ollama not up yet: nothing to unload)
+            pass
+        calm, told = 0, False
+        while calm < self.CALM_SECONDS:
+            used = gpu_used_mb()
+            if used is None:
+                return
+            calm = calm + 5 if used < self.IDLE_MB else 0
+            if calm == 0 and not told:
+                print(f"    (graphics card in use by another program, waiting; {time.strftime('%H:%M')})", flush=True)
+                told = True
+            time.sleep(5)
+        if told:
+            print(f"    (graphics card free, continuing; {time.strftime('%H:%M')})", flush=True)
+
+    def complete(self, *args, **kwargs):
+        used = gpu_used_mb()
+        if used is not None:
+            if self.with_us is None:
+                self._wait_until_free()
+            elif used > self.with_us + self.HEADROOM_MB:
+                # Someone else has started: give the card back before asking for anything.
+                self.with_us = None
+                self._wait_until_free()
+        reply = self.backend.complete(*args, **kwargs)
+        if self.with_us is None:
+            self.with_us = gpu_used_mb()
+        return reply
+
+
+def explain_samples(backend) -> None:
+    """The two sample files, into build/ where the command line keeps them."""
+    from prooflens.explain import explain_document
+    from prooflens.render import render
+
+    for stem in ("Basics", "MathlibBasics"):
+        trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
+        doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
+        print(f"== {stem}", flush=True)
+        result = explain_document(doc, ROOT / "build" / f"{stem}.explanations.json", backend)
+        render(doc, result, ROOT / "build" / f"{stem}.html")
+
+
 def explain_selection() -> None:
-    """Have the model explain the proofs in SELECTION (traces must exist already)."""
+    """Have the model explain the proofs in SELECTION (traces must exist already).
+    With --samples the two sample files are explained first; with --share-gpu the run
+    keeps out of the way of any other program using the graphics card."""
     from prooflens.backends import make_backend
     from prooflens.explain import explain_document
     from prooflens.render import render
 
     backend = make_backend(None, None, False)
+    if "--share-gpu" in sys.argv:
+        backend = Polite(backend)
     started = time.time()
+    if "--samples" in sys.argv:
+        explain_samples(backend)
     named = [a for a in sys.argv[1:] if not a.startswith("--")]  # only these proofs, if given
     for name, wanted in SELECTION.items():
         wanted = [w for w in wanted if not named or w in named]
@@ -132,14 +211,19 @@ def audit_bundles(per_bundle: int = 5) -> None:
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    blocks = []
-    for name, wanted in SELECTION.items():
-        doc = load(name)
+    sources = [(name, wanted, load(name), OUT / f"{name}.explanations.json")
+               for name, wanted in SELECTION.items()]
+    for stem in ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
+        trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
+        doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
+        sources.append((stem, None, doc, ROOT / "build" / f"{stem}.explanations.json"))
+    blocks, sample_blocks = [], []
+    for name, wanted, doc, saved_path in sources:
         saved = {}
-        if (OUT / f"{name}.explanations.json").exists():
-            saved = json.loads((OUT / f"{name}.explanations.json").read_text(encoding="utf-8"))["theorems"]
+        if saved_path.exists():
+            saved = json.loads(saved_path.read_text(encoding="utf-8"))["theorems"]
         for thm in doc.theorems:
-            if thm.name not in wanted:
+            if (thm.name not in wanted) if wanted is not None else (thm.id not in saved):
                 continue
             out = ["=" * 100, f"THEOREM {thm.name}   (file {name}.lean)", "LEAN SOURCE:",
                    doc.source.slice(thm.start, thm.end), ""]
@@ -179,13 +263,19 @@ def audit_bundles(per_bundle: int = 5) -> None:
                     for aud in AUDIENCES:
                         out.append(f"  -- part {sub_id}, reader: {aud}")
                         for item in sub[aud]:
+                            if item.get("exact"):  # a line of the Exact reading, audited above
+                                out.append(f"       (here the page shows the exact line about {item['steps'][0]})")
+                                continue
                             k += 1
                             out.append(f"  M{k} [{', '.join(item['steps'])}] {item['text']}")
-            blocks.append("\n".join(out) + "\n")
+            (blocks if wanted is not None else sample_blocks).append("\n".join(out) + "\n")
     folder = OUT / "audit"
     folder.mkdir(exist_ok=True)
-    for old in folder.glob("bundle_*.txt"):
+    for old in folder.glob("*.txt"):
         old.unlink()
+    path = folder / "samples.txt"
+    path.write_text("\n".join(sample_blocks), encoding="utf-8")
+    print(path, f"{path.stat().st_size // 1024} KB, {len(sample_blocks)} proofs")
     for i in range(0, len(blocks), per_bundle):
         path = folder / f"bundle_{i // per_bundle + 1}.txt"
         path.write_text("\n".join(blocks[i:i + per_bundle]), encoding="utf-8")

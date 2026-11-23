@@ -188,7 +188,8 @@ function draw() {
     if (job.state === 'done' && job.summary) {
       const s = job.summary;
       summary = '  ·  ' + s.explained + ' of ' + s.proofs + ' proofs explained' +
-        (s.flagged ? ', ' + s.flagged + ' flagged by the audit' : '');
+        (s.flagged ? ', ' + s.flagged + ' sentence' + (s.flagged === 1 ? '' : 's') +
+          ' replaced by Lean\'s exact line' : '');
     }
     $('file').append(b, summary + '  ·  ' + job.file);
     $('file').title = job.file;

@@ -19,7 +19,7 @@ SAMPLE = ROOT / "examples" / "Basics.lean"
 
 
 class FakeModel:
-    """Answers every request with one item citing every step it was asked to cover."""
+    """Answers every request with one item for each line it was asked to restate."""
     name = "fake model"
     cache_key = "fake"
 
@@ -43,10 +43,10 @@ class FakeModel:
         if self.cut_off and context.startswith(f"THEOREM {self.cut_off}\n"):
             raise AnswerError("the answer was cut off")
         if schema is REVIEW_SCHEMA:
-            return {"reviews": []}
-        task = turns[0]["content"]
-        steps = re.findall(r"^- \[(t[\d.]+)\]", task, flags=re.M)
-        return {"title": "A fake title", "items": [{"text": "Everything follows.", "steps": steps}]}
+            return {"says": "", "check": "", "verdict": "supported", "problem": ""}
+        lines = re.findall(r"^(\d+)\. (?:\(inside[^)]*\) )?\[step:", context, flags=re.M)
+        return {"title": "A fake title",
+                "items": [{"lines": [int(n)], "text": "It remains to check this."} for n in lines]}
 
 
 @pytest.fixture
@@ -102,20 +102,25 @@ def test_model_failure_still_shows_what_lean_produced(controller):
     assert "zero_add" in page and '"pending": false' in page
 
 
-def test_one_proof_the_model_cannot_finish_does_not_stop_the_others(controller):
+def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     controller.model = FakeModel(cut_off="and_swap")
     job = run(controller)
     assert job["state"] == "done" and job["done"] == 5
-    assert job["summary"]["explained"] == 4
+    # 3 readers x 4 lines of and_swap, each shown exactly; the other proofs are untouched.
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 12, "skipped": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
         controller.page.read_text(encoding="utf-8"), re.S).group(1))
-    assert data["failed"] == {"t1": "the answer was cut off"}
-    assert set(data["explanations"]) == {"t0", "t2", "t3", "t4"}
+    assert data["failed"] == {}
+    swap = data["explanations"]["t1"]
+    assert all(it["exact"] for aud in ("mathematician", "lean_learner", "undergraduate")
+               for it in swap["subproofs"]["t1"][aud])
+    assert "no usable answer" in swap["findings"][0]["problem"]
+    assert not any(e["findings"] for tid, e in data["explanations"].items() if tid != "t1")
 
-    controller.model = FakeModel()  # next time the model manages: only that proof is redone
-    job = run(controller)
-    assert job["summary"]["explained"] == 5 and controller.model.calls == 6  # 3 readers x (write + review)
+    controller.model = FakeModel()  # asked to explain again, only then is the model tried anew
+    job = run(controller, force=True)
+    assert job["summary"]["flagged"] == 0
 
 
 def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkeypatch):
@@ -124,7 +129,7 @@ def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkey
     for tactic in trace["tactics"]:  # the first proof now has different goals
         if tactic["cmd"] == 1:
             for goal in tactic["goalsBefore"]:
-                goal["pretty"] = goal["pretty"].replace("0 + n = n", "n + 0 = n")
+                goal["target"] = goal["target"].replace("0 + n = n", "n + 0 = n")
     monkeypatch.setattr(app_module, "extract", lambda lean_file, trace_path, env=None: trace)
     controller.model = FakeModel(fail=True)
     run(controller)

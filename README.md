@@ -28,29 +28,41 @@ ProofLens therefore never explains the source text directly. Instead:
    every step an "effect" is computed from Lean's goals by fixed rules, with no
    model involved: which facts it added, how the claim changed, whether it
    finished the goal, and whether it worked backwards ("it now suffices to
-   prove…"). The page shows this under each step, and the model is told to
-   agree with it.
-3. **Explain** (`prooflens/explain.py`). For each sub-proof and each reader, a
-   model writes the explanation from the trace. Every sentence cites the steps
-   it describes.
-4. **Audit** (same file), in two layers:
-   - fixed rules, with no model involved: every step is covered, every sentence
-     points at real steps, formulas are valid, no Lean jargon for readers who do
-     not know Lean. A failed rule sends the answer back to the model once for
-     repair;
-   - a second model pass that re-reads each sentence against Lean's goals. What
-     it questions goes back to the writer once; anything still questioned after
-     that is flagged on the page.
+   prove…"). Put in order, these effects are the Exact reading of a sub-proof
+   (next section): one line per step, with no model involved.
+3. **Restate** (`prooflens/explain.py`). The model does not explain the proof
+   from Lean's trace. It is given the lines of the Exact reading of one
+   sub-proof and asked to restate them for one reader, saying for each
+   sentence which lines it restates. (Asked to explain real proofs from the
+   raw trace, the model misread the structure of arguments and was wrong in
+   one sentence in thirteen; see "Tried on real proofs".)
+4. **Check every sentence** (same file), each on its own against the lines it
+   restates:
+   - by fixed rules, with no model involved: a line that works backwards is
+     not told as an established fact; a link of a `calc` chain is not told as
+     the claim being reduced; no number appears that the sub-proof does not
+     contain; a variable Lean keeps apart (`n✝` beside `n`) is not merged;
+     formulas are valid; no Lean jargon for readers who do not know Lean;
+   - by a second model request that is shown only the sentence and its lines
+     and reports anything the lines do not say.
+
+   A sentence that fails gets one rewrite. If that fails too, the sentence is
+   dropped and the exact line is shown in its place, as is any line the model
+   left out. The same happens when the model gives no usable answer at all
+   (cut off, or not in the form asked for): the lines that answer was needed
+   for are shown exactly, and the rest of the proof keeps its sentences.
 5. **Render** (`prooflens/render.py`, `viewer.html`). One HTML page: Lean source
    on the left, explanations on the right. Clicking a sentence highlights the
-   Lean it describes and shows the goals Lean reported there.
+   Lean it describes, and shows the exact lines it restates and the goals Lean
+   reported there.
 
 Only proofs Lean fully accepts are explained. Proofs with errors or `sorry` are
 shown but marked and left unexplained.
 
-The explanations are still written by a language model, so they can be wrong.
-What the design guarantees is that a wrong sentence sits next to the Lean goals
-that contradict it.
+So everything on the page is either a line built from Lean's goals by fixed
+rules, or a model-written sentence that passed both checks against such lines.
+The second kind can still be wrong, because the checking model can miss an
+error; that is why each sentence shows the lines it stands for.
 
 ### The Exact reading
 
@@ -109,15 +121,25 @@ attached to the wrong step, or Lean jargon shown to a non-Lean reader.
 | `gemma4:12b`, before effect lines | 12 of 12 | 204 | 3 | 3 | 32 |
 | `gpt-oss:20b`, before effect lines | 10 of 12 audited | 146 | 3 | 25 | 57 |
 | `gemma4:12b`, with effect lines | 12 of 12 | 195 | 3 | 0 | 32 |
-| `gemma4:12b`, effect lines plus the automation rule (current) | 12 of 12 | 190 | 3 | 4 | 31 |
+| `gemma4:12b`, effect lines plus the automation rule | 12 of 12 | 190 | 3 | 4 | 31 |
+| `gemma4:12b`, restating the Exact reading, every sentence checked (current) | 12 of 12 | 185 | 1 | 20 | not timed separately |
 
-What this does and does not show:
+The first four rows are the earlier design, in which the model explained each
+proof from Lean's trace. What they show, and what the last row adds:
 
 - Roughly 98–99% of sentences were judged accurate, and about three per run
   were plainly wrong. That number did not move across four runs and three sets
-  of changes, so it looks like the limit of this model, not something more
-  prompt work will fix. This holds for these short proofs only: on real
-  proofs from Mathlib the model does several times worse (next section).
+  of changes, so it looked like the limit of this model, not something more
+  prompt work would fix. This holds for these short proofs only: on real
+  proofs from Mathlib the model did several times worse (next section).
+- The current design (last row) had one wrong sentence, and showed the exact
+  line in place of a sentence 13 times. Nine of its 20 minor findings were
+  slips of form (LaTeX inside quoted Lean code, a doubled backslash, a label
+  copied from the model's input), which are now put right by code, as is a
+  remainder `n % 3` written in the notation of a congruence. It is
+  slower, because every sentence gets its own check: the samples and the 24
+  real proofs of the next section together took 71 minutes, about two
+  minutes a proof.
 - Which sentences are wrong changes from run to run. The injectivity proof was
   explained correctly in one run and backwards in the next.
 - The larger local model was not better: the same number of major errors on
@@ -126,9 +148,9 @@ What this does and does not show:
   differences of one or two errors between rows are within the noise.
 - The auditor is itself an AI model. Two of its findings were checked by hand and
   were real errors; the rest were not individually verified.
-- The model's own review step did not flag most of the major errors. Treat a
-  flag as "check this against the goals", and the absence of a flag as weaker
-  than it looks. The computed "effect" under each step is the dependable part.
+- In the earlier design the model's own review step did not flag most of the
+  major errors. A model check passing is weaker than it looks; the computed
+  "effect" under each step is the dependable part.
 
 To compare models yourself: `python tools/compare_models.py MODEL_A MODEL_B`.
 `--backend claude` (the Claude API) is the untried option for higher accuracy.
@@ -154,38 +176,64 @@ them terms) two auditors checked its 306 lines against Lean's raw goals. They
 found no false line and four imprecise ones; three of those shared one cause
 (hypotheses compared by name), since fixed.
 
-**The model-written readings** (`gemma4:12b`) of the same 24 proofs, 668
-sentences, audited the same way by three auditors:
+**The model-written readings** (`gemma4:12b`) of the same 24 proofs, audited
+the same way, under both designs. "Earlier" is the model explaining from
+Lean's trace; "current" is the model restating the Exact reading with every
+sentence checked on its own:
 
-| | Sample proofs (12) | Real proofs (24) |
+| Real proofs (24) | Earlier design | Current design |
 |---|---|---|
-| Sentences | 190 | 668 |
-| Plainly wrong ("major") | 3 (1.6%) | 51 (7.6%) |
-| Imprecise ("minor") | 4 | 64 |
-| Proofs with a wrong sentence | 2 | 9 |
-| Proofs the model failed to explain at first | 0 | 3 |
+| Model-written sentences | 668 | 617 |
+| Plainly wrong ("major") | 51 (7.6%) | 23 (3.7%) |
+| Imprecise ("minor") | 64 | 91 |
+| Exact line shown in place of a sentence | none | 98 |
+| Proofs with a wrong sentence | 9 | 11 |
+| Worst proof | 12 wrong sentences | 6 wrong sentences |
+| Proofs the model failed to explain at first | 3 | 1 |
 
 What this shows:
 
-- On real proofs the local model is wrong about five times as often as on the
-  samples. The errors come in clusters: five proofs hold 43 of the 51. Once
-  the model misreads a proof (a case split on `k` taken for an induction on
-  `n`; which of two quantities divides the other; "tends to infinity" read as
-  "tends to 0"), it repeats the misreading for all three readers.
-- Fifteen of the 24 proofs had no wrong sentence.
-- The page's own flags caught 9 of the 51. A sentence without a flag is not
-  thereby checked.
-- The two term proofs were not the problem (no wrong sentence in either).
-- Three proofs first failed with "the answer was cut off": the model fell
-  into a runaway answer and the retry repeated it exactly. Retries now differ
-  from the first attempt, and all three then went through.
+- The current design halves the plainly wrong sentences and no longer has
+  whole proofs told wrongly. In the earlier design five proofs held 43 of the
+  51 errors: once the model misread a proof (a case split on `k` taken for an
+  induction on `n`; which of two quantities divides the other), it repeated
+  the misreading for all three readers. The proof it got most wrong (12
+  sentences) now has one wrong sentence.
+- It does not remove them. What is left is spread thinner, over more proofs,
+  and is mostly Lean read wrongly in a single line that the checking model
+  then let through: `Tendsto … atTop atTop` told as "converges" and as "tends
+  to 0" (four sentences), an induction on the hypothesis `n < m` told as
+  induction on `n`, an induction hypothesis given a "for all" it does not
+  have.
+- Six of the 23 were one mistake in one proof: links of a `calc` chain of
+  equivalences told as "the claim reduces to …". The Exact line for such a
+  link did not say what the link proves. It now does where Lean records it,
+  and a rule rejects that wording. That proof was then explained and audited
+  again: 44 sentences, none wrong. Counting it, the readings as they now
+  stand have 17 known wrong sentences in 619 (2.7%), in ten proofs.
+- One sentence in seven (98 of 715) was replaced by the exact line. Some of
+  those replacements were unnecessary: the checking model also rejects
+  correct sentences (for instance "this is the assumption" for a step that
+  closes the goal with a hypothesis).
+- Minor findings went up, not down. The model now stays close to the Exact
+  lines and so carries Lean's notation into the readings for people who do
+  not read Lean (`Tendsto`, `atTop`, `n.descFactorial k`, `False` for a
+  contradiction). About a fifth of the minor findings were slips of form
+  that code now puts right.
+- The two term proofs were not the problem (no wrong sentence in either,
+  under either design).
+- One proof first failed with "the answer was cut off". A failed answer now
+  costs only the sentences that needed it, not the proof.
 - Each figure is one run, one model, and auditors that are themselves AI
-  models; the eight or so findings they marked as borderline are counted as
-  major here.
+  models; findings they marked as borderline are counted as major here. The
+  two designs were audited with the same instructions, by different auditor
+  runs.
 
-So for real proofs, as things stand: read the three model-written readings as
-a guide to what a proof is doing, and the Exact reading (and the goals under
-each step) for what it actually does.
+So for real proofs, as things stand: about one model-written sentence in 35 is
+still wrong, and nothing on the page marks which. Read the three
+model-written readings as a guide to what a proof is doing, click a sentence
+to see the exact lines it stands for, and rely on the Exact reading (and the
+goals under each step) for what the proof actually does.
 
 ## Setup
 
@@ -264,7 +312,7 @@ loads its maths renderer from the internet). Other commands:
 |---|---|
 | `run FILE --no-explain` | Lean's trace and the page with the Exact reading only, no model |
 | `extract FILE` | only run Lean and save the trace |
-| `show FILE` | print the trace text exactly as the model sees it |
+| `show FILE` | print each sub-proof exactly as the model is shown it |
 | `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem) |
 | `render FILE` | only rebuild the page |
 
@@ -280,6 +328,8 @@ trace, model or prompts changed.
 | `--backend claude` | use the Claude API instead (`pip install anthropic`, set `ANTHROPIC_API_KEY`); more accurate, paid per use |
 
 The environment variables `PROOFLENS_BACKEND` and `PROOFLENS_MODEL` set the defaults.
+`PROOFLENS_NUM_GPU=0` keeps a local model on the processor, for when the
+graphics card is busy; it is many times slower.
 
 ## Tests
 
@@ -306,7 +356,9 @@ what Lean, the tree builder and the Exact reading make of them.
   with its own goal, and marked as not being the whole argument: Lean records
   no goals for the term that combines the blocks. About a quarter of the real
   Mathlib proofs tried are of this kind.
-- In a `calc` chain, only the steps justified by tactics (`:= by …`) have goals
-  recorded; a step justified by a bare lemma name is shown as text.
+- In a `calc` chain, only the links justified by tactics (`:= by …`) have goals
+  recorded. For those the Exact reading states the relation the link proves
+  (a link written `_ ↔ t = 0` does not say what stands on its left); a link
+  justified by a bare lemma name is shown as the author wrote it.
 - Automation (`simp`, `omega`, ...) is described by what it proved, not how:
   Lean does not record its internal reasoning in a readable form.

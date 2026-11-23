@@ -8,7 +8,7 @@ Lean changes, regenerate it:
 import json
 from pathlib import Path
 
-from prooflens.explain import trace_text
+from prooflens.explain import sheet
 from prooflens.model import Node, build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -179,9 +179,18 @@ def test_exact_reading_of_nested_parts_and_calc_links():
     lines = reading(calc.root)
     assert (1, "|x * y| = |x| * |y| := abs_mul x y",
             "One link of the calc chain, as the author wrote it; Lean records no goals for it.") in lines
-    assert lines[-2] == (1, "_ = 1 :=", "One link of the calc chain, as the author wrote it. The steps inside it:")
+    # A link written `_ = 1` does not say what it relates; the goal of its block does.
+    assert lines[-2] == (1, "_ = 1 :=", "One link of the calc chain, as the author wrote it; the steps "
+                                        "written for it prove `1 * 1 = 1`. The steps inside it:")
     assert lines[-1] == (2, "norm_num", "Proves `1 * 1 = 1` outright; Lean records no intermediate steps for it.")
     assert reading(calc.nodes()["t4.1.2"])[0][2].endswith("To prove: `|x| * |y| ≤ 1 * 1`.")
+    assert "the steps written for it prove `|x| * |y| ≤ 1 * 1` (its steps" in lines[-3][2]
+    # Where the block is only an argument of the justification, its goal is a side
+    # condition, not the link, and nothing is claimed.
+    link = calc.nodes()["t4.1.3"]
+    assert link.link_goal()["target"] == "1 * 1 = 1"
+    link.text = link.text.replace(":= by", ":= congrArg id (by") + ")"
+    assert link.link_goal() is None
 
 
 def span(l1, c1, l2, c2):
@@ -224,7 +233,7 @@ def test_term_with_tactic_blocks_is_not_read_as_a_tactic_proof():
         (0, "", "Given `n : Nat`. To prove: `0 + n = n`."),
         (0, "omega", "Proves `0 + n = n` outright; Lean records no intermediate steps for it."),
     ]
-    assert "NOT the theorem" in trace_text(thm, {})  # the model is told the same
+    assert "not the whole argument" in sheet(thm, thm.root, {}).text  # the model is told the same
 
 
 def test_one_by_block_is_a_tactic_proof_and_old_traces_are_read_as_before():
@@ -351,8 +360,8 @@ def test_mathlib_plumbing_is_kept_out_of_lemma_lists():
     assert intro.head == "intro x y hxy" and intro.is_leaf  # one step, not one per name
 
 
-def test_trace_text_shows_lean_goals():
+def test_sheet_gives_the_statements_of_the_lemmas_a_part_names():
     doc = load()
-    text = trace_text(doc.theorems[2], doc.consts)
-    assert "⊢ ∃ k, a + b = 2 * k" in text
+    text = sheet(doc.theorems[2], doc.theorems[2].root, doc.consts).text  # even_add_even
+    assert "To prove: `∃ k, a + b = 2 * k`." in text
     assert "Nat.mul_add : " in text

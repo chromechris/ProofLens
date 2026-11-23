@@ -4,7 +4,7 @@
   python -m prooflens extract FILE.lean             Lean -> build/FILE.trace.json
   python -m prooflens explain FILE.lean             trace -> build/FILE.explanations.json
   python -m prooflens render FILE.lean              trace (+ explanations) -> build/FILE.html
-  python -m prooflens show FILE.lean                print the trace text the model would see
+  python -m prooflens show FILE.lean                print each part exactly as the model is shown it
   python -m prooflens setup-mathlib                 download Mathlib (once, several GB)
 
 Explanations are written by a local model through Ollama unless you pass
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from .backends import BackendError, make_backend
-from .explain import ExplainError, explain_document, trace_text, valid_cached
+from .explain import ExplainError, explain_document, sheet, valid_cached
 from .extract import ExtractError, MathlibNeeded, extract, mathlib_dir, setup_mathlib
 from .model import build_document
 from .render import render
@@ -92,8 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "show":
             for t in doc.theorems:
-                if t.root:
-                    print(trace_text(t, doc.consts), end="\n\n" + "=" * 78 + "\n\n")
+                for sub in t.subproofs():
+                    print(sheet(t, sub, doc.consts).text, end="\n\n" + "=" * 78 + "\n\n")
             return 0
 
         if args.command == "explain" or (args.command == "run" and not args.no_explain):
