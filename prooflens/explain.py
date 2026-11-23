@@ -535,17 +535,27 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     system = system_prompt(audience)
     turns = [{"role": "user", "content": EXPLAIN_TASK.format(id=sub.id, last=len(sh.lines))}]
 
-    answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh)
-    problems = rule_findings(sh, audience, answer["items"])
+    # An answer the model fails to give (cut off, or not what was asked for) costs only
+    # the sentences that depended on it: those lines are shown exactly instead. One bad
+    # answer must not lose the reading of the whole proof.
+    unusable = ""
+    try:
+        answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh)
+    except AnswerError as e:
+        answer, unusable = {"title": "", "items": []}, f"The model gave no usable answer for this part ({e})."
+    problems = rule_findings(sh, audience, answer["items"]) if not unusable else []
     if problems:
         # One chance to repair, as a whole, what the rule checks caught.
         described = "\n".join(
             f"- {'Item ' + str(p['item']) + ': ' if p['item'] else ''}{p['problem']}" for p in problems)
-        repaired = _clean(backend.complete(system, sh.text, turns + [
-            {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
-            {"role": "user", "content": REPAIR_TASK.format(problems=described)},
-        ], ANSWER_SCHEMA), sh)
-        if len(rule_findings(sh, audience, repaired["items"])) <= len(problems):
+        try:
+            repaired = _clean(backend.complete(system, sh.text, turns + [
+                {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
+                {"role": "user", "content": REPAIR_TASK.format(problems=described)},
+            ], ANSWER_SCHEMA), sh)
+        except AnswerError:
+            repaired = None
+        if repaired and len(rule_findings(sh, audience, repaired["items"])) <= len(problems):
             answer = repaired
 
     def check(item: dict) -> tuple[str, str]:
@@ -553,7 +563,10 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
         by_rule = sentence_problems(sh, audience, item)
         if by_rule:
             return " ".join(by_rule), "rule"
-        doubt = review_sentence(backend, sh, item)
+        try:
+            doubt = review_sentence(backend, sh, item)
+        except AnswerError as e:
+            return f"This sentence could not be checked ({e}).", "rule"
         return (doubt, "model") if doubt else ("", "")
 
     kept: list[tuple[int, dict]] = []  # (first line, item), sentences and exact lines alike
@@ -564,10 +577,13 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
         problem, source = check(item)
         if problem and item["lines"]:
             # One rewrite of just this sentence, told what was wrong with it.
-            reply = backend.complete(
-                "\n".join([BASE, READERS[audience], "", REWRITE_FORMAT]), sh.text,
-                [{"role": "user", "content": REWRITE_TASK.format(
-                    lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
+            try:
+                reply = backend.complete(
+                    "\n".join([BASE, READERS[audience], "", REWRITE_FORMAT]), sh.text,
+                    [{"role": "user", "content": REWRITE_TASK.format(
+                        lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
+            except AnswerError:
+                reply = {}
             again = {"lines": item["lines"], "text": _fix_latex(str(reply.get("text", "")))}
             if again["text"] and not check(again)[0]:
                 item, problem = again, ""
@@ -589,7 +605,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     for position, item in enumerate(items, 1):
         if item.get("exact"):
             why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1),
-                       ("The model left this line out.", "rule"))
+                       (unusable or "The model left this line out.", "rule"))
             findings.append({"item": position, "problem": why[0], "source": why[1]})
     return {"title": answer["title"], "items": items}, findings
 

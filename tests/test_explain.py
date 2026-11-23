@@ -298,6 +298,32 @@ def test_line_the_model_leaves_out_is_shown_as_the_exact_line():
     assert findings == [{"item": n, "problem": "The model left this line out.", "source": "rule"} for n in (3, 4)]
 
 
+def test_unusable_answer_costs_only_the_sentences_that_needed_it():
+    from prooflens.backends import AnswerError
+    doc, thm = and_swap()
+    cut_off = AnswerError("some-model: the answer was cut off")
+
+    class Failing(ScriptedModel):
+        def complete(self, *args):
+            reply = super().complete(*args)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    # No answer at all for the part: every line is shown exactly, and the page says why.
+    answer, findings = explain_subproof(Failing([cut_off]), thm, thm.root, "mathematician", doc.consts)
+    assert [it.get("exact") for it in answer["items"]] == [True] * 4
+    assert all("no usable answer" in f["problem"] and "cut off" in f["problem"] for f in findings)
+
+    # A check that cannot be made counts as a failed check; a rewrite that fails changes nothing.
+    good = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
+                                       item("Prove each half from it.", 3, 4, 5)]}
+    answer, findings = explain_subproof(Failing([good, cut_off, cut_off, OK]), thm, thm.root,
+                                        "mathematician", doc.consts)
+    assert [it.get("exact", False) for it in answer["items"]] == [True, False]
+    assert "could not be checked" in findings[0]["problem"] and len(findings) == 1
+
+
 def test_rule_failure_needs_no_review_and_the_rewrite_is_checked_by_both():
     doc = load("MathlibBasics")
     thm = next(t for t in doc.theorems if t.name == "injective_comp'")

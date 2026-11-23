@@ -129,6 +129,10 @@ class Polite:
         return getattr(self.backend, name)
 
     def _wait_until_free(self) -> None:
+        try:  # our own model, left loaded by an earlier run, must not look like someone else
+            self.backend._request("/api/generate", {"model": self.backend.model, "keep_alive": 0})
+        except Exception:  # noqa: BLE001  (not loaded, or Ollama not up yet: nothing to unload)
+            pass
         calm, told = 0, False
         while calm < self.CALM_SECONDS:
             used = gpu_used_mb()
@@ -149,7 +153,6 @@ class Polite:
                 self._wait_until_free()
             elif used > self.with_us + self.HEADROOM_MB:
                 # Someone else has started: give the card back before asking for anything.
-                self.backend._request("/api/generate", {"model": self.backend.model, "keep_alive": 0})
                 self.with_us = None
                 self._wait_until_free()
         reply = self.backend.complete(*args, **kwargs)
@@ -208,14 +211,19 @@ def audit_bundles(per_bundle: int = 5) -> None:
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    blocks = []
-    for name, wanted in SELECTION.items():
-        doc = load(name)
+    sources = [(name, wanted, load(name), OUT / f"{name}.explanations.json")
+               for name, wanted in SELECTION.items()]
+    for stem in ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
+        trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
+        doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
+        sources.append((stem, None, doc, ROOT / "build" / f"{stem}.explanations.json"))
+    blocks, sample_blocks = [], []
+    for name, wanted, doc, saved_path in sources:
         saved = {}
-        if (OUT / f"{name}.explanations.json").exists():
-            saved = json.loads((OUT / f"{name}.explanations.json").read_text(encoding="utf-8"))["theorems"]
+        if saved_path.exists():
+            saved = json.loads(saved_path.read_text(encoding="utf-8"))["theorems"]
         for thm in doc.theorems:
-            if thm.name not in wanted:
+            if (thm.name not in wanted) if wanted is not None else (thm.id not in saved):
                 continue
             out = ["=" * 100, f"THEOREM {thm.name}   (file {name}.lean)", "LEAN SOURCE:",
                    doc.source.slice(thm.start, thm.end), ""]
@@ -255,13 +263,19 @@ def audit_bundles(per_bundle: int = 5) -> None:
                     for aud in AUDIENCES:
                         out.append(f"  -- part {sub_id}, reader: {aud}")
                         for item in sub[aud]:
+                            if item.get("exact"):  # a line of the Exact reading, audited above
+                                out.append(f"       (here the page shows the exact line about {item['steps'][0]})")
+                                continue
                             k += 1
                             out.append(f"  M{k} [{', '.join(item['steps'])}] {item['text']}")
-            blocks.append("\n".join(out) + "\n")
+            (blocks if wanted is not None else sample_blocks).append("\n".join(out) + "\n")
     folder = OUT / "audit"
     folder.mkdir(exist_ok=True)
-    for old in folder.glob("bundle_*.txt"):
+    for old in folder.glob("*.txt"):
         old.unlink()
+    path = folder / "samples.txt"
+    path.write_text("\n".join(sample_blocks), encoding="utf-8")
+    print(path, f"{path.stat().st_size // 1024} KB, {len(sample_blocks)} proofs")
     for i in range(0, len(blocks), per_bundle):
         path = folder / f"bundle_{i // per_bundle + 1}.txt"
         path.write_text("\n".join(blocks[i:i + per_bundle]), encoding="utf-8")
