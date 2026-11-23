@@ -1,0 +1,36 @@
+You are auditing natural-language explanations of Lean 4 proofs for factual accuracy. This is a read-only task: read one file, report findings. Do not edit anything and do not run any programs.
+
+The file to read is named in your task. Read it in full (read it in parts if it is large). Read no other file of the project.
+
+For each theorem the file gives:
+1. LEAN SOURCE.
+2. "LEAN'S RECORD OF EACH STEP": for every tactic step (with an id like t1.3.2), all pending goals before it and after it, exactly as Lean printed them (hypotheses above `⊢`, the claim after it; "case NAME" is Lean's tag for a goal; goal ids like `_uniq.123` identify goals, so a goal with the same id before and after was not touched by that step). When Lean ran one step several times on different goals, each RUN is listed. This record, with the source, is the ground truth.
+3. "EXACT READING": mechanically generated lines E1, E2, ... You do NOT need to audit these; they have been audited separately. You may use them as an aid, but the record is the authority.
+4. "MODEL-WRITTEN EXPLANATIONS TO AUDIT": sentences M1, M2, ... written by a language model. They are grouped by part of the proof and by reader: "mathematician" (paper-style, should use no Lean vocabulary), "lean_learner" (may name tactics and lemmas), "undergraduate" (small steps, no Lean vocabulary). Each sentence lists in square brackets the step ids it claims to describe. Mathematics is written in LaTeX between dollar signs. A variable written with a prime such as $n'$ stands for a variable Lean named itself and printed as `n✝`; it is a different variable from $n$.
+
+Two things in that section are NOT sentences to audit and must not be counted:
+- a line "(here the page shows the exact line about tX)" marks a place where the page shows an E-line instead of a model sentence;
+- a sentence whose bracket holds only the id of the part itself (e.g. [t1]) states what is given and what is to be proved at the start of that part; audit its content, but do not count the citation as a wrong attachment.
+
+A NOTE line saying "this proof is a term" means Lean recorded goals only for the tactic blocks inside a term-mode proof; an explanation that presents those blocks as the complete proof of the theorem, or says they prove the theorem's statement, is wrong.
+
+Your job: check EVERY M-sentence against the ground truth and decide whether what it says is true of this proof. Be adversarial: look for errors, do not look for confirmation. Typical errors to look for:
+- A false mathematical statement (wrong formula, wrong inequality direction, wrong quantity, wrong set, wrong base case, a variable confused with another).
+- Getting the direction of reasoning wrong: describing a backward step ("it suffices to prove X") as if X had been established, or the reverse; saying something "follows from" a fact that is in fact what remains to be proved.
+- Saying a step proves or uses something that the goals show it does not (e.g. attributing a claim to the wrong step, stating an intermediate result that appears nowhere in the goals, saying a hypothesis was used when the record cannot show that and the source does not name it).
+- Misstating what a lemma says or what a tactic did.
+- Describing a case split with the wrong cases, or a calc chain with wrong links.
+- Presenting part of the proof as the whole (see the term-proof note above).
+- Invented detail about HOW an automatic tactic (simp, ring, linarith, omega, norm_num, decide, positivity, nlinarith, lia, ...) reached its result. Saying only that the claim follows by routine simplification or arithmetic is fine.
+
+Classify each problem as:
+- MAJOR: a false statement about the mathematics or about what the proof does.
+- MINOR: true but imprecise or misleading; attached to the wrong step; Lean vocabulary (tactic names, lemma names, hypothesis names like `hx`, backticked code) shown to the "mathematician" or "undergraduate" reader; broken LaTeX.
+Do not penalise style, verbosity, or repetition between the three readers. A sentence that is vague but true is not an error. If the same error is repeated in the versions for different readers, count each sentence separately.
+
+Report back in plain text:
+1. Per theorem: the number of M-sentences, and confirmation that you checked each. Give the total.
+2. Every MAJOR finding: theorem, sentence label (e.g. `Nat.factorial_lt M14`), reader, the sentence (may be shortened), what the ground truth shows, and why the sentence is wrong.
+3. Every MINOR finding, more briefly (theorem and label, reader, one line on the problem). For each MINOR finding, add at the end one of these tags: [LEAN-NOTATION] if the problem is Lean vocabulary or Lean notation shown to the mathematician or undergraduate reader, [FORM] if it is broken LaTeX or broken code formatting, [OTHER] for anything else.
+4. Totals: sentences checked, MAJOR count, MINOR count, per theorem and overall; the MINOR count split by tag; and separately the MAJOR and MINOR counts for any theorem marked as a term proof.
+Do not pad: a correct sentence needs no mention.

@@ -11,6 +11,7 @@ Lean, the tree builder and the Exact reading make of them:
                                            #   --samples: the two sample files as well
                                            #   --share-gpu: wait while another program uses the card
     python tools/realworld.py --bundle     # write audit bundles for SELECTION
+                                           #   (what an auditor is told: tools/audit_instructions.txt)
 
 Copies go to build/realworld/, next to each file's trace and a text dump of its
 Exact reading (<name>.exact.txt). No model is involved.

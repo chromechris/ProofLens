@@ -44,8 +44,10 @@ ProofLens therefore never explains the source text directly. Instead:
      to converge; an induction on a known fact is not told as an induction on
      a variable; a variable that is fixed in the lines is not given a "for
      all"; no number appears that the sub-proof does not contain; a variable
-     Lean keeps apart (`n✝` beside `n`) is not merged; formulas are valid; no
-     Lean jargon or limit notation for readers who do not know Lean;
+     Lean keeps apart (`n✝` beside `n`) is not merged; formulas are valid;
+     and for readers who do not know Lean: no Lean jargon or limit notation,
+     no `False` for a contradiction, no `n.succ` or `xs.length`, no names of
+     hypotheses (`hn`) or of goals (`inl`);
    - by a second model request that is shown only the sentence and its lines
      and reports anything the lines do not say.
 
@@ -132,7 +134,8 @@ attached to the wrong step, or Lean jargon shown to a non-Lean reader.
 | `gpt-oss:20b`, before effect lines | 10 of 12 audited | 146 | 3 | 25 | 57 |
 | `gemma4:12b`, with effect lines | 12 of 12 | 195 | 3 | 0 | 32 |
 | `gemma4:12b`, effect lines plus the automation rule | 12 of 12 | 190 | 3 | 4 | 31 |
-| `gemma4:12b`, restating the Exact reading, every sentence checked (current) | 12 of 12 | 185 | 1 | 20 | not timed separately |
+| `gemma4:12b`, restating the Exact reading, every sentence checked | 12 of 12 | 185 | 1 | 20 | not timed separately |
+| `gemma4:12b`, the same with the rules added since (current) | 12 of 12 | 186 | 1 | 16 | 117 (average over all 36 proofs) |
 
 The first four rows are the earlier design, in which the model explained each
 proof from Lean's trace. What they show, and what the last row adds:
@@ -142,8 +145,11 @@ proof from Lean's trace. What they show, and what the last row adds:
   of changes, so it looked like the limit of this model, not something more
   prompt work would fix. This holds for these short proofs only: on real
   proofs from Mathlib the model did several times worse (next section).
-- The current design (last row) had one wrong sentence, and showed the exact
-  line in place of a sentence 13 times. Nine of its 20 minor findings were
+- The last row is a fresh run of all twelve after the rules of the next
+  section were added: again one wrong sentence (the direction of one
+  rewrite), with the exact line shown in place of a sentence 21 times.
+- The current design in its first run (the row before) had one wrong
+  sentence, and showed the exact line in place of a sentence 13 times. Nine of its 20 minor findings were
   slips of form (LaTeX inside quoted Lean code, a doubled backslash, a label
   copied from the model's input), which are now put right by code, as is a
   remainder `n % 3` written in the notation of a congruence. It is
@@ -191,17 +197,23 @@ the same way, under both designs. "Earlier" is the model explaining from
 Lean's trace; "current" is the model restating the Exact reading with every
 sentence checked on its own:
 
-| Real proofs (24) | Earlier design | Current design |
-|---|---|---|
-| Model-written sentences | 668 | 617 |
-| Plainly wrong ("major") | 51 (7.6%) | 23 (3.7%) |
-| Imprecise ("minor") | 64 | 91 |
-| Exact line shown in place of a sentence | none | 98 |
-| Proofs with a wrong sentence | 9 | 11 |
-| Worst proof | 12 wrong sentences | 6 wrong sentences |
-| Proofs the model failed to explain at first | 3 | 1 |
+| Real proofs (24) | Earlier design | Current design, first run | Current design, with the fixes below |
+|---|---|---|---|
+| Model-written sentences | 668 | 617 | 586 |
+| Plainly wrong ("major") | 51 (7.6%) | 23 (3.7%) | 3 (0.5%) |
+| Imprecise ("minor") | 64 | 91 | 89 |
+| Exact line shown in place of a sentence | none | 98 | 114 |
+| Proofs with a wrong sentence | 9 | 11 | 3 |
+| Worst proof | 12 wrong sentences | 6 wrong sentences | 1 wrong sentence |
+| Proofs the model failed to explain at first | 3 | 1 | 0 |
 
-What this shows:
+The last column is one fresh run of all 24 proofs (and the twelve samples: 70
+minutes together) after every fix described below, audited with the
+instructions in `tools/audit_instructions.txt`. One proof was then explained
+and audited once more, to replace a garbled symbol; its figures are counted
+in place of the first ones.
+
+What the first two columns show:
 
 - The current design halves the plainly wrong sentences and no longer has
   whole proofs told wrongly. In the earlier design five proofs held 43 of the
@@ -236,10 +248,9 @@ What this shows:
   Exact reading of these two proofs (38 lines, 16 of them with the new
   statements) was audited too: no false line, and one loose phrase ("grows
   beyond every bound"), since tightened.
-- Counting both re-runs, the readings as they now stand have 11 known wrong
-  sentences in 611 (1.8%), still in ten proofs.
-- One sentence in seven (98 of 715; 103 of 714 after the re-runs) was
-  replaced by the exact line. Some of
+- Counting both re-runs, the readings then had 11 known wrong sentences in
+  611 (1.8%), still in ten proofs.
+- One sentence in seven (98 of 715) was replaced by the exact line. Some of
   those replacements were unnecessary: the checking model also rejects
   correct sentences (for instance "this is the assumption" for a step that
   closes the goal with a hypothesis).
@@ -257,10 +268,49 @@ What this shows:
   two designs were audited with the same instructions, by different auditor
   runs.
 
-So for real proofs, as things stand: about one model-written sentence in 55 is
-still wrong, and nothing on the page marks which. Each fix so far has removed
-one kind of misreading that an audit had found; the kinds not yet met on
-these 24 proofs are still to be expected on others. Read the three
+What the last column shows:
+
+- Three wrong sentences in 586, in three proofs, each called borderline by
+  its auditor: the natural-number square root written with the ordinary root
+  sign, so that an inequality between it and the real root reads as trivial;
+  a step closed by a lemma used in reverse told as "the symmetry of the
+  biconditional"; and a side condition that remains to be proved told as a
+  fact from which something follows.
+- Why it fell from 11 cannot be read off one run. Rules were added, the
+  instructions for two of the three readers gained one sentence, and the
+  model writes something else each time it is asked anyway. Auditors differ
+  too: the proof that was redone was audited twice (the first auditor had
+  lost its instructions and worked from this README's definitions), and one
+  sentence was called imprecise by one and wrong by the other. It is
+  counted as wrong.
+- Lean notation for readers who do not know Lean was the aim of the last set
+  of rules. The forms they reject are gone: no finding mentions `False`,
+  `n.succ`-style notation, a hypothesis name, a goal label or `Tendsto`. But
+  32 of the 89 minor findings are still Lean notation of other kinds, about
+  as many as before (the earlier audits did not count them separately; by a
+  reading of their reports, between 35 and 40):
+  - names of Lean definitions kept as names (`descFactorial(n, k)`, `pred`,
+    `IsCoprime`, `solutionSet`, `range`): about half. These are left alone on
+    purpose. Asked for ordinary notation, the model wrote Lean's
+    natural-number square root as `√`, which is a different number; a name
+    it does not replace cannot be replaced wrongly.
+  - cast arrows `↑`, `n : ℕ` for "a natural number n", `{n}` binders;
+  - `*` for a product and `%` for a remainder, which code now rewrites
+    (`·`, `mod`).
+- 17 of the 89 are slips of form (a bare `^` before a bracket, `\text{in}`
+  for `∈`, LaTeX inside quoted code); five kinds are now put right by code,
+  in 26 sentences of the saved readings. Those corrections were not audited
+  again.
+- The exact line now stands in for one sentence in six (114 of 700). Five of
+  those replacements came from the new rules; the rest from the checking
+  model, which rejected more sentences in this run than in the first.
+
+So for real proofs, as things stand: about one model-written sentence in 200
+was found wrong in the latest run, against one in 27 in the first, and
+nothing on the page marks which. Take the latest figure as one run of a model
+whose output varies. Each fix so far has removed one kind of misreading that
+an audit had found; the kinds not yet met on these 24 proofs are still to be
+expected on others. Read the three
 model-written readings as a guide to what a proof is doing, click a sentence
 to see the exact lines it stands for, and rely on the Exact reading (and the
 goals under each step) for what the proof actually does.

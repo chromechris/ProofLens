@@ -437,3 +437,55 @@ def test_tending_to_infinity_may_not_be_told_as_convergence():
     leaked = "This proves Tendsto $|r|^n$ atTop atTop."
     assert any("notation for limits (Tendsto, atTop)" in p for p in found(leaked, 2))
     assert not any("notation for limits" in p for p in found(leaked, 2, "lean_learner"))
+
+
+def test_lean_notation_and_labels_are_kept_from_readers_who_do_not_know_lean():
+    from handmade import induction_doc
+
+    doc = induction_doc()  # facts h, hk, ih; variables n, m, k; goals labelled refl and step
+    (thm,) = doc.theorems
+
+    def found(text, reader="mathematician", line=4):
+        return " ".join(p for _, p in problems(doc, thm, reader, [item(text, line)]))
+
+    # Lean's way of applying a function, and of taking a part of a fact.
+    for formula in ("$n! < k.succ!$", "$n! < k'.succ!$", "$n.\\text{descFactorial}(k) \\le n^k$", "$h.1$"):
+        assert "uses Lean notation" in found(f"We must prove {formula}.")
+    assert "uses Lean notation" not in found("We must prove $n! < (k + 1)!$, about $1.5$ times more.")
+    # Lean's name for a contradiction.
+    assert "Lean's name for a contradiction" in found("It remains to prove $\\text{False}$.")
+    assert "Lean's name for a contradiction" in found("This proves False.")
+    assert "Lean's name for a contradiction" not in found("It remains to derive a contradiction.")
+    # The author's names for facts, and Lean's for goals.
+    assert "Lean's labels (hk)" in found("By hk we know that $n + 1 \\le k$.")
+    assert "Lean's labels (hk)" in found("By $hk$ we know that $n + 1 \\le k$.")
+    assert "Lean's labels (h)" in found("This follows from $h$.")
+    assert "Lean's labels (refl)" in found("In the case refl there is nothing to prove.")
+    assert "Lean's labels" not in found("In the next step we use $n + 1 \\le k$, which holds here.")  # `step`
+    assert "Lean's labels" not in found("Since $n \\le k$ and $n! < k!$, the claim follows for $k + 1$.")
+    # Words for the proof's text.
+    assert "proof's text (block)" in found("This block as a whole proves $n! < m!$.")
+    # A reader who is learning Lean is meant to see all of these.
+    learner = found("By hk, this block proves False in the case refl, giving $n! < k.succ!$.", "lean_learner")
+    assert "Lean" not in learner and "proof's text" not in learner
+    # A backslash a model puts before one of Lean's own symbols inside quoted code is dropped.
+    assert _fix_latex("Given `\\𝕜 : Type` and `inst\\✝ : Field \\𝕜`.") == "Given `𝕜 : Type` and `inst✝ : Field 𝕜`."
+
+
+def test_garbled_relation_is_rejected_and_two_more_slips_of_form_are_put_right():
+    doc, thm = and_swap()
+    found = " ".join(p for _, p in problems(doc, thm, "mathematician", [item("Then $2^t \\not\\not\\to 1$.", 2)]))
+    assert "twice in a row" in found
+    assert "twice in a row" not in " ".join(
+        p for _, p in problems(doc, thm, "mathematician", [item("Then $a \\not\\equiv b$ and $x \\notin S$.", 2)]))
+    # A bracketed exponent after a bare caret, and "in" written as text for membership.
+    assert _fix_latex("$(2 * n) ^ (2 * (n / 3)) * 4 ^ (n + 1)$") == "$(2 * n) ^{(2 * (n / 3))} * 4 ^{(n + 1)}$"
+    assert _fix_latex("$a^{b} + c^2 + d ^ (e$") == "$a^{b} + c^2 + d ^ (e$"  # nothing to mend, or never closed
+    assert _fix_latex("Let $k \\text{in} \\mathbb{Z}$ and $n \\text{in } \\mathbb{N}$.") == (
+        "Let $k \\in \\mathbb{Z}$ and $n \\in \\mathbb{N}$.")
+    assert _fix_latex("the sum over $i \\text{ in } S$") == "the sum over $i \\text{ in } S$"
+
+    # Lean's remainder sign for every reader, and its product sign for those who do not know Lean.
+    assert _fix_latex("$n \\% 3 = 0$ and $50\\%$") == "$n \\bmod 3 = 0$ and $50\\%$"
+    assert _fix_latex("$a = 2 * m$ and $x^* y$", "undergraduate") == "$a = 2 \\cdot m$ and $x^* y$"
+    assert _fix_latex("$a = 2 * m$", "lean_learner") == "$a = 2 * m$"

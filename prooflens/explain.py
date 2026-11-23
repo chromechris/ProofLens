@@ -31,7 +31,7 @@ from pathlib import Path
 from .backends import AnswerError, BackendError
 from .model import Document, Node, Theorem
 
-PROMPT_VERSION = "9"
+PROMPT_VERSION = "10"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
 MAX_ITEM_CHARS = 1500  # a sentence or two, even with long formulas
@@ -97,7 +97,8 @@ Your reader is a research mathematician who does not know Lean. Write as in a pa
 concise, standard mathematical prose, with routine verifications stated briefly. Use no \
 Lean vocabulary at all: no tactic names, no Lean identifiers, no names of hypotheses, no \
 mention of goals or Lean. Write formulas in ordinary notation, not Lean's: for a list, \
-$|xs|$ and not xs.length.""",
+$|xs|$ and not xs.length; $n + 1$ and not n.succ. Where a line has False, say that a \
+contradiction is derived.""",
     "lean_learner": """\
 Your reader is comfortable with the mathematics and is learning Lean. For each step, name \
 the tactic and any lemma it uses, exactly as written in "[step: ...]" and between \
@@ -106,7 +107,8 @@ backticks, for example `intro h`, and say what it does to the goal, as the line 
 Your reader is a first- or second-year undergraduate who does not know Lean. Take small \
 steps and say in plain words what each one achieves. Use no Lean vocabulary at all: no \
 tactic names, no Lean identifiers, no names of hypotheses, no mention of goals or Lean. \
-Write formulas in ordinary notation, not Lean's: for a list, $|xs|$ and not xs.length.""",
+Write formulas in ordinary notation, not Lean's: for a list, $|xs|$ and not xs.length; \
+$n + 1$ and not n.succ. Where a line has False, say that a contradiction is derived.""",
 }
 
 FORMAT = """\
@@ -265,6 +267,9 @@ class Sheet:
     lemmas: dict[str, str]  # statements of the lemmas the steps name
     numbers: set[str]  # every number occurring in the part or its context
     primed: set[str]  # variables shown with a prime (Lean's n✝): distinct from the bare name
+    facts: set[str] = frozenset()  # the author's names for known facts (hn, ih): Lean's labels
+    labels: set[str] = frozenset()  # Lean's labels for goals (succ, inl, refine_1)
+    objects: set[str] = frozenset()  # names of variables, which are mathematics and not labels
 
     def step_lines(self) -> list[int]:
         """Numbers (from 1) of the lines that are about a step and must be restated."""
@@ -325,7 +330,17 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     text = "\n".join([*map(plain, head), *(f"{i}. {s}" for i, s in enumerate(shown, 1)), *map(plain, tail)])
     content = "\n".join([thm.statement, opening, *shown, *lemmas.values()])
     numbers = set(_NUMBER_RE.findall(content.translate(_SUB_SUPER)))
-    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed)
+    # The names in the goals of this part: which are labels for facts and goals, which variables.
+    facts, labels, objects = set(), set(), set()
+    goals = [g for n in sub.walk() for g in n.goals_before + n.goals_after] + ([base] if base else [])
+    for g in goals:
+        if g.get("tag"):
+            labels.update(g["tag"].split("."))  # inr.inl
+        for h in g["hyps"]:
+            if "✝" not in h["name"] and "._@." not in h["name"]:
+                name = h["name"].translate(_SUB_SUPER)  # h₁ is written h_1 or h1 in LaTeX
+                (facts if h.get("isProp") else objects).add(name)
+    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects)
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +427,39 @@ begin end displaystyle textstyle scriptstyle limits nolimits substack cases
 N Z Q R C
 """.split())
 # Lean spellings inside mathematics: method calls such as xs.length, and :: or ++ on lists.
-_LEAN_MATH_RE = re.compile(r"[A-Za-z_)\]]\.[a-z][A-Za-z_]*|::|\+\+")
+_LEAN_MATH_RE = re.compile(r"['A-Za-z_)\]}]\.(?:\\(?:text|mathrm|operatorname)\{)?[A-Za-z][A-Za-z_]*|"
+                           r"[A-Za-z_']\.[12](?!\d)|::|\+\+")
+# Words that are also English, or mathematics, when they turn up as the name of a fact or goal.
+_NOT_LABELS = frozenset("""
+a i this that left right zero one two three key main step base case top bot hard easy fact claim
+goal bound he his her has have had how here hence hold holds help half high hand head him
+""".split())
+_LEAN_ONLY_LABELS = frozenset("ih IH inl inr mp mpr refl succ cons nil intro".split())
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
+_SHEET_WORDS_RE = re.compile(r"\b(?:sub)?blocks?\b|\bsubgoals?\b", re.I)
+
+
+def _leaked_labels(sh: Sheet, text: str, maths: list[str]) -> list[str]:
+    """Lean's labels for facts and goals of this part (hn, ih, inl, refine_1) that a
+    sentence shows to a reader who does not know Lean."""
+    def is_label(name: str) -> bool:
+        return (name not in sh.objects and name.lower() not in _NOT_LABELS
+                # `hk` beside variables h and k is their product, not a name.
+                and not all(ch in sh.objects for ch in name))
+
+    def reads_as_label(name: str) -> bool:
+        """In running text only a name that cannot be an English word counts: an author
+        may call a fact `prime`, and Lean calls goals `empty` or `left`."""
+        return bool(re.search(r"[\d_]", name) or name in _LEAN_ONLY_LABELS
+                    or re.fullmatch(r"[hH][A-Za-z]{1,3}'?", name))
+
+    words = set(_WORD_RE.findall(_MATH_RE.sub(" ", text)))
+    found = {w for w in words & (sh.facts | sh.labels) if is_label(w) and reads_as_label(w)}
+    for m in maths:
+        m = re.sub(r"\\(?:text|mathrm|textit|textbf)\{[^{}]*\}", " ", m)  # words, not names
+        m = re.sub(r"_\{?(\w+)\}?", r"\1", re.sub(r"\\[A-Za-z]+", " ", m))  # h_1 and h_{1}: h1
+        found |= {w for w in set(_WORD_RE.findall(m)) & sh.facts if is_label(w)}
+    return sorted(found)
 
 
 def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
@@ -507,8 +554,21 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
                          "the line does, or write it as a limit: $a_n \\to 0$ as $n \\to \\infty$.")
         lean_math = sorted({hit for m in maths for hit in _LEAN_MATH_RE.findall(m)})
         if lean_math:
-            found.append("The mathematics uses Lean notation (" + ", ".join(lean_math) + "); write it "
-                         "in ordinary notation, for example $|xs|$ for the length of a list.")
+            found.append("The mathematics uses Lean notation (" + ", ".join(lean_math) + "). Write it "
+                         "in ordinary notation: $|xs|$ for xs.length, $n + 1$ for n.succ, and a "
+                         "function applied the Lean way, n.f k, as $\\operatorname{f}(n, k)$.")
+        if re.search(r"(?<![A-Za-z])False(?![A-Za-z])", text):
+            found.append("It says False, which is Lean's name for a contradiction. Say that a "
+                         "contradiction is to be derived, or has been derived, as the line has it.")
+        labels = _leaked_labels(sh, text, maths)
+        if labels:
+            found.append("It uses Lean's labels (" + ", ".join(labels) + "), which this reader does "
+                         "not know. State the fact itself in place of its name, and describe a "
+                         "case by what is assumed in it.")
+        sheet_words = sorted({w.lower() for w in _SHEET_WORDS_RE.findall(_MATH_RE.sub(" ", text))})
+        if sheet_words:
+            found.append("It speaks of the proof's text (" + ", ".join(sheet_words) + "). Speak of the "
+                         "argument: \"this part of the argument\", \"it remains to prove\".")
     raw = sorted({ch for m in maths for ch in m if ord(ch) > 126})
     if raw:
         found.append("The mathematics contains raw symbols (" + " ".join(raw) + "); write them as "
@@ -518,6 +578,10 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     if unknown:
         found.append("Unknown LaTeX command (" + ", ".join(unknown) + "); it will not display. Use "
                      "standard commands such as \\in, \\circ, \\le.")
+    if any(re.search(r"\\not\s*\\not(?![A-Za-z])", m) for m in maths):
+        found.append("A formula has \\not twice in a row, which displays a garbled sign and not "
+                     "the relation of the line. Write the relation the line has: \\equiv for a "
+                     "congruence, \\ne for an inequality.")
     return found
 
 
@@ -565,6 +629,7 @@ def _plain_code(code: str) -> str:
     """Quoted Lean code with the LaTeX a model slipped into it turned back into Lean's symbols."""
     if "\\" not in code:
         return code
+    code = re.sub(r"\\(?=[^\x00-\x7f])", "", code)  # `\𝕜`: a backslash before one of Lean's own symbols
     code = re.sub(r"\\mathbb\{([NZQRC])\}", lambda m: _CODE_SETS[m.group(1)], code)
     code = re.sub(r"\\(?:text|mathrm|operatorname)\{([^{}]*)\}", r"\1", code)
     code = re.sub(r"\\([A-Za-z]+) ?", lambda m: _CODE_SYMBOLS[m.group(1)] + " " if m.group(1) in _CODE_SYMBOLS
@@ -604,6 +669,26 @@ def _remainders(math: str) -> str:
     return "".join(out) + math[last:]
 
 
+def _exponents(math: str) -> str:
+    """`a ^ (b + c)` raises `a` to the bracket "(" alone when displayed. Put the whole
+    bracketed exponent in braces."""
+    out, at = [], 0
+    while (found := re.search(r"\^\s*\(", math[at:])):
+        start = at + found.end() - 1  # the opening bracket
+        depth, end = 0, -1
+        for i in range(start, len(math)):
+            depth += (math[i] == "(") - (math[i] == ")")
+            if depth == 0:
+                end = i
+                break
+        # Never closed, or Lean's `(c % b).gcd b`, where the exponent goes on: leave the rest alone.
+        if end < 0 or re.match(r"\.[A-Za-z\\]", math[end + 1:]):
+            break
+        out.append(math[at:at + found.start()] + "^{" + math[start:end + 1] + "}")
+        at = end + 1
+    return "".join(out) + math[at:]
+
+
 def _drop_step_labels(text: str) -> str:
     """Remove the sheet's own labels where a model copies them into a sentence:
     "(inside the step of line 2)" and "[step: rw [h]]" (brackets may nest)."""
@@ -620,7 +705,7 @@ def _drop_step_labels(text: str) -> str:
     return text
 
 
-def _fix_latex(text: str) -> str:
+def _fix_latex(text: str, audience: str | None = None) -> str:
     """Undo a JSON accident: a model that writes "\\text" or "\\frac" with a single
     backslash has it read as a tab or form feed followed by "ext" or "rac"."""
     for char, letter in (("\t", "t"), ("\b", "b"), ("\f", "f"), ("\r", "r")):
@@ -630,6 +715,14 @@ def _fix_latex(text: str) -> str:
     # The opposite accident: one backslash too many ("\\\\text"), a line break to LaTeX.
     text = _MATH_RE.sub(lambda m: re.sub(r"\\\\(?=[A-Za-z])", r"\\", m.group(0)), text)
     text = _MATH_RE.sub(lambda m: _remainders(m.group(0)), text)
+    # "\text{in}" for membership displays as the letters "in" run into their neighbours.
+    text = _MATH_RE.sub(lambda m: re.sub(r"\\text\{in ?\}", r"\\in ", m.group(0)), text)
+    text = _MATH_RE.sub(lambda m: _exponents(m.group(0)), text)
+    # Lean's `n % 3`, carried over as "n \% 3": write it as a remainder.
+    text = _MATH_RE.sub(lambda m: re.sub(r"\\%(?=\s*[\w(\\])", r"\\bmod", m.group(0)), text)
+    if audience and audience != "lean_learner":
+        # Lean's `2 * m` for a product, where this reader expects a dot.
+        text = _MATH_RE.sub(lambda m: re.sub(r"(?<=[\w)}\]'|]) ?\* ?(?=[\w(\\|])", r" \\cdot ", m.group(0)), text)
     # Step ids belong in "lines"; a model sometimes echoes them, or the sheet's labels, into the prose.
     text = re.sub(r"\s*[\[(]t\d+(?:\.\d+)*[\])]", "", text)
     text = _drop_step_labels(text)
@@ -637,10 +730,10 @@ def _fix_latex(text: str) -> str:
     return " ".join(text.split())
 
 
-def _clean(answer: dict, sh: Sheet) -> dict:
+def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
     items = []
     for item in answer.get("items", []):
-        text = _fix_latex(str(item.get("text", "")))
+        text = _fix_latex(str(item.get("text", "")), audience)
         if text:
             lines = sorted({n for n in item.get("lines", [])
                             if isinstance(n, int) and 1 <= n <= len(sh.lines)})
@@ -690,7 +783,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     # answer must not lose the reading of the whole proof.
     unusable = ""
     try:
-        answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh)
+        answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh, audience)
     except AnswerError as e:
         answer, unusable = {"title": "", "items": []}, f"The model gave no usable answer for this part ({e})."
     problems = rule_findings(sh, audience, answer["items"]) if not unusable else []
@@ -702,7 +795,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
             repaired = _clean(backend.complete(system, sh.text, turns + [
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
                 {"role": "user", "content": REPAIR_TASK.format(problems=described)},
-            ], ANSWER_SCHEMA), sh)
+            ], ANSWER_SCHEMA), sh, audience)
         except AnswerError:
             repaired = None
         if repaired and len(rule_findings(sh, audience, repaired["items"])) <= len(problems):
@@ -734,7 +827,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                         lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
             except AnswerError:
                 reply = {}
-            again = {"lines": item["lines"], "text": _fix_latex(str(reply.get("text", "")))}
+            again = {"lines": item["lines"], "text": _fix_latex(str(reply.get("text", "")), audience)}
             if again["text"] and not check(again)[0]:
                 item, problem = again, ""
         if not problem:
