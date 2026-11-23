@@ -19,7 +19,7 @@ SAMPLE = ROOT / "examples" / "Basics.lean"
 
 
 class FakeModel:
-    """Answers every request with one item citing every step it was asked to cover."""
+    """Answers every request with one item for each line it was asked to restate."""
     name = "fake model"
     cache_key = "fake"
 
@@ -44,9 +44,9 @@ class FakeModel:
             raise AnswerError("the answer was cut off")
         if schema is REVIEW_SCHEMA:
             return {"reviews": []}
-        task = turns[0]["content"]
-        steps = re.findall(r"^- \[(t[\d.]+)\]", task, flags=re.M)
-        return {"title": "A fake title", "items": [{"text": "Everything follows.", "steps": steps}]}
+        lines = re.findall(r"^(\d+)\. (?:\(inside[^)]*\) )?\[step:", context, flags=re.M)
+        return {"title": "A fake title",
+                "items": [{"lines": [int(n)], "text": "It remains to check this."} for n in lines]}
 
 
 @pytest.fixture
@@ -124,7 +124,7 @@ def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkey
     for tactic in trace["tactics"]:  # the first proof now has different goals
         if tactic["cmd"] == 1:
             for goal in tactic["goalsBefore"]:
-                goal["pretty"] = goal["pretty"].replace("0 + n = n", "n + 0 = n")
+                goal["target"] = goal["target"].replace("0 + n = n", "n + 0 = n")
     monkeypatch.setattr(app_module, "extract", lambda lean_file, trace_path, env=None: trace)
     controller.model = FakeModel(fail=True)
     run(controller)

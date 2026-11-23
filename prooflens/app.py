@@ -297,11 +297,15 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
             self._json({"error": "not found"}, 404)
 
         def do_POST(self) -> None:
-            if not self._local() or not self._authorised():
-                return self._json({"error": "forbidden"}, 403)
             try:
-                length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length) or b"{}")
+                # Read the body even of a request about to be refused: closing a
+                # connection with unread data makes Windows reset it, and the caller
+                # then sees a dropped connection instead of the refusal.
+                length = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+                raw = self.rfile.read(length)
+                if not self._local() or not self._authorised():
+                    return self._json({"error": "forbidden"}, 403)
+                body = json.loads(raw or b"{}")
                 path = urlparse(self.path).path
                 if path == "/api/open":
                     controller.start(str(body.get("path", "")), force=bool(body.get("force")))

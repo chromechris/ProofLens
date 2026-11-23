@@ -8,7 +8,7 @@ Lean changes, regenerate it:
 import json
 from pathlib import Path
 
-from prooflens.explain import trace_text
+from prooflens.explain import sheet
 from prooflens.model import Node, build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -224,7 +224,7 @@ def test_term_with_tactic_blocks_is_not_read_as_a_tactic_proof():
         (0, "", "Given `n : Nat`. To prove: `0 + n = n`."),
         (0, "omega", "Proves `0 + n = n` outright; Lean records no intermediate steps for it."),
     ]
-    assert "NOT the theorem" in trace_text(thm, {})  # the model is told the same
+    assert "not the whole argument" in sheet(thm, thm.root, {}).text  # the model is told the same
 
 
 def test_one_by_block_is_a_tactic_proof_and_old_traces_are_read_as_before():
@@ -351,8 +351,8 @@ def test_mathlib_plumbing_is_kept_out_of_lemma_lists():
     assert intro.head == "intro x y hxy" and intro.is_leaf  # one step, not one per name
 
 
-def test_trace_text_shows_lean_goals():
+def test_sheet_gives_the_statements_of_the_lemmas_a_part_names():
     doc = load()
-    text = trace_text(doc.theorems[2], doc.consts)
-    assert "⊢ ∃ k, a + b = 2 * k" in text
+    text = sheet(doc.theorems[2], doc.theorems[2].root, doc.consts).text  # even_add_even
+    assert "To prove: `∃ k, a + b = 2 * k`." in text
     assert "Nat.mul_add : " in text
