@@ -51,6 +51,16 @@ def test_file_in_a_lake_project_uses_that_project(tmp_path, monkeypatch):
     assert env.describe() == "project MyProject, Lean v4.30.0"
 
 
+def test_file_inside_a_downloaded_package_is_checked_as_part_of_the_outer_project(tmp_path):
+    project = tmp_path / "MyProject"
+    write(project / "lakefile.toml", 'name = "my"\n')
+    package = project / ".lake" / "packages" / "mathlib"
+    write(package / "lakefile.lean", "-- mathlib's own lakefile\n")
+    file = write(package / "Archive" / "Imo" / "Imo1964Q1.lean", "import Mathlib.Tactic\n")
+    # The package's own folder has no packages; the project around it does.
+    assert resolve_env(file).root == project
+
+
 def test_each_lean_version_gets_its_own_extractor_build(tmp_path, monkeypatch):
     monkeypatch.setattr(extract, "app_data_dir", lambda: tmp_path)
     other = extract.extractor_dir("leanprover/lean4:v4.30.0")

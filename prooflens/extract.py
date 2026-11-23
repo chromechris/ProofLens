@@ -130,6 +130,10 @@ def find_project(lean_file: Path) -> Path | None:
     """The Lake project containing `lean_file`, if any."""
     for folder in lean_file.resolve().parents:
         if (folder / "lakefile.toml").exists() or (folder / "lakefile.lean").exists():
+            # A package downloaded into another project (<project>/.lake/packages/<name>)
+            # has no packages of its own there: check its files as part of that project.
+            if folder.parent.name == "packages" and folder.parent.parent.name == ".lake":
+                continue
             return folder
     return None
 

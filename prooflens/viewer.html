@@ -244,7 +244,8 @@ function subproofEl(node, expl, isRoot) {
   wrap.dataset.sub = node.id;
   const sp = expl && expl.subproofs[node.id];
   // The model's title is hidden in the Exact reading, which shows nothing a model wrote.
-  const plain = isRoot ? 'Proof' : (node.label || 'Part of the proof');
+  const plain = isRoot ? (node.acted.length ? 'Proof' : 'Tactic blocks inside the proof')
+    : (node.label || 'Part of the proof');
   const h = el('h3');
   h.appendChild(el('span', 't-model', sp ? sp.title : plain));
   h.appendChild(el('span', 't-exact', plain.charAt(0).toUpperCase() + plain.slice(1)));
@@ -337,6 +338,11 @@ DATA.theorems.forEach(t => {
   if (t.status === 'error' || t.status === 'incomplete') {
     card.appendChild(el('p', 'none',
       'ProofLens only explains proofs that Lean has fully accepted, so this one is not explained.'));
+  }
+  if (t.root && t.pieces) {
+    card.appendChild(el('p', 'none',
+      'This proof is written as a term, not as tactic steps. Lean records goals only for the tactic blocks ' +
+      'inside the term, so what follows covers those blocks and is not the whole argument.'));
   }
   if (t.root) card.appendChild(subproofEl(t.root, DATA.explanations[t.id], true));
   else if (t.status === 'term') {

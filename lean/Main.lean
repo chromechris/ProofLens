@@ -139,6 +139,15 @@ def declHeader (stx : Syntax) : String × Option String :=
   else
     (stx.getKind.toString, none)
 
+/-- For a declaration written `... := body`: the body. Knowing where it starts, and
+whether it is a `by` block, tells a tactic proof from a term that merely contains
+tactic blocks, whose goals are not the theorem's. -/
+def declBody? (stx : Syntax) : Option Syntax :=
+  if stx.getKind == `Lean.Parser.Command.declaration then
+    (stx[1].find? (·.getKind == `Lean.Parser.Command.declValSimple)).map (·[1])
+  else
+    none
+
 def runCore (env : Environment) (x : CoreM α) : IO α := do
   let ctx : Core.Context := { fileName := "<prooflens>", fileMap := default }
   let (a, _) ← x.toIO ctx { env := env }
@@ -213,9 +222,12 @@ unsafe def run (input output : System.FilePath) : IO Unit := do
     match topCommand? t with
     | some stx =>
       let (kind, name?) := declHeader stx
+      let body? := declBody? stx
       cmds := cmds.push <| Json.mkObj [
         ("index", toJson idx), ("kind", toJson kind), ("name", toJson name?),
-        ("pos", toJson (posJson fm stx))]
+        ("pos", toJson (posJson fm stx)),
+        ("body", toJson (body?.bind (posJson fm))),
+        ("bodyKind", toJson (body?.map (·.getKind.toString)))]
     | none =>
       cmds := cmds.push <| Json.mkObj [
         ("index", toJson idx), ("kind", Json.null), ("name", Json.null), ("pos", Json.null)]

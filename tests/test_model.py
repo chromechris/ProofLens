@@ -184,6 +184,120 @@ def test_exact_reading_of_nested_parts_and_calc_links():
     assert reading(calc.nodes()["t4.1.2"])[0][2].endswith("To prove: `|x| * |y| ≤ 1 * 1`.")
 
 
+def span(l1, c1, l2, c2):
+    return {"line": l1, "col": c1, "endLine": l2, "endCol": c2}
+
+
+def tactic(tid, parent, kind, pos, before, after=()):
+    return {"id": tid, "cmd": 0, "parent": parent, "kind": kind, "pos": pos,
+            "goalsBefore": list(before), "goalsAfter": list(after), "used": []}
+
+
+def pair_trace(**body):
+    """`theorem t ... := ⟨by simp, by omega⟩`: a term with two tactic blocks in it."""
+    left = goal("g1", "n + 0 = n", ("n", "Nat", False))
+    right = goal("g2", "0 + n = n", ("n", "Nat", False))
+    by = "Lean.Parser.Term.byTactic"
+    return {"file": "T.lean", "lean": "4", "messages": [], "decls": [], "consts": {}, "tactics": [
+        tactic(0, None, by, span(2, 3, 2, 10), [left]),
+        tactic(1, 0, "Lean.Parser.Tactic.simp", span(2, 6, 2, 10), [left]),
+        tactic(2, None, by, span(2, 12, 2, 20), [right]),
+        tactic(3, 2, "Lean.Parser.Tactic.omega", span(2, 15, 2, 20), [right]),
+    ], "commands": [{"index": 0, "kind": "Lean.Parser.Command.theorem", "name": "t",
+                     "pos": span(1, 0, 2, 21), **body}]}
+
+
+PAIR = "theorem t (n : Nat) : n + 0 = n ∧ 0 + n = n :=\n  ⟨by simp, by omega⟩\n"
+
+
+def test_term_with_tactic_blocks_is_not_read_as_a_tactic_proof():
+    trace = pair_trace(body=span(2, 2, 2, 21), bodyKind="Lean.Parser.Term.anonymousCtor")
+    (thm,) = build_document(trace, PAIR).theorems
+    assert thm.pieces and thm.status == "verified"
+    assert thm.statement == "theorem t (n : Nat) : n + 0 = n ∧ 0 + n = n"
+    lines = reading(thm.root)
+    # No "To prove" for the whole proof: neither block's goal is the theorem.
+    assert lines[0][2].startswith("This proof is written as a term") and "not the whole argument" in lines[0][2]
+    assert lines[1:] == [
+        (0, "", "Given `n : Nat`. To prove: `n + 0 = n`."),
+        (0, "simp", "Proves `n + 0 = n` outright; Lean records no intermediate steps for it."),
+        (0, "", "Given `n : Nat`. To prove: `0 + n = n`."),
+        (0, "omega", "Proves `0 + n = n` outright; Lean records no intermediate steps for it."),
+    ]
+    assert "NOT the theorem" in trace_text(thm, {})  # the model is told the same
+
+
+def test_one_by_block_is_a_tactic_proof_and_old_traces_are_read_as_before():
+    whole = pair_trace(body=span(2, 3, 2, 10), bodyKind="Lean.Parser.Term.byTactic")
+    whole["tactics"] = whole["tactics"][:2]
+    (thm,) = build_document(whole, PAIR).theorems
+    assert not thm.pieces and reading(thm.root)[0] == (0, "", "Given `n : Nat`. To prove: `n + 0 = n`.")
+    (old,) = build_document(pair_trace(), PAIR).theorems  # a trace without body positions
+    assert not old.pieces
+
+
+def load_imo():
+    """Three proofs from Mathlib's Archive (IMO 1964 Q1), written by someone else and
+    full of things the samples lack: a term proof, calc blocks, `<;>`, a `have` proved
+    by a calc term. Regenerate with `python tools/realworld.py Imo1964Q1`."""
+    trace = json.loads((ROOT / "tests/fixtures/Imo1964Q1.trace.json").read_text(encoding="utf-8"))
+    return build_document(trace, (ROOT / "tests/fixtures/Imo1964Q1.lean").read_text(encoding="utf-8"))
+
+
+def texts(node, base=None):
+    return [it["text"] for it in node.exact(base)]
+
+
+def test_real_term_proof_is_marked_and_its_statement_stops_at_the_proof():
+    thm = by_name(load_imo(), "Imo1964Q1.two_pow_mod_seven")
+    assert thm.pieces
+    assert thm.statement == "theorem two_pow_mod_seven (n : ℕ) : 2 ^ n ≡ 2 ^ (n % 3) [MOD 7]"
+    lines = texts(thm.root)
+    assert lines[0].startswith("This proof is written as a term")
+    # Each block is introduced with its own goal; none is offered as the theorem's.
+    assert lines[1] == "Given `n : ℕ`, `t : ℕ := n % 3`. To prove: `2 ^ n = 2 ^ (3 * (n / 3) + t)`."
+    assert not any("To prove: `2 ^ n ≡ 2 ^ (n % 3) [MOD 7]`" in line for line in lines)
+    assert not by_name(load_imo(), "imo1964_q1a").pieces
+
+
+def test_calc_block_opens_with_its_own_goal_not_its_first_links():
+    thm = by_name(load_imo(), "imo1964_q1a")
+    base = thm.root.opening_goal()
+    calc = next(n for n in thm.subproofs() if n.head.startswith("calc"))
+    assert texts(calc, base)[0] == ("Besides what the proof started with: `t : ℕ := n % 3`, `this : t < 3`. "
+                                    "To prove: `7 ∣ 2 ^ n - 1 ↔ 3 ∣ n`.")
+    assert texts(thm.root)[1] == "Introduces `t := n % 3`; the claim is unchanged."
+    # A block written inside a step's own expression does not cut the step short.
+    assert [it["lean"] for it in thm.root.exact()][2] == "have : t < 3 := Nat.mod_lt _ (by decide)"
+
+
+def test_steps_inside_a_have_are_not_passed_off_as_proving_all_of_it():
+    thm = by_name(load_imo(), "imo1964_q1b")
+    have = next(n for n in thm.subproofs() if n.head.startswith("have H"))
+    lines = texts(have, thm.root.opening_goal())
+    # `have H : 2 ^ t + 1 ≡ 0 [MOD 7] := calc ...`: the tactic block proves only the first link.
+    assert lines[0].startswith("This step as a whole adds the known fact `H : 2 ^ t + 1 ≡ 0 [MOD 7]`")
+    assert lines[1].endswith("To prove: `2 ^ t + 1 ≡ 2 ^ n + 1 [MOD 7]`.")
+
+
+def test_tactic_run_on_several_goals_is_described_run_by_run():
+    thm = by_name(load_imo(), "imo1964_q1b")
+    last = next(n for n in thm.root.walk() if n.head == "contradiction")
+    assert len(last.runs) == 3
+    assert last.effect() == ("is run 3 times, on different goals: run 1 (case «0»): finishes the proof of `False`; "
+                             "run 2 (case «1»): finishes the proof of `False`; "
+                             "run 3 (case «2»): finishes the proof of `False`")
+
+
+def test_shadowed_hypothesis_is_not_mistaken_for_the_one_that_replaced_it():
+    before = goal("a", "P", ("h", "A", True))
+    after = goal("b", "P", ("h", "B", True), ("h", "C", True))  # Lean shows these as h✝ and h
+    from prooflens.model import _as_lean_shows
+    _as_lean_shows(after)
+    assert step([before], [after]).effect() == (
+        "changes the known fact `h` from `A` to `C`; adds the known fact `h✝ : B`; the claim is unchanged")
+
+
 def test_exact_reading_only_for_proofs_lean_accepted():
     root = load().theorems[1].root
     assert root.to_json()["exact"] and root.to_json(verified=False)["exact"] == []

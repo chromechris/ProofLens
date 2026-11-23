@@ -288,6 +288,15 @@ def trace_text(thm: Theorem, consts: dict) -> str:
         "nesting. Goals are printed by Lean: hypotheses first, then the claim after the ⊢ sign.",
         "",
     ]
+    if thm.pieces:
+        out += [
+            "IMPORTANT: this proof is written as a term, not as a sequence of tactic steps. Lean",
+            "records goals only for the tactic blocks inside that term, and only those blocks are",
+            "listed below. Each block proves its own goal, which is NOT the theorem. How the term",
+            "combines them is not recorded. Say plainly that these are parts of the proof, state",
+            "what each one proves, and do not claim that together they prove the theorem.",
+            "",
+        ]
     _node_lines(thm.root, 0, out)
     lemmas = sorted({l for n in thm.root.walk() for l in n.lemmas})
     if lemmas:
