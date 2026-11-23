@@ -298,6 +298,33 @@ def test_shadowed_hypothesis_is_not_mistaken_for_the_one_that_replaced_it():
         "changes the known fact `h` from `A` to `C`; adds the known fact `h✝ : B`; the claim is unchanged")
 
 
+def test_reused_name_is_told_apart_by_leans_own_identity():
+    from prooflens.model import _as_lean_shows
+
+    def hyp(name, typ, prop, fvar):
+        return {"name": name, "type": typ, "isProp": prop, "fvar": fvar}
+
+    # An induction case `| cons b t hbt ih`: a new `t`, while the old one lives on as `t✝`.
+    before = {"id": "a", "tag": None, "target": "P t", "pretty": "",
+              "hyps": [hyp("t", "Finset I", False, "f1"), hyp("h", "Q t", True, "f2")]}
+    after = {"id": "b", "tag": None, "target": "P (cons b t)", "pretty": "",
+             "hyps": [hyp("t", "Finset I", False, "f1"), hyp("b", "I", False, "f3"),
+                      hyp("t", "Finset I", False, "f4"), hyp("h", "Q (cons b t)", True, "f5")]}
+    _as_lean_shows(after)
+    assert [h["name"] for h in after["hyps"]] == ["t✝", "b", "t", "h"]
+    assert step([before], [after]).effect() == (
+        "changes the known fact `h` from `Q t` to `Q (cons b t)`; introduces `b`, `t`; "
+        "the earlier `t` is now shown as `t✝`; the claim becomes `P (cons b t)`")
+
+
+def test_names_lean_made_up_are_numbered_the_way_lean_prints_them():
+    from prooflens.model import _as_lean_shows
+    g = goal("a", "P", ("inst._@.M._hyg.1", "Field K", False), ("inst._@.M._hyg.2", "Order K", False),
+             ("r", "K", False), ("inst._@.M._hyg.3", "Top K", False))
+    _as_lean_shows(g)
+    assert [h["name"] for h in g["hyps"]] == ["inst✝²", "inst✝¹", "r", "inst✝"]
+
+
 def test_exact_reading_only_for_proofs_lean_accepted():
     root = load().theorems[1].root
     assert root.to_json()["exact"] and root.to_json(verified=False)["exact"] == []

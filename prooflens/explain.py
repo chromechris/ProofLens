@@ -597,7 +597,7 @@ def explainable(doc: Document) -> list[Theorem]:
 
 
 def explain_document(doc: Document, out_path: Path, backend, force: bool = False,
-                     only: str | None = None, report=print_report,
+                     only: str | list[str] | None = None, report=print_report,
                      should_stop=lambda: False) -> dict:
     """Explain every verified tactic proof in `doc`, reusing unchanged results in `out_path`.
 
@@ -626,7 +626,8 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
     for index, thm in enumerate(todo, 1):
         digest = _hash(_key(backend), thm, doc.consts)
         cached = previous.get(thm.id)
-        skip = only is not None and thm.name != only
+        # `only`: one theorem's name, or several.
+        skip = only is not None and thm.name not in ({only} if isinstance(only, str) else set(only))
         if cached and (skip or (cached.get("hash") == digest and not force)):
             result["theorems"][thm.id] = cached
             if not skip:

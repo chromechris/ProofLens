@@ -79,13 +79,18 @@ Ollama. What it is and is not:
   cleared; a step that leaves the goals alone is reported as closing nothing.
 - It is only shown for proofs Lean fully accepted.
 - "Exact" means every line is derived from Lean's goals by code, not that the
-  code is proven correct. The rules are covered by the tests, and the reading
-  of the twelve sample proofs (83 lines) was audited line by line against
-  Lean's raw goals by a separate model: no false or misleading line was found.
-  (Two phrases were added after that audit, on its advice: "The steps inside
-  it:" and "No longer available: …" in a case line.) That is one audit of
-  twelve short proofs; a tactic the rules have not met could still be
-  described clumsily or incompletely.
+  code is proven correct. It has been audited line by line against Lean's raw
+  goals by a separate model, twice: on the twelve sample proofs (83 lines, no
+  false or misleading line), and on 24 real proofs from Mathlib (306 lines, no
+  false line, four imprecise ones, three of which led to fixes; see "Tried on
+  real proofs"). A tactic the rules have not met could still be described
+  clumsily or incompletely.
+- One known imprecision remains. Lean quietly re-creates hypotheses it did not
+  really change, so hypotheses are matched by Lean's identity for them first
+  and by name and type second. A genuinely new variable that takes the name
+  and type of one that has just gone away (the `n` of an induction case
+  `| mul m n hm hn` replacing the theorem's `n`) is therefore not announced
+  as new.
 - What it leaves out can still surprise a reader. It does not say that
   `apply lemma h1 h2` used `h1` and `h2`, that Lean renamed a bound variable,
   or that `Even n` was unfolded to `n = k + k`; it only shows the goals that
@@ -229,15 +234,25 @@ The environment variables `PROOFLENS_BACKEND` and `PROOFLENS_MODEL` set the defa
 .venv\Scripts\python -m pytest tests
 ```
 
-They run without Lean or a model: the tree builder is checked against a saved
-real trace, and the audit rules, the app's job runner and its local server
-against scripted stand-ins.
+They run without Lean or a model: the tree builder is checked against saved
+real traces (the two sample files and one proof from Mathlib's Archive), and
+the audit rules, the app's job runner and its local server against scripted
+stand-ins.
+
+`python tools/realworld.py` runs the model-free stages over eighteen files
+from Mathlib and its Archive (it needs the downloaded Mathlib) and reports
+what Lean, the tree builder and the Exact reading make of them.
 
 ## Limits
 
 - A file is checked with Lean's default options, not the options a project
   sets in its lakefile (for example Mathlib's own `autoImplicit false`).
 - Proofs written as a single term (no tactics) are listed but have no steps.
+- A proof written as a term with tactic blocks inside it (`fun x => by …`,
+  `⟨by simp, by omega⟩`, a term-mode `calc`) is shown block by block, each
+  with its own goal, and marked as not being the whole argument: Lean records
+  no goals for the term that combines the blocks. About a quarter of the real
+  Mathlib proofs tried are of this kind.
 - In a `calc` chain, only the steps justified by tactics (`:= by …`) have goals
   recorded; a step justified by a bare lemma name is shown as text.
 - Automation (`simp`, `omega`, ...) is described by what it proved, not how:

@@ -46,7 +46,9 @@ def goalJson (g : MVarId) : MetaM Json := do
       let tyStr := (← ppExpr ty).pretty
       let isP ← try isProp ty catch _ => pure false
       let mut fields : List (String × Json) := [
-        ("name", toJson ld.userName.toString), ("type", toJson tyStr), ("isProp", toJson isP)]
+        ("name", toJson ld.userName.toString), ("type", toJson tyStr), ("isProp", toJson isP),
+        -- Lean's identity for this hypothesis: two hypotheses may share a name.
+        ("fvar", toJson ld.fvarId.name.toString)]
       if let some v := ld.value? then
         let vStr := (← ppExpr (← instantiateMVars v)).pretty
         fields := fields ++ [("value", toJson vStr)]

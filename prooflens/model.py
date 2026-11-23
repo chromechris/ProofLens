@@ -351,13 +351,61 @@ def _as_lean_shows(goal: dict) -> None:
     would be read as one fact that changed and another that appeared."""
     if goal.get("tag") and "._@." in goal["tag"]:
         goal["tag"] = goal["tag"].split("._@.")[0]
-    later: set[str] = set()
+    later: set[str] = set()  # names a later hypothesis has, which shadow earlier ones
+    daggers: dict[str, int] = {}
     for h in reversed(goal["hyps"]):
-        name = _shown(h["name"])
-        if name in later and not name.endswith("✝"):
-            name += "✝"
-        later.add(_shown(h["name"]))
-        h["name"] = name
+        stem = h["name"].split("._@.")[0]
+        if "._@." in h["name"] or stem in later:
+            # Lean numbers these from the bottom up: inst✝, inst✝¹, inst✝², ...
+            nth = daggers.get(stem, 0)
+            daggers[stem] = nth + 1
+            h["name"] = stem + "✝" + (str(nth).translate(_SUPERSCRIPT) if nth else "")
+        else:
+            later.add(stem)
+
+
+_SUPERSCRIPT = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _hyp_id(h: dict):
+    """Lean's own identity for a hypothesis. Names will not do: an induction case may
+    introduce a new `t` while the old one lives on as `t✝`. (Traces from before the
+    extractor recorded this fall back to name and type.)"""
+    return h.get("fvar") or (h["name"], _one_line(h["type"]))
+
+
+def _compare(before: list[dict], after: list[dict]) -> tuple[list[dict], list[dict], list[tuple[str, str]]]:
+    """(hypotheses new in `after`, hypotheses of `before` that are gone or altered,
+    (old name, new name) of those still there but shown under another name)."""
+    def same(a: dict, b: dict) -> bool:
+        return _one_line(a["type"]) == _one_line(b["type"])
+
+    old = {_hyp_id(h): h for h in before}
+    kept, unmatched, renamed = set(), [], []
+    for h in after:
+        was = old.get(_hyp_id(h))
+        if was is None or not same(was, h):
+            unmatched.append(h)
+            continue
+        kept.add(_hyp_id(h))
+        if was["name"] != h["name"] and "✝" not in was["name"]:
+            renamed.append((was["name"], h["name"]))
+    # Lean re-creates hypotheses it did not really touch (`rw ... at h` re-introduces
+    # everything listed after `h`), under a new identity but the same name and type.
+    # Those are the same hypothesis to a reader. The price: a genuinely new variable
+    # that takes the name and type of one that just went away is not told apart.
+    new = []
+    for h in unmatched:
+        key = next((k for k, o in old.items() if k not in kept and o["name"] == h["name"] and same(o, h)), None)
+        if key is None:
+            new.append(h)
+        else:
+            kept.add(key)
+    return new, [h for key, h in old.items() if key not in kept], renamed
+
+
+def _renamed(pairs: list[tuple[str, str]]) -> str:
+    return ", ".join(f"the earlier `{a}` is now shown as `{b}`" for a, b in pairs)
 
 
 def _claims(goals: list[dict]) -> str:
@@ -387,32 +435,23 @@ def _case(goal: dict, end: str) -> str:
 def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ") -> str:
     """State a goal: in full, or, where the reading has already stated the goal `outer`
     that it grew out of, by what differs from that one."""
-    def key(h):
-        return h["name"], _one_line(h["type"])
     text = _case(goal, ". ")
     if outer is None:
         given = _context(goal["hyps"])
         text += f"Given {given}. " if given else ""
     else:
-        new = [h for h in goal["hyps"] if key(h) not in {key(o) for o in outer["hyps"]}]
-        gone = [h for h in outer["hyps"] if key(h) not in {key(n) for n in goal["hyps"]}]
+        new, gone, renamed = _compare(outer["hyps"], goal["hyps"])
         text += f"{new_label}{_context(new)}. " if new else ""
         text += f"No longer available: {_context(gone)}. " if gone else ""
+        text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
     return text + f"To prove: `{_one_line(goal['target'])}`."
 
 
 def _delta(before: dict, after: dict, backward_note: bool) -> str:
     """Describe how one goal differs from the goal it came from."""
-    old = [(h["name"], _one_line(h["type"])) for h in before["hyps"]]
-    new_hyps = []
-    remaining = list(old)
-    for h in after["hyps"]:
-        key = (h["name"], _one_line(h["type"]))
-        if key in remaining:
-            remaining.remove(key)
-        else:
-            new_hyps.append(h)
-    gone = dict(remaining)  # facts of the old goal that are absent or altered in the new one
+    new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"])
+    # Facts of the old goal that are absent or altered in the new one, by name.
+    gone = {h["name"]: _one_line(h["type"]) for h in lost}
     phrases = []
     fresh = []
     for h in new_hyps:
@@ -433,6 +472,8 @@ def _delta(before: dict, after: dict, backward_note: bool) -> str:
         # Only that it is gone: Lean's goals do not say whether it was used or just cleared.
         phrases.append(", ".join(f"`{_shown(n)} : {t}`" for n, t in gone.items())
                        + (" are" if len(gone) > 1 else " is") + " no longer available")
+    if renamed:
+        phrases.append(_renamed(renamed))
     old_claim, new_claim = _one_line(before["target"]), _one_line(after["target"])
     if old_claim == new_claim:
         phrases.append("the claim is unchanged" if phrases else "no visible change to this goal")

@@ -7,6 +7,8 @@ Lean, the tree builder and the Exact reading make of them:
     python tools/realworld.py              # every file in FILES
     python tools/realworld.py Imo1964Q1    # only files whose name contains this
     python tools/realworld.py --reuse      # keep the traces, rebuild only the readings
+    python tools/realworld.py --explain    # have the model explain the proofs in SELECTION
+    python tools/realworld.py --bundle     # write audit bundles for SELECTION
 
 Copies go to build/realworld/, next to each file's trace and a text dump of its
 Exact reading (<name>.exact.txt). No model is involved.
@@ -49,6 +51,27 @@ FILES = [
     "Mathlib/Analysis/SpecificLimits/Basic.lean",
 ]
 
+# The proofs given to the model and to the auditors: short to medium ones of every
+# kind above, three of them terms with tactic blocks inside.
+SELECTION = {
+    "Imo1964Q1": ["imo1964_q1a", "imo1964_q1b", "Imo1964Q1.two_pow_mod_seven"],
+    "Imo2001Q6": ["imo2001_q6"],
+    "Imo1962Q4": ["Imo1962Q4.solve_cos2_half", "imo1962_q4"],
+    "Imo2008Q3": ["imo2008_q3"],
+    "InverseTriangleSum": ["Theorems100.inverse_triangle_sum"],
+    "PerfectNumbers": ["Theorems100.Nat.perfect_two_pow_mul_mersenne_of_prime",
+                       "Theorems100.Nat.even_and_perfect_iff"],
+    "Infinite": ["Nat.not_bddAbove_setOfPred_prime"],
+    "Factorial_Basic": ["Nat.factorial_lt", "Nat.factorial_inj", "Nat.lt_factorial_self",
+                        "Nat.descFactorial_le_pow"],
+    "GCD_Basic": ["Nat.Coprime.lcm_eq_mul", "Nat.pow_sub_one_gcd_pow_sub_one"],
+    "Bertrand": ["Nat.exists_prime_lt_and_le_two_mul", "bertrand_main_inequality"],
+    "SumFourSquares": ["Nat.sum_four_squares"],
+    "Lemmas": ["IsCoprime.prod_left"],
+    "Cauchy": ["cauchySeq_bdd"],
+    "SpecificLimits_Basic": ["tendsto_pow_atTop_nhds_zero_iff", "sum_geometric_two_le"],
+}
+
 OUT = ROOT / "build" / "realworld"
 VAGUE = ("Lean records no goals for this step", "neither closes a goal", "goals at once",
          "no visible change", "runs are not listed here")
@@ -73,7 +96,103 @@ def exact_dump(doc) -> str:
     return "\n".join(lines) + "\n"
 
 
+def load(name: str):
+    trace = json.loads((OUT / f"{name}.trace.json").read_text(encoding="utf-8"))
+    return build_document(trace, (OUT / f"{name}.lean").read_text(encoding="utf-8"))
+
+
+def explain_selection() -> None:
+    """Have the model explain the proofs in SELECTION (traces must exist already)."""
+    from prooflens.backends import make_backend
+    from prooflens.explain import explain_document
+    from prooflens.render import render
+
+    backend = make_backend(None, None, False)
+    started = time.time()
+    for name, wanted in SELECTION.items():
+        doc = load(name)
+        missing = set(wanted) - {t.name for t in doc.theorems}
+        if missing:
+            print(f"{name}: no such proofs: {sorted(missing)}")
+        out = OUT / f"{name}.explanations.json"
+        print(f"== {name}", flush=True)
+        result = explain_document(doc, out, backend, only=wanted)
+        for tid, error in result["failed"].items():
+            print(f"  FAILED {doc.theorem(tid).name}: {error}", flush=True)
+        render(doc, result, OUT / f"{name}.html")
+    print(f"done in {(time.time() - started) / 60:.1f} minutes")
+
+
+def audit_bundles(per_bundle: int = 5) -> None:
+    """Write what an auditor needs for the proofs in SELECTION: Lean's raw goals around
+    every step (no computed effect lines), then the texts to check against them."""
+    from prooflens.explain import AUDIENCES
+
+    blocks = []
+    for name, wanted in SELECTION.items():
+        doc = load(name)
+        saved = {}
+        if (OUT / f"{name}.explanations.json").exists():
+            saved = json.loads((OUT / f"{name}.explanations.json").read_text(encoding="utf-8"))["theorems"]
+        for thm in doc.theorems:
+            if thm.name not in wanted:
+                continue
+            out = ["=" * 100, f"THEOREM {thm.name}   (file {name}.lean)", "LEAN SOURCE:",
+                   doc.source.slice(thm.start, thm.end), ""]
+            if thm.pieces:
+                out += ["NOTE: this proof is a term. Lean recorded goals only for the tactic blocks inside it.", ""]
+            out.append("LEAN'S RECORD OF EACH STEP (ground truth; goals exactly as Lean printed them):")
+            for n in thm.root.walk():
+                if n.kind == "proof":
+                    continue
+                out.append(f"--- step [{n.id}]: {n.head}")
+                if n.synthetic:
+                    out.append("    (a link of a calc chain; Lean recorded no goals for the link itself)")
+                    continue
+                runs = n.runs if len(n.runs) > 1 else [(n.goals_before, n.goals_after)]
+                for r, (before, after) in enumerate(runs[:6], 1):
+                    if len(runs) > 1:
+                        out.append(f"    RUN {r} of {len(runs)} (Lean ran this step once per goal):")
+                    for label, goals in (("ALL PENDING GOALS BEFORE", before), ("ALL PENDING GOALS AFTER", after)):
+                        out.append(f"    {label}:" + ("" if goals else " none"))
+                        for g in goals:
+                            out.append("      goal " + g["id"] + (f" (case {g['tag']})" if g.get("tag") else ""))
+                            out.extend("        " + line for line in g["pretty"].splitlines())
+            base = thm.root.opening_goal()
+            out += ["", "EXACT READING TO AUDIT (built by fixed rules; [..] is the Lean step a line is about):"]
+            k = 0
+            for sub in thm.subproofs():
+                out.append(f"  -- part {sub.id}" + ("" if sub is thm.root else f": {sub.head.splitlines()[0]}"))
+                for it in sub.exact(None if sub is thm.root else base):
+                    k += 1
+                    lean = f"[{it['steps'][0]}: {it['lean']}] " if it["lean"] else f"[about {it['steps'][0]}] "
+                    out.append(f"  E{k} {'    ' * it['depth']}{lean}{it['text']}")
+            entry = saved.get(thm.id)
+            if entry:
+                out += ["", "MODEL-WRITTEN EXPLANATIONS TO AUDIT (each sentence cites the steps it describes):"]
+                k = 0
+                for sub_id, sub in entry["subproofs"].items():
+                    for aud in AUDIENCES:
+                        out.append(f"  -- part {sub_id}, reader: {aud}")
+                        for item in sub[aud]:
+                            k += 1
+                            out.append(f"  M{k} [{', '.join(item['steps'])}] {item['text']}")
+            blocks.append("\n".join(out) + "\n")
+    folder = OUT / "audit"
+    folder.mkdir(exist_ok=True)
+    for old in folder.glob("bundle_*.txt"):
+        old.unlink()
+    for i in range(0, len(blocks), per_bundle):
+        path = folder / f"bundle_{i // per_bundle + 1}.txt"
+        path.write_text("\n".join(blocks[i:i + per_bundle]), encoding="utf-8")
+        print(path, f"{path.stat().st_size // 1024} KB, {len(blocks[i:i + per_bundle])} proofs")
+
+
 def main() -> None:
+    if "--explain" in sys.argv:
+        return explain_selection()
+    if "--bundle" in sys.argv:
+        return audit_bundles()
     reuse = "--reuse" in sys.argv  # keep the traces already there; only rebuild the readings
     wanted = [a for a in sys.argv[1:] if not a.startswith("--")]
     stems = Counter(Path(rel).stem for rel in FILES)
@@ -116,6 +235,12 @@ def main() -> None:
         for t in doc.theorems:
             if t.root and t.status == "verified":
                 kinds.update(n.lean_kind.split(".")[-1] for n in t.root.walk() if n.kind == "step")
+        # Self-check: every hypothesis name we show must be one Lean printed for that goal.
+        for t in trace["tactics"]:
+            for g in t["goalsBefore"] + t["goalsAfter"]:
+                printed = set(g["pretty"].replace("\n", " ").split())
+                totals["hypotheses"] += len(g["hyps"])
+                totals["hypothesis names Lean did not print"] += sum(h["name"] not in printed for h in g["hyps"])
         totals.update(status)
         totals["steps"] += steps
         totals["files"] += 1
