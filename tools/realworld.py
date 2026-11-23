@@ -52,7 +52,7 @@ FILES = [
 ]
 
 # The proofs given to the model and to the auditors: short to medium ones of every
-# kind above, three of them terms with tactic blocks inside.
+# kind above, two of them terms with tactic blocks inside.
 SELECTION = {
     "Imo1964Q1": ["imo1964_q1a", "imo1964_q1b", "Imo1964Q1.two_pow_mod_seven"],
     "Imo2001Q6": ["imo2001_q6"],

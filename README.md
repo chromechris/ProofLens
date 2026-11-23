@@ -149,7 +149,7 @@ several goals by `<;>`, hypotheses shadowed by `rw … at h`, and the new Lean
 module syntax. As a self-check, all 53,387 hypothesis names shown for these
 files equal the names Lean printed.
 
-**The Exact reading.** For 24 of these proofs (4 to 13 steps each, three of
+**The Exact reading.** For 24 of these proofs (4 to 13 steps each, two of
 them terms) two auditors checked its 306 lines against Lean's raw goals. They
 found no false line and four imprecise ones; three of those shared one cause
 (hypotheses compared by name), since fixed.
@@ -175,7 +175,7 @@ What this shows:
 - Fifteen of the 24 proofs had no wrong sentence.
 - The page's own flags caught 9 of the 51. A sentence without a flag is not
   thereby checked.
-- The three term proofs were not the problem (no wrong sentence among them).
+- The two term proofs were not the problem (no wrong sentence in either).
 - Three proofs first failed with "the answer was cut off": the model fell
   into a runaway answer and the retry repeated it exactly. Retries now differ
   from the first attempt, and all three then went through.
