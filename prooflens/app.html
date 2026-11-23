@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofLens</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f23; --muted: #6a6f78; --line: #dedbd2;
+  --code-bg: #f1efe8; --accent: #2f5fd0; --accent-ink: #ffffff; --accent-soft: #dfe8fb;
+  --ok: #1d7a46; --warn: #9a5b00; --warn-bg: #fdeec9; --bad: #a6262b; --bad-bg: #fbe0e0;
+  --mono: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c; --panel: #1e2126; --ink: #e6e4de; --muted: #979ca6; --line: #33373e;
+    --code-bg: #262a30; --accent: #8fb0ff; --accent-ink: #10131a; --accent-soft: #263556;
+    --ok: #7fd3a0; --warn: #f0c36a; --warn-bg: #40300f; --bad: #ff9a9a; --bad-bg: #472023;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans);
+       display: flex; flex-direction: column; }
+button, select, input { font: inherit; color: inherit; }
+button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+select, input[type=text] { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+code { font-family: var(--mono); font-size: 12.5px; }
+
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 14px;
+       background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar .file { min-width: 0; flex: 1 1 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.bar .file b { color: var(--ink); font-weight: 600; }
+.bar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+
+.notice { padding: 9px 14px; border-bottom: 1px solid var(--line); }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+.notice.bad { background: var(--bad-bg); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice code { display: block; margin-top: 4px; padding: 6px 8px; background: var(--panel); color: var(--ink);
+               border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
+.progress { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.track { flex: 0 0 180px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.track i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.track.busy i { width: 35%; animation: slide 1.2s ease-in-out infinite alternate; }
+@keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
+@media (prefers-reduced-motion: reduce) { .track.busy i { animation: none; width: 100%; opacity: .5; } }
+
+main { flex: 1; min-height: 0; display: flex; }
+iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
+.welcome { margin: auto; max-width: 620px; padding: 32px 24px; }
+.welcome h1 { font-size: 26px; margin: 0 0 8px; }
+.welcome p { color: var(--muted); margin: 0 0 18px; font-size: 15px; }
+.row { display: flex; gap: 8px; margin: 10px 0; }
+.row input { flex: 1; min-width: 0; }
+.welcome h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 26px 0 6px; }
+.recent { list-style: none; margin: 0; padding: 0; }
+.recent button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; }
+.recent button:hover { background: var(--accent-soft); }
+.recent b { font-weight: 600; }
+.recent span { color: var(--muted); margin-left: 8px; font-size: 12.5px; overflow-wrap: anywhere; }
+.hint { color: var(--bad); min-height: 1.5em; margin: 4px 0 0; font-size: 13px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="primary" id="open">Open Lean file…</button>
+  <span class="file" id="file"></span>
+  <label>Model <select id="model"></select></label>
+  <button id="again" title="Write the explanations again from scratch">Explain again</button>
+  <button id="stop" hidden>Stop</button>
+</div>
+<div id="notices"></div>
+<div class="progress" id="progress" hidden>
+  <div class="track" id="track"><i></i></div><span id="message"></span>
+</div>
+<main>
+  <section class="welcome" id="welcome">
+    <h1>ProofLens</h1>
+    <p>Open a Lean 4 file. Lean checks every proof, then each one is explained three ways:
+      for a mathematician, for someone learning Lean, and for an undergraduate.
+      Every sentence stays linked to the Lean steps and goals it describes.
+      A fourth reading, <b>Exact</b>, is built from Lean's goals alone, with no AI model.</p>
+    <button class="primary" id="open2">Open Lean file…</button>
+    <div class="row">
+      <input type="text" id="path" placeholder="…or paste the full path of a .lean file" spellcheck="false">
+      <button id="go">Open</button>
+    </div>
+    <p class="hint" id="hint"></p>
+    <div id="recentBox" hidden>
+      <h2>Recent files</h2>
+      <ul class="recent" id="recent"></ul>
+    </div>
+  </section>
+  <iframe id="view" title="Explained proofs" hidden></iframe>
+</main>
+
+<script>
+const TOKEN = '__TOKEN__';
+const $ = id => document.getElementById(id);
+const INSTALL_LEAN = 'curl.exe -sSfL -o "$env:TEMP\\elan-init.ps1" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.ps1; powershell -ExecutionPolicy Bypass -Command "& \'$env:TEMP\\elan-init.ps1\' -NoPrompt 1"';
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {'X-ProofLens': TOKEN, 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+
+let state = null;      // last status from the server
+let shownVersion = -1; // which version of the page the frame shows
+let localError = '';   // a problem with the last thing the user tried
+
+const baseName = p => p.split(/[\\/]/).pop();
+
+async function openPath(path, force) {
+  localError = '';
+  try {
+    await api('/api/open', {path, force: !!force});
+  } catch (e) {
+    localError = e.message;
+  }
+  await refresh();
+}
+
+async function pick() {
+  localError = '';
+  try {
+    const {path} = await api('/api/pick', {});
+    if (path) await openPath(path);
+  } catch (e) {
+    localError = e.message;
+    $('path').focus();
+    await refresh();
+  }
+}
+
+function notice(kind, text, command) {
+  const box = document.createElement('div');
+  box.className = 'notice ' + kind;
+  box.textContent = text;
+  if (command) {
+    const code = document.createElement('code');
+    code.textContent = command;
+    box.appendChild(code);
+  }
+  return box;
+}
+
+function showPage(version) {
+  const frame = $('view');
+  // Keep the reader's place when the page is refreshed with a new explanation.
+  let place = null;
+  try {
+    const doc = frame.contentDocument;
+    if (doc && doc.getElementById('source')) {
+      place = {y: frame.contentWindow.scrollY, src: doc.getElementById('source').scrollTop};
+    }
+  } catch (e) {}
+  frame.onload = () => {
+    if (!place) return;
+    try {
+      frame.contentWindow.scrollTo(0, place.y);
+      frame.contentDocument.getElementById('source').scrollTop = place.src;
+    } catch (e) {}
+  };
+  frame.src = '/page?v=' + version;
+}
+
+function draw() {
+  const {job, checks, settings, recent, hasPage, hasDialog} = state;
+  const running = job.state === 'running';
+
+  // Toolbar
+  $('file').innerHTML = '';
+  if (job.file) {
+    const b = document.createElement('b');
+    b.textContent = baseName(job.file);
+    let summary = '';
+    if (job.state === 'done' && job.summary) {
+      const s = job.summary;
+      summary = '  ·  ' + s.explained + ' of ' + s.proofs + ' proofs explained' +
+        (s.flagged ? ', ' + s.flagged + ' flagged by the audit' : '');
+    }
+    $('file').append(b, summary + '  ·  ' + job.file);
+    $('file').title = job.file;
+  }
+  $('open').disabled = $('open2').disabled = $('go').disabled = running;
+  $('again').disabled = running || !job.file;
+  $('stop').hidden = !running;
+  $('model').disabled = running;
+  const models = checks.models.includes(settings.model) ? checks.models : [settings.model, ...checks.models];
+  const wanted = models.join('|');
+  if ($('model').dataset.list !== wanted) {
+    $('model').dataset.list = wanted;
+    $('model').replaceChildren(...models.map(m => {
+      const o = document.createElement('option');
+      o.value = m;
+      o.textContent = checks.models.includes(m) ? m : m + ' (not downloaded)';
+      return o;
+    }));
+  }
+  $('model').value = settings.model;
+
+  // Notices: what is missing, and what went wrong
+  const notices = [];
+  if (!checks.lean) {
+    notices.push(notice('warn', 'Lean is not installed, and ProofLens needs it to check proofs. ' +
+      'Run this in PowerShell, then restart ProofLens:', INSTALL_LEAN));
+  }
+  if (!checks.ollama) {
+    notices.push(notice('warn', 'Ollama is not running, so explanations cannot be written. ' +
+      'Start the Ollama app (get it from ollama.com if it is not installed). ' +
+      'Lean\'s own steps and goals are shown either way.'));
+  } else if (!checks.modelReady) {
+    notices.push(notice('warn', 'The model "' + settings.model + '" has not been downloaded. ' +
+      'Run this in PowerShell, or choose another model:', 'ollama pull ' + settings.model));
+  }
+  if (job.state === 'needs_mathlib') {
+    const box = notice('warn', job.error + ' It is a download of several gigabytes, done once and kept for every later file. ');
+    const btn = document.createElement('button');
+    btn.textContent = 'Download Mathlib';
+    btn.addEventListener('click', () => api('/api/download-mathlib', {}).then(refresh));
+    box.appendChild(btn);
+    notices.push(box);
+  }
+  if (job.state === 'error' && job.error) notices.push(notice('bad', job.error));
+  if (job.state === 'stopped') notices.push(notice('warn', 'Stopped. Proofs explained so far are kept.'));
+  $('notices').replaceChildren(...notices);
+
+  // Progress
+  $('progress').hidden = !running;
+  if (running) {
+    $('message').textContent = job.message;
+    const known = job.total > 0 && job.done > 0;
+    $('track').classList.toggle('busy', !known);
+    $('track').firstElementChild.style.width = known ? (100 * job.done / job.total) + '%' : '';
+  }
+
+  // Main area
+  $('welcome').hidden = hasPage;
+  $('view').hidden = !hasPage;
+  if (hasPage && job.version !== shownVersion) {
+    shownVersion = job.version;
+    showPage(job.version);
+  }
+  $('hint').textContent = localError;
+  $('open2').hidden = !hasDialog;
+  $('recentBox').hidden = recent.length === 0;
+  $('recent').replaceChildren(...recent.map(path => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    const name = document.createElement('b');
+    name.textContent = baseName(path);
+    const where = document.createElement('span');
+    where.textContent = path;
+    btn.append(name, where);
+    btn.disabled = running;
+    btn.addEventListener('click', () => openPath(path));
+    li.appendChild(btn);
+    return li;
+  }));
+}
+
+async function refresh() {
+  try {
+    state = await api('/api/status');
+    draw();
+  } catch (e) { /* the server is briefly busy; the next poll will catch up */ }
+}
+
+async function loop() {
+  await refresh();
+  setTimeout(loop, state && state.job.state === 'running' ? 700 : 2500);
+}
+
+$('open').addEventListener('click', pick);
+$('open2').addEventListener('click', pick);
+$('go').addEventListener('click', () => openPath($('path').value));
+$('path').addEventListener('keydown', e => { if (e.key === 'Enter') openPath($('path').value); });
+$('again').addEventListener('click', () => state.job.file && openPath(state.job.file, true));
+$('stop').addEventListener('click', () => api('/api/stop', {}).then(refresh));
+$('model').addEventListener('change', e => api('/api/settings', {model: e.target.value}).then(refresh));
+loop();
+</script>
+</body>
+</html>

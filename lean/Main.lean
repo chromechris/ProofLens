@@ -1,0 +1,265 @@
+/-
+ProofLens extractor.
+
+Elaborates a Lean file and writes a JSON "trace" of what Lean actually did:
+every tactic the user wrote, with the goals before and after it, the lemmas
+that ended up in the proof term, and the declarations and messages of the file.
+
+Everything downstream (the explanations, the viewer) is built from this trace,
+never from a guess about what the source text means.
+
+Usage (from this directory):  lake exe prooflens-extract <input.lean> <output.json>
+-/
+import Lean
+
+open Lean Elab Meta
+
+namespace ProofLens
+
+/-- True for syntax the user typed, false for syntax produced by macro expansion. -/
+def isOriginal (stx : Syntax) : Bool :=
+  match stx.getHeadInfo with
+  | .original .. => true
+  | _ => false
+
+/-- Source range of a piece of syntax: 1-based lines, 0-based codepoint columns. -/
+def posJson (fm : FileMap) (stx : Syntax) : Option Json := do
+  let s ← stx.getPos?
+  let e ← stx.getTailPos?
+  let sp := fm.toPosition s
+  let ep := fm.toPosition e
+  some <| Json.mkObj [
+    ("line", toJson sp.line), ("col", toJson sp.column),
+    ("endLine", toJson ep.line), ("endCol", toJson ep.column)]
+
+/-- One goal: its hypotheses and target, pretty-printed by Lean. -/
+def goalJson (g : MVarId) : MetaM Json := do
+  let some decl := (← getMCtx).findDecl? g
+    | return Json.mkObj [
+        ("id", toJson g.name.toString), ("tag", Json.null), ("hyps", Json.arr #[]),
+        ("target", toJson "?"), ("pretty", toJson "<unknown goal>")]
+  withLCtx decl.lctx decl.localInstances do
+    let mut hyps : Array Json := #[]
+    for ld in decl.lctx do
+      if ld.isImplementationDetail then continue
+      let ty ← instantiateMVars ld.type
+      let tyStr := (← ppExpr ty).pretty
+      let isP ← try isProp ty catch _ => pure false
+      let mut fields : List (String × Json) := [
+        ("name", toJson ld.userName.toString), ("type", toJson tyStr), ("isProp", toJson isP)]
+      if let some v := ld.value? then
+        let vStr := (← ppExpr (← instantiateMVars v)).pretty
+        fields := fields ++ [("value", toJson vStr)]
+      hyps := hyps.push (Json.mkObj fields)
+    let target := (← ppExpr (← instantiateMVars decl.type)).pretty
+    let pretty := (← ppGoal g).pretty
+    let tag : Json :=
+      if decl.userName.isAnonymous then Json.null else toJson decl.userName.toString
+    return Json.mkObj [
+      ("id", toJson g.name.toString), ("tag", tag), ("hyps", Json.arr hyps),
+      ("target", toJson target), ("pretty", toJson pretty)]
+
+def goalsJson (ctx : ContextInfo) (goals : List MVarId) : IO (Array Json) :=
+  ctx.runMetaM {} (goals.toArray.mapM goalJson)
+
+/-- Constants appearing in the proof terms assigned to `goals` (under `ctx`'s metavariable context). -/
+def usedConstants (ctx : ContextInfo) (goals : List MVarId) : IO (Array Name) :=
+  ctx.runMetaM {} do
+    let mut seen : NameSet := {}
+    for g in goals do
+      let e ← instantiateMVars (mkMVar g)
+      for c in e.getUsedConstants do
+        seen := seen.insert c
+    return seen.toList.toArray
+
+def tryIO (x : IO α) (dflt : α) : IO α := do
+  try x catch _ => pure dflt
+
+structure St where
+  nodes : Array Json := #[]
+  consts : NameSet := {}
+
+abbrev M := StateT St IO
+
+/-- Walk an info tree, recording every user-written tactic with its goals. -/
+partial def walk (fm : FileMap) (cmd : Nat) (ctx? : Option ContextInfo) (parent : Option Nat) :
+    InfoTree → M Unit
+  | .context pc t => walk fm cmd (pc.mergeIntoOuter? ctx?) parent t
+  | .hole _ => pure ()
+  | .node info children => do
+    let mut parent' := parent
+    match info, ctx? with
+    | .ofTacticInfo ti, some ctx =>
+      if isOriginal ti.stx then
+        if let some pos := posJson fm ti.stx then
+          let before ← tryIO (goalsJson { ctx with mctx := ti.mctxBefore } ti.goalsBefore) #[]
+          let after ← tryIO (goalsJson { ctx with mctx := ti.mctxAfter } ti.goalsAfter) #[]
+          let used ← tryIO (usedConstants { ctx with mctx := ti.mctxAfter } ti.goalsBefore) #[]
+          let id := (← get).nodes.size
+          let node := Json.mkObj [
+            ("id", toJson id), ("cmd", toJson cmd), ("parent", toJson parent),
+            ("kind", toJson ti.stx.getKind.toString), ("pos", pos),
+            ("goalsBefore", Json.arr before), ("goalsAfter", Json.arr after),
+            ("used", toJson (used.map (·.toString)))]
+          modify fun s =>
+            { s with nodes := s.nodes.push node, consts := used.foldl (·.insert ·) s.consts }
+          parent' := some id
+          -- Lean keeps no tactic record for the individual steps of a `calc` chain,
+          -- only for the tactic blocks inside them. Record where each step is in the
+          -- source so the chain can be shown step by step. These carry no goals.
+          if ti.stx.getKind == `Lean.calcSteps then
+            for step in #[ti.stx[0]] ++ ti.stx[1].getArgs do
+              let k := step.getKind
+              if k == `Lean.calcFirstStep || k == `Lean.calcStep then
+                if let some stepPos := posJson fm step then
+                  let stepId := (← get).nodes.size
+                  let stepNode := Json.mkObj [
+                    ("id", toJson stepId), ("cmd", toJson cmd), ("parent", toJson (some id)),
+                    ("kind", toJson k.toString), ("pos", stepPos),
+                    ("goalsBefore", Json.arr #[]), ("goalsAfter", Json.arr #[]),
+                    ("used", Json.arr #[]), ("synthetic", toJson true)]
+                  modify fun s => { s with nodes := s.nodes.push stepNode }
+    | _, _ => pure ()
+    let ctx' := info.updateContext? ctx?
+    for c in children do
+      walk fm cmd ctx' parent' c
+
+/-- The command syntax at the root of a top-level info tree. -/
+partial def topCommand? : InfoTree → Option Syntax
+  | .context _ t => topCommand? t
+  | .node (.ofCommandInfo ci) _ => some ci.stx
+  | _ => none
+
+/-- For a declaration command: the inner kind (`theorem`, `def`, `example`, ...) and the name as written. -/
+def declHeader (stx : Syntax) : String × Option String :=
+  if stx.getKind == `Lean.Parser.Command.declaration then
+    let inner := stx[1]
+    let name? := (inner.find? (·.getKind == `Lean.Parser.Command.declId)).map (·[0].getId.toString)
+    (inner.getKind.toString, name?)
+  else
+    (stx.getKind.toString, none)
+
+def runCore (env : Environment) (x : CoreM α) : IO α := do
+  let ctx : Core.Context := { fileName := "<prooflens>", fileMap := default }
+  let (a, _) ← x.toIO ctx { env := env }
+  return a
+
+def ppType (e : Expr) : CoreM String :=
+  (do return (← ppExpr e).pretty : MetaM String).run'
+
+/-- Declarations added by this file, with Lean's own pretty-printed statement. -/
+def declsJson (env : Environment) : IO (Array Json) :=
+  runCore env do
+    let mut out : Array Json := #[]
+    for (n, ci) in env.constants.map₂.toList do
+      let some r ← findDeclarationRanges? n | continue
+      let kind := match ci with
+        | .thmInfo _ => "theorem"
+        | .defnInfo _ => "def"
+        | .axiomInfo _ => "axiom"
+        | .opaqueInfo _ => "opaque"
+        | .inductInfo _ => "inductive"
+        | .ctorInfo _ => "constructor"
+        | .recInfo _ => "recursor"
+        | .quotInfo _ => "quot"
+      let ty ← try ppType ci.type catch _ => pure "?"
+      let sig ← try
+          (do return (← PrettyPrinter.ppSignature n).fmt.pretty : MetaM String).run'
+        catch _ => pure ""
+      let doc ← findDocString? env n
+      let shown := (privateToUserName? n).getD n
+      out := out.push <| Json.mkObj [
+        ("name", toJson shown.toString), ("kind", toJson kind),
+        ("type", toJson ty), ("signature", toJson sig), ("doc", toJson doc),
+        ("line", toJson r.range.pos.line), ("col", toJson r.range.pos.column),
+        ("endLine", toJson r.range.endPos.line), ("endCol", toJson r.range.endPos.column)]
+    return out
+
+/-- Statements of the theorems and axioms that proofs in this file relied on. -/
+def constsJson (env : Environment) (names : NameSet) : IO Json :=
+  runCore env do
+    let mut fields : List (String × Json) := []
+    for n in names.toList do
+      let some ci := env.find? n | continue
+      let isFact := match ci with
+        | .thmInfo _ => true
+        | .axiomInfo _ => true
+        | _ => false
+      if isFact then
+        let ty ← try ppType ci.type catch _ => pure "?"
+        -- Typeclass instances are plumbing, not lemmas a reader should be told about.
+        let inst := Meta.isInstanceCore env n
+        fields := (n.toString, Json.mkObj [("type", toJson ty), ("isInstance", toJson inst)]) :: fields
+    return Json.mkObj fields
+
+unsafe def run (input output : System.FilePath) : IO Unit := do
+  enableInitializersExecution
+  initSearchPath (← findSysroot)
+  let src ← IO.FS.readFile input
+  let inputCtx := Parser.mkInputContext src input.toString
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  -- Elaborate proofs synchronously so every info tree is complete when we read it.
+  let opts : Options := Options.empty.setBool `Elab.async false
+  let (env, messages) ← processHeader header opts messages inputCtx
+  let cmdState : Command.State :=
+    { Command.mkState env messages opts with infoState := { enabled := true } }
+  let st ← IO.processCommands inputCtx parserState cmdState
+  let fm := inputCtx.fileMap
+
+  let mut cmds : Array Json := #[]
+  let mut s : St := {}
+  let mut idx := 0
+  for t in st.commandState.infoState.trees do
+    match topCommand? t with
+    | some stx =>
+      let (kind, name?) := declHeader stx
+      cmds := cmds.push <| Json.mkObj [
+        ("index", toJson idx), ("kind", toJson kind), ("name", toJson name?),
+        ("pos", toJson (posJson fm stx))]
+    | none =>
+      cmds := cmds.push <| Json.mkObj [
+        ("index", toJson idx), ("kind", Json.null), ("name", Json.null), ("pos", Json.null)]
+    let (_, s') ← (walk fm idx none none t).run s
+    s := s'
+    idx := idx + 1
+
+  let mut msgs : Array Json := #[]
+  for m in st.commandState.messages.toList do
+    let text ← m.data.toString
+    let sev := match m.severity with
+      | .error => "error"
+      | .warning => "warning"
+      | .information => "info"
+    msgs := msgs.push <| Json.mkObj [
+      ("severity", toJson sev), ("line", toJson m.pos.line), ("col", toJson m.pos.column),
+      ("text", toJson text)]
+
+  let finalEnv := st.commandState.env
+  let decls ← tryIO (declsJson finalEnv) #[]
+  let consts ← tryIO (constsJson finalEnv s.consts) (Json.mkObj [])
+
+  let result := Json.mkObj [
+    ("version", toJson (1 : Nat)),
+    ("file", toJson input.toString),
+    ("lean", toJson Lean.versionString),
+    ("messages", Json.arr msgs),
+    ("commands", Json.arr cmds),
+    ("decls", Json.arr decls),
+    ("tactics", Json.arr s.nodes),
+    ("consts", consts)]
+  IO.FS.writeFile output result.compress
+
+end ProofLens
+
+unsafe def main (args : List String) : IO UInt32 := do
+  match args with
+  | [input, output] =>
+    try
+      ProofLens.run input output
+      return 0
+    catch e =>
+      IO.eprintln s!"prooflens-extract: {e}"
+      return 1
+  | _ =>
+    IO.eprintln "usage: prooflens-extract <input.lean> <output.json>"
+    return 2

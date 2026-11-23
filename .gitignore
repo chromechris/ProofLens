@@ -1,0 +1,11 @@
+build/
+build-app/
+dist/
+.venv/
+mathlib-workspace/
+lean/.lake/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+.claude/settings.local.json

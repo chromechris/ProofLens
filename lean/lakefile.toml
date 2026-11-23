@@ -1,0 +1,9 @@
+name = "prooflens"
+version = "0.1.0"
+defaultTargets = ["prooflens-extract"]
+
+[[lean_exe]]
+name = "prooflens-extract"
+root = "Main"
+# The extractor elaborates other Lean files, so it needs the interpreter.
+supportInterpreter = true

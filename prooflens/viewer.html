@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · ProofLens</title>
+<link rel="stylesheet" href="__KATEX__/katex.min.css">
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f23; --muted: #6a6f78; --line: #dedbd2;
+  --code-bg: #f1efe8; --accent: #2f5fd0; --accent-soft: #dfe8fb; --hl: #ffe08a;
+  --ok: #1d7a46; --ok-bg: #dff3e6; --warn: #9a5b00; --warn-bg: #fdeec9; --bad: #a6262b; --bad-bg: #fbe0e0;
+  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c; --panel: #1e2126; --ink: #e6e4de; --muted: #979ca6; --line: #33373e;
+    --code-bg: #262a30; --accent: #8fb0ff; --accent-soft: #263556; --hl: #6b5510;
+    --ok: #7fd3a0; --ok-bg: #1c3a29; --warn: #f0c36a; --warn-bg: #40300f; --bad: #ff9a9a; --bad-bg: #472023;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+code, pre { font-family: var(--mono); font-size: 13px; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+header.top {
+  position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
+  padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center;
+}
+header.top h1 { font-size: 16px; margin: 0; font-weight: 650; }
+header.top .meta { color: var(--muted); font-size: 13px; }
+.seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button {
+  font: inherit; font-size: 13px; padding: 6px 12px; border: 0; background: transparent; color: var(--ink); cursor: pointer;
+}
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+@media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { color: #10131a; } }
+
+.trust { padding: 10px 20px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.trust b { color: var(--ink); font-weight: 600; }
+
+main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px; align-items: start; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } }
+
+#source {
+  position: sticky; top: 64px; max-height: calc(100vh - 84px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 0;
+}
+@media (max-width: 900px) { #source { position: static; max-height: 50vh; } }
+.ln { display: flex; }
+.ln .no { flex: 0 0 44px; text-align: right; padding-right: 12px; color: var(--muted); user-select: none; font: 12px/1.65 var(--mono); }
+.ln .tx { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.65 var(--mono); padding-right: 12px; }
+.tx span[data-n] { cursor: pointer; border-radius: 3px; }
+.tx span[data-n]:hover { background: var(--accent-soft); }
+.hl { background: var(--hl) !important; }
+
+.thm { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 20px; }
+.thm h2 { font-size: 17px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-family: var(--mono); font-weight: 600; }
+.badge { font: 600 11.5px/1 var(--sans); padding: 5px 8px; border-radius: 999px; }
+.badge.ok { background: var(--ok-bg); color: var(--ok); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+.badge.bad { background: var(--bad-bg); color: var(--bad); }
+.doc { color: var(--muted); margin: 0 0 10px; }
+.stmt { background: var(--code-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+.problem { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+
+.sub { border-left: 3px solid var(--accent); padding: 2px 0 2px 14px; margin: 14px 0; }
+.sub .sub { border-left-color: var(--line); }
+.sub > h3 { font-size: 14.5px; margin: 0 0 6px; font-weight: 650; }
+.sub > h3 code { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.prose { font: 16px/1.65 var(--serif); margin: 0 0 10px; display: none; }
+body[data-aud="mathematician"] .prose.mathematician,
+body[data-aud="lean_learner"] .prose.lean_learner,
+body[data-aud="undergraduate"] .prose.undergraduate { display: block; }
+body[data-aud="exact"] .prose.exact { display: block; }
+.prose code { background: var(--code-bg); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+/* The Exact reading: one line per step, built from Lean's goals with no model. */
+.prose.exact { font: 14.5px/1.55 var(--sans); }
+.xl { margin: 0 0 7px; }
+.xl .lean { display: block; font: 12.5px/1.5 var(--mono); color: var(--muted); background: none; padding: 0; }
+.xl.goal .sent { color: var(--muted); }
+.sub > h3 .t-exact, body[data-aud="exact"] .sub > h3 .t-model { display: none; }
+body[data-aud="exact"] .sub > h3 .t-exact { display: inline; }
+body[data-aud="exact"] .sub > .none.model { display: none; }
+.seg button.exact { border-left-width: 3px; border-left-style: double; }
+.sent { cursor: pointer; border-radius: 3px; padding: 1px 0; }
+.sent:hover, .sent.pin { background: var(--accent-soft); }
+.sent.flag { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
+.flagnote { font: 13px/1.45 var(--sans); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.none { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
+
+details.steps > summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 2px 0; }
+.step { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--panel); }
+.step > .row { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; cursor: pointer; }
+.step > .row pre { flex: 1; }
+.step > .row .tog { color: var(--muted); font-size: 12px; flex: none; }
+.step.hl-step { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.step .more { display: none; border-top: 1px solid var(--line); padding: 8px 10px; }
+.step.open .more { display: block; }
+.more h4 { font: 600 11.5px/1 var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 8px 0 4px; }
+.more h4:first-child { margin-top: 0; }
+.more pre { background: var(--code-bg); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
+.more .note { font-size: 13px; color: var(--muted); }
+.kids { margin-left: 16px; }
+</style>
+</head>
+<body data-aud="mathematician">
+<header class="top">
+  <h1>ProofLens</h1>
+  <span class="meta" id="meta"></span>
+  <div class="seg" role="group" aria-label="Reading level">
+    <button data-aud="mathematician">Mathematician</button>
+    <button data-aud="lean_learner">Learning Lean</button>
+    <button data-aud="undergraduate">Undergraduate</button>
+    <button data-aud="exact" class="exact" title="Built from Lean's goals by fixed rules. No AI model writes any of it.">Exact</button>
+  </div>
+</header>
+<div class="trust" id="trust"></div>
+<main>
+  <section id="source" aria-label="Lean source"></section>
+  <section id="proofs" aria-label="Explanations"></section>
+</main>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const AUDS = ['mathematician', 'lean_learner', 'undergraduate'];  // written by the model
+const MODES = [...AUDS, 'exact'];  // 'exact' is assembled from Lean's goals, with no model
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+const esc = s => s.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+// Prose: escape, then turn `code` into <code>. Maths ($...$) is rendered by KaTeX afterwards.
+const proseHtml = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const covers = (id, target) => target === id || target.startsWith(id + '.');
+// A flag raised by a fixed rule is certain; one raised by the reviewing model is an opinion.
+const checkLabel = f => (f.source === 'rule' ? 'Automatic check: ' : 'Model review: ') + f.problem;
+
+/* ---------- header ---------- */
+document.getElementById('meta').textContent = DATA.file + ' · ' + DATA.lean;
+const hasAny = Object.keys(DATA.explanations).length > 0;
+const FROM_LEAN = '<b>From Lean:</b> the statements, every step, and the goals before and after each step. ';
+function trustHtml(aud) {
+  if (aud === 'exact') {
+    return FROM_LEAN + '<b>Exact reading:</b> each line below is assembled from those goals by fixed rules. ' +
+      'No AI model wrote or reworded any of it, so it reads stiffly and keeps Lean\'s own names and notation. ' +
+      'It says what each step did to the goal, not why the author chose it. Click a line to see the step in the Lean source.';
+  }
+  return FROM_LEAN + (hasAny
+    ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + ') from those goals:</b> the explanations. ' +
+      'Each sentence was then audited by fixed rules and by a second model pass; a wavy underline marks sentences an audit questioned. ' +
+      'Click any sentence to see the Lean steps it describes. The <b>Exact</b> reading has no model-written text.'
+    : DATA.pending
+      ? 'The explanations are being written and will appear here proof by proof. The <b>Exact</b> reading is ready now.'
+      : 'No explanations have been generated for this file yet. The <b>Exact</b> reading needs none.');
+}
+
+/* ---------- source pane ---------- */
+const sourceEl = document.getElementById('source');
+DATA.source.forEach((segs, i) => {
+  const ln = el('div', 'ln');
+  ln.appendChild(el('span', 'no', String(i + 1)));
+  const tx = el('span', 'tx');
+  segs.forEach(([text, id]) => {
+    const s = el('span', null, text);
+    if (id) s.dataset.n = id;
+    tx.appendChild(s);
+  });
+  if (!segs.length) tx.textContent = ' ';
+  ln.appendChild(tx);
+  sourceEl.appendChild(ln);
+});
+
+/* ---------- proofs pane ---------- */
+function goalsPre(goals) {
+  return el('pre', null, goals.map(g => g.pretty).join('\n\n'));
+}
+
+function stepEl(node, expl) {
+  const wrap = el('div', 'step');
+  wrap.dataset.id = node.id;
+  const row = el('div', 'row');
+  row.appendChild(el('pre', null, node.head || node.label));
+  row.appendChild(el('span', 'tog', 'goals'));
+  wrap.appendChild(row);
+
+  const more = el('div', 'more');
+  if (node.effect) {
+    // Worked out from Lean's goals by fixed rules, not written by the model.
+    more.appendChild(el('h4', null, 'What this step did (computed from the goals)'));
+    const effect = el('div', 'note');
+    effect.innerHTML = esc(node.effect.charAt(0).toUpperCase() + node.effect.slice(1) + '.')
+      .replace(/`([^`]+)`/g, '<code>$1</code>');
+    more.appendChild(effect);
+  }
+  if (node.synthetic) {
+    more.appendChild(el('div', 'note', 'One link of the calc chain, as the author wrote it. ' +
+      'Lean records goals for the tactics inside a link, not for the link itself.'));
+  } else {
+    more.appendChild(el('h4', null, 'Goal before (from Lean)'));
+    more.appendChild(node.acted.length ? goalsPre(node.acted) : el('div', 'note', 'No goal recorded.'));
+    more.appendChild(el('h4', null, 'After'));
+    if (node.unchanged) more.appendChild(el('div', 'note', 'The same goals as before.'));
+    else if (node.produced.length) more.appendChild(goalsPre(node.produced));
+    else more.appendChild(el('div', 'note', 'Nothing left to prove here: this step finishes this goal.'));
+    if (node.untouched) {
+      more.appendChild(el('div', 'note', node.untouched + ' other pending goal(s) were not affected.'));
+    }
+    if (node.automation && node.isLeaf) {
+      more.appendChild(el('div', 'note', 'This tactic searches for the proof itself. ' +
+        'Lean records that it succeeded, not the reasoning it found.'));
+    }
+  }
+  if (node.lemmas.length) {
+    more.appendChild(el('h4', null, node.automation || node.synthetic
+      ? 'Lemmas named in this step' : 'Lemmas in the resulting proof'));
+    more.appendChild(el('pre', null,
+      node.lemmas.map(l => l + ' : ' + ((DATA.consts[l] || {}).type || '?')).join('\n')));
+  }
+  wrap.appendChild(more);
+
+  row.addEventListener('click', () => wrap.classList.toggle('open'));
+  row.addEventListener('mouseenter', () => highlight([node.id], false));
+  row.addEventListener('mouseleave', () => restore());
+
+  if (node.children.length) {
+    const kids = el('div', 'kids');
+    node.children.forEach(c => kids.appendChild(nodeEl(c, expl)));
+    wrap.appendChild(kids);
+  }
+  return wrap;
+}
+
+function subproofEl(node, expl, isRoot) {
+  const wrap = el('div', 'sub');
+  wrap.dataset.sub = node.id;
+  const sp = expl && expl.subproofs[node.id];
+  // The model's title is hidden in the Exact reading, which shows nothing a model wrote.
+  const plain = isRoot ? 'Proof' : (node.label || 'Part of the proof');
+  const h = el('h3');
+  h.appendChild(el('span', 't-model', sp ? sp.title : plain));
+  h.appendChild(el('span', 't-exact', plain.charAt(0).toUpperCase() + plain.slice(1)));
+  if (!isRoot && node.head) h.appendChild(el('code', null, node.head.split('\n')[0]));
+  wrap.appendChild(h);
+
+  if (node.exact.length) {
+    const p = el('div', 'prose exact');
+    node.exact.forEach(item => {
+      const line = el('div', 'xl' + (item.lean ? '' : ' goal'));
+      line.style.marginLeft = (item.depth * 22) + 'px';
+      if (item.lean) line.appendChild(el('code', 'lean', item.lean));
+      const span = el('span', 'sent');
+      span.innerHTML = proseHtml(item.text);
+      span.addEventListener('mouseenter', () => highlight(item.steps, false));
+      span.addEventListener('mouseleave', () => restore());
+      span.addEventListener('click', () => pin(span, item.steps));
+      line.appendChild(span);
+      p.appendChild(line);
+    });
+    wrap.appendChild(p);
+  }
+
+  if (sp) {
+    AUDS.forEach(aud => {
+      const p = el('p', 'prose ' + aud);
+      sp[aud].forEach((s, i) => {
+        const span = el('span', 'sent');
+        span.innerHTML = proseHtml(s.text);
+        const steps = s.steps.length ? s.steps : [node.id];
+        span.dataset.steps = steps.join(',');
+        const findings = (expl.findings || []).filter(
+          f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
+        if (findings.length) {
+          span.classList.add('flag');
+          span.title = findings.map(checkLabel).join('\n');
+        }
+        span.addEventListener('mouseenter', () => highlight(steps, false));
+        span.addEventListener('mouseleave', () => restore());
+        span.addEventListener('click', () => pin(span, steps));
+        p.appendChild(span);
+        p.appendChild(document.createTextNode(' '));
+        findings.forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
+      });
+      (expl.findings || [])
+        .filter(f => f.subproof === node.id && f.audience === aud && f.item === 0)
+        .forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
+      wrap.appendChild(p);
+    });
+  } else {
+    const failure = (DATA.failed || {})[node.id.split('.')[0]];
+    wrap.appendChild(el('p', 'none model', failure
+      ? 'The model could not explain this proof (' + failure + '). The steps below are Lean\'s own record. "Explain again" retries it.'
+      : DATA.pending
+      ? 'The explanation of this part is being written… The steps below are Lean\'s own record.'
+      : hasAny
+        ? 'No explanation was produced for this part. The steps below are Lean\'s own record.'
+        : 'Explanation not generated yet. The steps below are Lean\'s own record.'));
+  }
+
+  const det = el('details', 'steps');
+  det.open = !sp;
+  det.appendChild(el('summary', null, 'Lean steps (' + node.children.length + ')'));
+  node.children.forEach(c => det.appendChild(nodeEl(c, expl)));
+  wrap.appendChild(det);
+  return wrap;
+}
+
+function nodeEl(node, expl) {
+  return node.isSubproof ? subproofEl(node, expl, false) : stepEl(node, expl);
+}
+
+const STATUS = {
+  verified: ['ok', 'Checked by Lean'],
+  term: ['ok', 'Checked by Lean'],
+  incomplete: ['warn', 'Unfinished: uses sorry'],
+  error: ['bad', 'Lean reports an error'],
+};
+const proofsEl = document.getElementById('proofs');
+DATA.theorems.forEach(t => {
+  const card = el('article', 'thm');
+  card.id = t.id;
+  const h = el('h2', null, t.name);
+  const [cls, label] = STATUS[t.status];
+  h.appendChild(el('span', 'badge ' + cls, label));
+  card.appendChild(h);
+  if (t.doc) card.appendChild(el('p', 'doc', t.doc));
+  card.appendChild(el('pre', 'stmt', t.statement));
+  t.problems.forEach(p => card.appendChild(el('pre', 'problem', p)));
+  if (t.status === 'error' || t.status === 'incomplete') {
+    card.appendChild(el('p', 'none',
+      'ProofLens only explains proofs that Lean has fully accepted, so this one is not explained.'));
+  }
+  if (t.root) card.appendChild(subproofEl(t.root, DATA.explanations[t.id], true));
+  else if (t.status === 'term') {
+    card.appendChild(el('p', 'none',
+      'This proof is written as a single term, without tactic steps, so there are no intermediate goals to show yet.'));
+  }
+  proofsEl.appendChild(card);
+});
+
+/* ---------- highlighting ---------- */
+let pinned = null;  // {span, steps}
+function paint(steps) {
+  document.querySelectorAll('.hl').forEach(e => e.classList.remove('hl'));
+  document.querySelectorAll('.hl-step').forEach(e => e.classList.remove('hl-step'));
+  if (!steps) return [];
+  const hit = [];
+  sourceEl.querySelectorAll('span[data-n]').forEach(s => {
+    if (steps.some(id => covers(id, s.dataset.n))) { s.classList.add('hl'); hit.push(s); }
+  });
+  document.querySelectorAll('.step').forEach(s => {
+    if (steps.includes(s.dataset.id)) s.classList.add('hl-step');
+  });
+  return hit;
+}
+function highlight(steps) { paint(steps); }
+function restore() { paint(pinned ? pinned.steps : null); }
+function pin(span, steps) {
+  if (pinned) pinned.span.classList.remove('pin');
+  if (pinned && pinned.span === span) { pinned = null; paint(null); return; }
+  pinned = {span, steps};
+  span.classList.add('pin');
+  const hit = paint(steps);
+  if (hit.length) hit[0].scrollIntoView({block: 'center', behavior: 'smooth'});
+}
+sourceEl.addEventListener('click', e => {
+  const s = e.target.closest('span[data-n]');
+  if (!s) return;
+  let id = s.dataset.n, target = null;
+  while (id && !(target = document.querySelector('.step[data-id="' + id + '"], .sub[data-sub="' + id + '"]'))) {
+    id = id.includes('.') ? id.slice(0, id.lastIndexOf('.')) : null;
+  }
+  if (!target) return;
+  for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  if (target.classList.contains('step')) target.classList.add('open');
+  target.scrollIntoView({block: 'center', behavior: 'smooth'});
+  paint([id]);
+});
+
+/* ---------- reading level ---------- */
+function setAud(aud) {
+  document.body.dataset.aud = aud;
+  document.querySelectorAll('.seg button').forEach(
+    b => b.setAttribute('aria-pressed', String(b.dataset.aud === aud)));
+  document.getElementById('trust').innerHTML = trustHtml(aud);
+}
+document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
+  setAud(b.dataset.aud);
+  try { localStorage.setItem('prooflens-aud', b.dataset.aud); } catch (e) {}
+}));
+let saved = null;
+try { saved = localStorage.getItem('prooflens-aud'); } catch (e) {}
+// With no model-written text to show, open on the reading that needs none.
+setAud(!hasAny && !DATA.pending ? 'exact' : MODES.includes(saved) ? saved : 'mathematician');
+</script>
+<script defer src="__KATEX__/katex.min.js"></script>
+<script defer src="__KATEX__/contrib/auto-render.min.js"
+  onload="document.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model').forEach(p => renderMathInElement(p, {
+    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false }))"></script>
+</body>
+</html>

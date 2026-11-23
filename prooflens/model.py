@@ -1,0 +1,657 @@
+"""Turn the extractor's flat trace into a tree of proofs, sub-proofs and steps.
+
+Nothing in here interprets the mathematics. It only reorganises what Lean
+reported: which tactic sits inside which, and what the goals were around it.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+Pos = tuple[int, int]  # (1-based line, 0-based codepoint column)
+
+# Syntax kinds that only group other tactics and are never a step themselves.
+# Bare tokens such as `by` are recognised separately (see Node.is_atom).
+WRAPPER_KINDS = {
+    "null",  # anonymous groupings: `induction n with`, `| zero =>`, one rule of `rw [...]`
+    "Lean.cdot",  # a `·` bullet: focuses one goal, adds no reasoning of its own
+    "Lean.cdotTk",
+    "Lean.Parser.Term.byTactic",
+    "Lean.Parser.Tactic.tacticSeq",
+    "Lean.Parser.Tactic.tacticSeq1Indented",
+    "Lean.Parser.Tactic.tacticSeqBracketed",
+    "Lean.Parser.Tactic.paren",
+    "Lean.calcSteps",  # the body of a `calc`; its steps are recorded separately
+    # Names inside a tactic, such as the `y` of `intro x y`. Not steps.
+    "ident", "Lean.binderIdent", "Lean.Parser.Term.hole", "Lean.Parser.Term.syntheticHole",
+}
+
+# Tactics that search for a proof themselves. Lean records that they succeeded and
+# the proof term they built, but that term reflects the search, not an argument a
+# reader would follow.
+AUTOMATION = {
+    "simp", "simp_all", "simpa", "dsimp", "norm_num", "norm_cast", "push_cast", "ring", "ring_nf",
+    "field_simp", "linarith", "nlinarith", "positivity", "omega", "decide", "native_decide",
+    "aesop", "tauto", "gcongr", "polyrith", "bound", "grind", "abel", "group", "noncomm_ring",
+    "module", "fun_prop", "continuity", "measurability", "exact?", "apply?", "trivial", "bv_decide",
+}
+MAX_UNNAMED_LEMMAS = 4
+
+# Our own kind for a sub-step Lean records without a kind: one rule of `rw [...]`,
+# or the `]` where `rw` closes the goal by reflexivity.
+PART_KIND = "ProofLens.part"
+
+# Declaration kinds whose body is a proof worth explaining.
+PROOF_DECL_KINDS = {
+    "Lean.Parser.Command.theorem",
+    "Lean.Parser.Command.example",
+    "lemma",
+}
+
+# Logical plumbing that shows up in almost every proof term and explains nothing.
+NOISE_CONSTS = {
+    "Eq.mpr", "Eq.mp", "Eq.refl", "Eq.symm", "Eq.trans", "Eq.subst", "Eq.ndrec", "Eq.rec",
+    "congrArg", "congrFun", "congr", "id", "rfl", "trivial", "absurd", "False.elim",
+    "of_eq_true", "eq_true", "eq_self", "eq_false", "of_eq_false", "eq_true_of_decide",
+    "of_decide_eq_true", "propext", "funext", "letFun", "Iff.mp", "Iff.mpr", "Iff.intro",
+    "And.intro", "Exists.intro", "implies_congr", "forall_congr", "True.intro",
+    "Eq.mpr_prop", "cast", "HEq.refl", "eq_of_heq", "Classical.choice", "Quot.sound",
+    "congrFun'", "congrArg'", "Decidable.byContradiction", "Decidable.decide",
+}
+
+
+# Lemmas that belong to the machinery of a tactic (`ring`, `linarith`, `omega`, ...).
+# They show how the automation certifies its answer, not the mathematics of the proof.
+NOISE_PREFIXES = (
+    "Mathlib.Tactic.", "Mathlib.Meta.", "Mathlib.Util.", "Linarith.", "Polyrith.", "Aesop.",
+    "Lean.", "Std.Tactic.", "Batteries.Tactic.", "Int.Linear.", "Nat.Linear.", "Omega.",
+    "Int.OfNat.", "Nat.ToInt.", "Simp.", "Classical.", "Decidable.", "Bool.", "Nat.cast_",
+    "Int.cast_", "Nat.rawCast", "Int.rawCast",
+)
+
+
+_INSTANCE_NAME_RE = re.compile(r"^(inst([A-Z_]|$)|to[A-Z])")
+_NAME_RE = re.compile(r"[A-Za-z_][\w.'!?]*")
+
+
+def _is_noise(const: str) -> bool:
+    parts = const.split(".")
+    return (const in NOISE_CONSTS or const.startswith(NOISE_PREFIXES)
+            # Components starting with "_" are Lean's own auxiliary declarations.
+            or any(part.startswith("_") for part in parts)
+            # Instance names: Real.instIsOrderedRing, IsOrderedRing.toPosMulMono, ...
+            or bool(_INSTANCE_NAME_RE.match(parts[-1])))
+
+
+def _first_word(text: str) -> str:
+    match = re.match(r"[A-Za-z_][\w?!]*", text.strip())
+    return match.group(0) if match else ""
+
+
+def _named_in(const: str, tokens: set[str]) -> bool:
+    """Is `const` written in the step, possibly without its namespace
+    (`Finset.sum_range_succ` as `sum_range_succ`)?"""
+    parts = const.split(".")
+    return any(".".join(parts[i:]) in tokens for i in range(len(parts)))
+
+MAX_LEMMAS = 12
+
+
+@dataclass
+class Node:
+    """A proof, a case inside one, or a single tactic step."""
+
+    lean_kind: str
+    start: Pos
+    end: Pos
+    goals_before: list[dict]
+    goals_after: list[dict]
+    used: list[str]
+    is_atom: bool = False  # a bare token such as `by` or `]`
+    synthetic: bool = False  # a place in the source (a `calc` step) with no goals of its own
+    automation: bool = False  # the tactic searches for the proof itself
+    children: list["Node"] = field(default_factory=list)
+    head_end: Pos | None = None  # where the author's own text for this node stops
+    # Filled in once the tree is final:
+    id: str = ""
+    kind: str = "step"  # "proof" | "case" | "step"
+    text: str = ""  # full source text
+    head: str = ""  # what to show for this node: the tactic, or the opening of a block
+    label: str = ""
+    lemmas: list[str] = field(default_factory=list)
+    is_subproof: bool = False
+
+    @property
+    def is_wrapper(self) -> bool:
+        return self.is_atom or self.lean_kind in WRAPPER_KINDS
+
+    @property
+    def is_leaf(self) -> bool:
+        return not self.children
+
+    def walk(self):
+        yield self
+        for c in self.children:
+            yield from c.walk()
+
+    def leaves(self):
+        return [n for n in self.walk() if n.is_leaf]
+
+    def changed_goals(self) -> bool:
+        return {g["id"] for g in self.goals_before} != {g["id"] for g in self.goals_after}
+
+    def focus(self) -> tuple[list[dict], list[dict], int]:
+        """(goals this step acted on, goals it produced, goals left untouched)."""
+        before_ids = {g["id"] for g in self.goals_before}
+        after_ids = {g["id"] for g in self.goals_after}
+        acted = [g for g in self.goals_before if g["id"] not in after_ids]
+        produced = [g for g in self.goals_after if g["id"] not in before_ids]
+        untouched = len([g for g in self.goals_before if g["id"] in after_ids])
+        if not acted and self.goals_before:
+            # Nothing was replaced (rare); show the main goal so the step is not blank.
+            acted = self.goals_before[:1]
+            untouched = max(0, untouched - 1)
+        return acted, produced, untouched
+
+    @property
+    def no_change(self) -> bool:
+        """Lean recorded goals here, and the same ones before and after."""
+        return bool(self.goals_before) and not self.changed_goals()
+
+    def effect(self) -> str:
+        """What this step did, computed from Lean's goals alone (no model, no guessing):
+        which facts it added, how it changed the claim, whether it finished the goal.
+        In particular it says when a step works backwards, replacing the claim by
+        something sufficient, which is the direction a reader most easily gets wrong."""
+        if self.synthetic or self.kind == "proof":
+            return ""
+        if self.no_change:
+            if [g["id"] for g in self.goals_before] != [g["id"] for g in self.goals_after]:
+                return "reorders the pending goals; it neither closes a goal nor creates one"
+            return "neither closes a goal nor creates one"
+        acted, produced, _ = self.focus()
+        if not acted:
+            return ""
+        claim = _one_line(acted[0]["target"])
+        if len(acted) > 1:
+            done = "finishes all of them" if not produced else f"leaves {len(produced)} goal(s)"
+            return f"acts on {len(acted)} goals at once and {done}"
+        if not produced:
+            if self.children:
+                return f"this block as a whole proves `{claim}`"
+            if self.automation:
+                return f"proves `{claim}` outright; Lean records no intermediate steps for it"
+            return f"finishes the proof of `{claim}`"
+        if len(produced) == 1:
+            return _delta(acted[0], produced[0], backward_note=True)
+        parts = []
+        for i, goal in enumerate(produced, 1):
+            tag = f"case {goal['tag']}: " if goal.get("tag") else ""
+            parts.append(f"({i}) {tag}{_delta(acted[0], goal, backward_note=False)}")
+        return f"splits this into {len(produced)} goals, each to be proved separately: " + "; ".join(parts)
+
+    def exact(self) -> list[dict]:
+        """This sub-proof read out step by step, built from Lean's goals by the fixed
+        rules of `effect` alone. No model writes or rewords any of it, so it is stiff,
+        but it says nothing about a step that Lean's goals do not show.
+
+        Each item is {"lean": the step as written, "text", "steps": [id], "depth"}.
+        A nested sub-proof gets one line here and its own reading where it is shown."""
+        items: list[dict] = []
+        first = next((n for n in self.walk() if n is not self and n.goals_before), None)
+        opening = first.focus()[0][0] if first else None
+        if opening:
+            given = _context(opening["hyps"])
+            items.append({"lean": "", "steps": [self.id], "depth": 0, "text": (
+                _case(opening, ". ") + (f"Given {given}. " if given else "")
+                + f"To prove: `{_one_line(opening['target'])}`.")})
+        self._exact_steps(items, 0, opening, {opening["id"]} if opening else set())
+        return items
+
+    def _exact_steps(self, items: list[dict], depth: int, outer: dict | None, told: set[str]) -> None:
+        """`outer` is the goal this block started from; `told` holds the goals the
+        reading has already stated, so that it says so when a step turns to another."""
+        expected = outer["id"] if outer else None  # the goal the next step is expected to continue
+        for c in self.children:
+            lean = c.head.split("\n")[0] + (" …" if "\n" in c.head else "")
+            goal = None
+            if c.synthetic:
+                body = "one link of the calc chain, as the author wrote it"
+                if not c.children:
+                    body += "; Lean records no goals for it"
+                prefix = ""
+            else:
+                acted, produced, _ = c.focus()
+                goal = acted[0] if len(acted) == 1 else None
+                body = c.effect() or "Lean records no goals for this step"
+                prefix = ""
+                if goal and goal["id"] != expected and not c.no_change:
+                    def key(h):
+                        return h["name"], _one_line(h["type"])
+                    was, now = (outer or {}).get("hyps", []), goal["hyps"]
+                    new = [h for h in now if key(h) not in {key(o) for o in was}]
+                    gone = [h for h in was if key(h) not in {key(n) for n in now}]
+                    if goal["id"] in told or c.is_subproof or not new:
+                        prefix = _case(goal, ": ")
+                    else:
+                        # A goal the reading has not stated yet, e.g. a case of an induction.
+                        items.append({"lean": "", "steps": [c.id], "depth": depth, "text": (
+                            _case(goal, ". ") + f"New here: {_context(new)}. "
+                            + (f"No longer available: {_context(gone)}. " if gone else "")
+                            + f"To prove: `{_one_line(goal['target'])}`.")})
+                    told.add(goal["id"])
+            if c.is_subproof:
+                body += " (its steps are set out separately below)"
+            if not prefix:
+                body = body[:1].upper() + body[1:]
+            nested = bool(c.children) and not c.is_subproof
+            # Say that the indented lines are inside this step, not further steps after it.
+            items.append({"lean": lean, "steps": [c.id], "depth": depth,
+                          "text": prefix + body + "." + (" The steps inside it:" if nested else "")})
+            if nested:
+                c._exact_steps(items, depth + 1, goal or outer, told)
+            if not c.synthetic and not c.no_change:
+                told.update(g["id"] for g in produced)
+                expected = produced[0]["id"] if len(produced) == 1 else None
+
+    def to_json(self, verified: bool = True) -> dict:
+        acted, produced, untouched = self.focus()
+        return {
+            "id": self.id,
+            "effect": self.effect(),
+            # Only for proofs Lean accepted: an unfinished step would be read as finished.
+            "exact": self.exact() if self.is_subproof and verified else [],
+            "unchanged": self.no_change,
+            "kind": self.kind,
+            "leanKind": self.lean_kind,
+            "label": self.label,
+            "head": self.head,
+            "text": self.text,
+            "isSubproof": self.is_subproof,
+            "isLeaf": self.is_leaf,
+            "line": self.start[0],
+            "acted": acted,
+            "produced": produced,
+            "untouched": untouched,
+            "synthetic": self.synthetic,
+            "automation": self.automation,
+            "lemmas": self.lemmas,
+            "children": [c.to_json(verified) for c in self.children],
+        }
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _shown(name: str) -> str:
+    """A hypothesis name as Lean displays it. A name Lean made up itself carries
+    internal bookkeeping after `._@.`; Lean shows such a name with a dagger."""
+    return name.split("._@.")[0] + "✝" if "._@." in name else name
+
+
+def _context(hyps: list[dict]) -> str:
+    """Hypotheses as Lean lists them, with neighbours of one type grouped: `a b : ℝ`."""
+    groups: list[tuple[list[str], str]] = []
+    for h in hyps:
+        typ = _one_line(h["type"])
+        if h.get("value"):
+            groups.append(([_shown(h["name"])], f"{typ} := {_one_line(h['value'])}"))
+        elif groups and groups[-1][1] == typ:
+            groups[-1][0].append(_shown(h["name"]))
+        else:
+            groups.append(([_shown(h["name"])], typ))
+    return ", ".join(f"`{' '.join(names)} : {typ}`" for names, typ in groups)
+
+
+def _case(goal: dict, end: str) -> str:
+    """Lean's own name for a goal, when it has one."""
+    return f"Case `{goal['tag']}`{end}" if goal.get("tag") else ""
+
+
+def _delta(before: dict, after: dict, backward_note: bool) -> str:
+    """Describe how one goal differs from the goal it came from."""
+    old = [(h["name"], _one_line(h["type"])) for h in before["hyps"]]
+    new_hyps = []
+    remaining = list(old)
+    for h in after["hyps"]:
+        key = (h["name"], _one_line(h["type"]))
+        if key in remaining:
+            remaining.remove(key)
+        else:
+            new_hyps.append(h)
+    gone = dict(remaining)  # facts of the old goal that are absent or altered in the new one
+    phrases = []
+    changed = [h for h in new_hyps if h["name"] in gone]
+    for h in changed:
+        what = "the known fact" if h.get("isProp") else "the type of"
+        phrases.append(f"changes {what} `{_shown(h['name'])}` from `{gone.pop(h['name'])}` "
+                       f"to `{_one_line(h['type'])}`")
+    fresh = [h for h in new_hyps if h not in changed]
+    objects = [_shown(h["name"]) for h in fresh if not h.get("isProp")]
+    facts = [f"`{_shown(h['name'])} : {_one_line(h['type'])}`" for h in fresh if h.get("isProp")]
+    if objects:
+        phrases.append("introduces " + ", ".join(f"`{name}`" for name in objects))
+    if facts:
+        phrases.append("adds the known fact" + ("s " if len(facts) > 1 else " ") + ", ".join(facts))
+    if gone:
+        # Only that it is gone: Lean's goals do not say whether it was used or just cleared.
+        phrases.append(", ".join(f"`{_shown(n)} : {t}`" for n, t in gone.items())
+                       + (" are" if len(gone) > 1 else " is") + " no longer available")
+    old_claim, new_claim = _one_line(before["target"]), _one_line(after["target"])
+    if old_claim == new_claim:
+        phrases.append("the claim is unchanged" if phrases else "no visible change to this goal")
+    elif phrases:
+        phrases.append(f"the claim becomes `{new_claim}`")
+    else:
+        note = (" (a backward step: nothing new is known yet, it now suffices to prove the new claim)"
+                if backward_note else "")
+        phrases.append(f"replaces the claim `{old_claim}` by `{new_claim}`{note}")
+    return "; ".join(phrases)
+
+
+@dataclass
+class Theorem:
+    id: str
+    name: str
+    decl_kind: str
+    statement: str  # as written in the source
+    signature: str  # as pretty-printed by Lean (may be empty, e.g. for `example`)
+    doc: str
+    start: Pos
+    end: Pos
+    status: str  # "verified" | "incomplete" | "error" | "term"
+    problems: list[str]
+    root: Node | None
+
+    def nodes(self) -> dict[str, Node]:
+        return {n.id: n for n in self.root.walk()} if self.root else {}
+
+    def subproofs(self) -> list[Node]:
+        return [n for n in self.root.walk() if n.is_subproof] if self.root else []
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "declKind": self.decl_kind,
+            "statement": self.statement,
+            "signature": self.signature,
+            "doc": self.doc,
+            "line": self.start[0],
+            "status": self.status,
+            "problems": self.problems,
+            "root": self.root.to_json(self.status == "verified") if self.root else None,
+        }
+
+
+@dataclass
+class Document:
+    file: str
+    lean_version: str
+    environment: str  # e.g. "Mathlib v4.36.0, Lean v4.36.0"; empty for older traces
+    source: "Source"
+    theorems: list[Theorem]
+    consts: dict[str, dict]
+    messages: list[dict]
+
+    def theorem(self, tid: str) -> Theorem | None:
+        return next((t for t in self.theorems if t.id == tid), None)
+
+
+class Source:
+    def __init__(self, text: str):
+        self.text = text.replace("\r\n", "\n")
+        self.lines = self.text.split("\n")
+
+    def slice(self, start: Pos, end: Pos) -> str:
+        (l1, c1), (l2, c2) = start, end
+        if (l2, c2) <= (l1, c1):
+            return ""
+        if l1 == l2:
+            return self.lines[l1 - 1][c1:c2]
+        parts = [self.lines[l1 - 1][c1:], *self.lines[l1:l2 - 1], self.lines[l2 - 1][:c2]]
+        return "\n".join(parts)
+
+
+def _pos(p: dict) -> tuple[Pos, Pos]:
+    return (p["line"], p["col"]), (p["endLine"], p["endCol"])
+
+
+def _merge_goals(into: list[dict], extra: list[dict]) -> None:
+    seen = {g["id"] for g in into}
+    for g in extra:
+        if g["id"] not in seen:
+            into.append(g)
+            seen.add(g["id"])
+
+
+def _tree(tactics: list[dict], src: Source) -> list[Node]:
+    """Rebuild Lean's own nesting of the recorded tactics (its info tree).
+
+    This is not the same as nesting by source range: for example Lean hangs the
+    tactics of an induction case under the `| zero =>` marker that precedes them.
+    """
+    by_id: dict[int, Node] = {}
+    roots: list[Node] = []
+    for t in tactics:  # recorded parent-first
+        start, end = _pos(t["pos"])
+        node = Node(
+            lean_kind=t["kind"], start=start, end=end,
+            goals_before=list(t["goalsBefore"]), goals_after=list(t["goalsAfter"]),
+            used=list(t["used"]),
+            is_atom=t["kind"].strip("«»") == src.slice(start, end),
+            synthetic=bool(t.get("synthetic")),
+        )
+        by_id[t["id"]] = node
+        parent = by_id.get(t["parent"])
+        (parent.children if parent else roots).append(node)
+    roots = _merge_runs(roots)
+    for root in roots:
+        _place_calc_blocks(root, [])
+    return roots
+
+
+def _place_calc_blocks(n: Node, used: list[str]) -> None:
+    """Lean hangs the tactic blocks of a `calc` chain directly under the chain. Move
+    each block under the step it justifies (the step whose source range contains it)."""
+    used = n.used or used
+    steps = [c for c in n.children if c.synthetic]
+    if steps:
+        for block in [c for c in n.children if not c.synthetic]:
+            owner = next((s for s in steps if s.start <= block.start and block.end <= s.end), None)
+            if owner is not None:
+                owner.children.append(block)
+                n.children.remove(block)
+        for step in steps:
+            step.used = list(used)  # the chain's lemmas; only those named in the step are shown
+    for c in n.children:
+        _place_calc_blocks(c, used)
+
+
+def _merge_runs(nodes: list[Node]) -> list[Node]:
+    """A tactic Lean ran several times at one place (say on each goal after `<;>`)
+    becomes a single node carrying all of its goals."""
+    merged: dict[tuple, Node] = {}
+    for n in nodes:
+        key = (n.start, n.end, n.lean_kind)
+        first = merged.get(key)
+        if first is None:
+            merged[key] = n
+        else:
+            _merge_goals(first.goals_before, n.goals_before)
+            _merge_goals(first.goals_after, n.goals_after)
+            first.used = sorted(set(first.used) | set(n.used))
+            first.children.extend(n.children)
+    out = list(merged.values())
+    for n in out:
+        n.children = _merge_runs(n.children)
+    return out
+
+
+def _set_head_ends(n: Node) -> None:
+    """Work out where a block's opening text stops, before grouping nodes are removed."""
+    if n.children:
+        first = n.children[0]
+        if first.start == n.start and first.end < n.end and first.is_wrapper:
+            n.head_end = first.end  # e.g. the `induction n with` marker
+        elif n.start < first.start < n.end:
+            n.head_end = first.start  # e.g. `have h : a ≤ b :=` before its `by`
+    for c in n.children:
+        _set_head_ends(c)
+
+
+def _simplify(n: Node) -> list[Node]:
+    """Remove grouping-only nodes, keeping one only where it separates cases."""
+    kids = [k for c in n.children for k in _simplify(c)]
+    if len(kids) == 1 and kids[0].is_wrapper:
+        kids = kids[0].children
+    if not n.is_wrapper and len(kids) == 1 and kids[0].lean_kind == PART_KIND:
+        kids = []  # a single sub-step says nothing the step itself does not
+    n.children = kids
+    if n.is_wrapper:
+        if not kids:
+            # Lean records each rule of `rw [a, b]` as an anonymous node with its own
+            # goals, and the closing `]` when `rw` finishes the goal by reflexivity.
+            # Those are real sub-steps; every other empty grouping is punctuation.
+            is_rule = n.lean_kind == "null"
+            is_closing = n.is_atom and n.lean_kind.strip("«»") == "]"
+            if (is_rule or is_closing) and n.changed_goals():
+                n.label = "closing" if is_closing else "rule"
+                n.lean_kind, n.is_atom = PART_KIND, False
+                return [n]
+            return []
+        if len(kids) == 1:
+            return kids
+    return [n]
+
+
+def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str) -> None:
+    n.id = node_id
+    n.text = src.slice(n.start, n.end)
+    n.head = n.text
+    if n.lean_kind == PART_KIND:
+        if n.label == "closing":
+            n.head = "rfl  -- tried automatically by rw once the rewrites are done"
+        else:
+            n.head = n.text.rstrip().rstrip(",").rstrip()  # the range includes the separator
+        n.label = ""
+    elif n.children and any(c.lean_kind != PART_KIND for c in n.children):
+        # Everything the author wrote before the first nested block,
+        # e.g. `induction n with` or `have h : a ≤ b :=`.
+        head = src.slice(n.start, min(n.head_end or n.children[0].start, n.end)).rstrip()
+        n.head = head or n.text
+    if n.kind != "proof":
+        n.kind = "case" if n.is_wrapper else "step"
+    if n.kind == "case":
+        tag = next((g.get("tag") for g in n.goals_before if g.get("tag")), None)
+        n.label = f"case {tag}" if tag else "case"
+    n.automation = bool(n.text) and _first_word(n.text) in AUTOMATION
+    if n.is_leaf:
+        usable = [c for c in n.used if c in consts and c != own_name
+                  and not consts[c].get("isInstance") and not _is_noise(c)]
+        tokens = set(_NAME_RE.findall(n.text))
+        named = [c for c in usable if _named_in(c, tokens)]
+        unnamed = [c for c in usable if c not in named]
+        if n.automation or n.synthetic:
+            unnamed = []  # what the search happened to use says little about the argument
+        n.lemmas = (named + unnamed[:MAX_UNNAMED_LEMMAS])[:MAX_LEMMAS]
+    for i, c in enumerate(n.children, 1):
+        _finish(c, f"{node_id}.{i}", src, consts, own_name)
+
+
+def _mark_subproofs(n: Node) -> None:
+    """A sub-proof is a part of the argument big enough to deserve its own explanation."""
+    structural = any(c.lean_kind != PART_KIND for c in n.children)
+    n.is_subproof = n.kind == "proof" or (structural and len(n.leaves()) >= 2)
+    for c in n.children:
+        _mark_subproofs(c)
+
+
+def _drop_redundant_subproofs(n: Node) -> None:
+    """If a sub-proof consists of exactly one nested sub-proof, they are the same
+    argument: keep the outer one only."""
+    if n.is_subproof:
+        inner = n
+        while len(inner.children) == 1:
+            inner = inner.children[0]
+            inner.is_subproof = False
+    for c in n.children:
+        _drop_redundant_subproofs(c)
+
+
+_DOC_RE = re.compile(r"\A\s*/--.*?-/\s*", re.S)
+
+
+def _statement(text: str) -> str:
+    text = _DOC_RE.sub("", text).rstrip()
+    if text.endswith(":="):
+        text = text[:-2].rstrip()
+    return text
+
+
+def build_document(trace: dict, source_text: str) -> Document:
+    src = Source(source_text)
+    consts = trace.get("consts", {})
+    decls_by_start = {(d["line"], d["col"]): d for d in trace.get("decls", [])}
+    tactics_by_cmd: dict[int, list[dict]] = {}
+    for t in trace.get("tactics", []):
+        tactics_by_cmd.setdefault(t["cmd"], []).append(t)
+
+    theorems: list[Theorem] = []
+    for cmd in trace.get("commands", []):
+        if not cmd.get("pos"):
+            continue
+        start, end = _pos(cmd["pos"])
+        tactics = tactics_by_cmd.get(cmd["index"], [])
+        kind = cmd.get("kind") or ""
+        if kind not in PROOF_DECL_KINDS and not tactics:
+            continue
+
+        decl = decls_by_start.get(start)
+        name = (decl or {}).get("name") or cmd.get("name") or "example"
+        tid = f"t{len(theorems)}"
+
+        problems: list[str] = []
+        status = "verified"
+        for m in trace.get("messages", []):
+            if not (start[0] <= m["line"] <= end[0]):
+                continue
+            if m["severity"] == "error":
+                status = "error"
+                problems.append(m["text"])
+            elif "sorry" in m["text"] and status != "error":
+                status = "incomplete"
+                problems.append(m["text"])
+
+        root = None
+        statement = _statement(src.slice(start, end))
+        if tactics:
+            tops = _tree(tactics, src)
+            root = Node(
+                lean_kind="proof", kind="proof",
+                start=min(t.start for t in tops), end=max(t.end for t in tops),
+                goals_before=list(tops[0].goals_before), goals_after=[], used=[],
+                children=tops,
+            )
+            _set_head_ends(root)
+            (root,) = _simplify(root)
+            _finish(root, tid, src, consts, name)
+            _mark_subproofs(root)
+            _drop_redundant_subproofs(root)
+            root.label = "proof"
+            statement = _statement(src.slice(start, root.start))
+        elif status == "verified":
+            status = "term"
+
+        theorems.append(Theorem(
+            id=tid, name=name, decl_kind=kind.split(".")[-1], statement=statement,
+            signature=(decl or {}).get("signature") or "", doc=((decl or {}).get("doc") or "").strip(),
+            start=start, end=end, status=status, problems=problems, root=root,
+        ))
+
+    return Document(
+        file=trace.get("file", ""), lean_version=trace.get("lean", ""),
+        environment=trace.get("environment", ""), source=src,
+        theorems=theorems, consts=consts, messages=trace.get("messages", []),
+    )

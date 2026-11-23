@@ -1,0 +1,244 @@
+# ProofLens
+
+Turns a Lean 4 proof into explanations a person can read, for three readers:
+
+- **Mathematician**: paper-style prose, no Lean vocabulary.
+- **Learning Lean**: what each tactic does to the goal and why.
+- **Undergraduate**: small steps, techniques explained.
+
+A fourth reading, **Exact**, involves no model at all: it reads the proof out
+step by step from Lean's goals by fixed rules. It is stiff, but it is the one
+to trust when the other three disagree with it.
+
+It works one way only: Lean to natural language. By default everything runs on
+this machine: Lean checks the proof and a local model (through Ollama) writes
+the prose. No account or API key is needed, and the Exact reading needs no
+model either.
+
+## How it stays faithful to Lean
+
+Lean's kernel checks the formal proof; nothing can check English the same way.
+ProofLens therefore never explains the source text directly. Instead:
+
+1. **Extract** (`lean/Main.lean`). Lean elaborates the file and records every
+   tactic the author wrote, the goals before and after it, and the lemmas that
+   ended up in the proof term. This trace is Lean's own output.
+2. **Structure** (`prooflens/model.py`). The trace is arranged into proofs,
+   sub-proofs (multi-step cases, `have` blocks and the like) and steps. For
+   every step an "effect" is computed from Lean's goals by fixed rules, with no
+   model involved: which facts it added, how the claim changed, whether it
+   finished the goal, and whether it worked backwards ("it now suffices to
+   prove…"). The page shows this under each step, and the model is told to
+   agree with it.
+3. **Explain** (`prooflens/explain.py`). For each sub-proof and each reader, a
+   model writes the explanation from the trace. Every sentence cites the steps
+   it describes.
+4. **Audit** (same file), in two layers:
+   - fixed rules, with no model involved: every step is covered, every sentence
+     points at real steps, formulas are valid, no Lean jargon for readers who do
+     not know Lean. A failed rule sends the answer back to the model once for
+     repair;
+   - a second model pass that re-reads each sentence against Lean's goals. What
+     it questions goes back to the writer once; anything still questioned after
+     that is flagged on the page.
+5. **Render** (`prooflens/render.py`, `viewer.html`). One HTML page: Lean source
+   on the left, explanations on the right. Clicking a sentence highlights the
+   Lean it describes and shows the goals Lean reported there.
+
+Only proofs Lean fully accepts are explained. Proofs with errors or `sorry` are
+shown but marked and left unexplained.
+
+The explanations are still written by a language model, so they can be wrong.
+What the design guarantees is that a wrong sentence sits next to the Lean goals
+that contradict it.
+
+### The Exact reading
+
+The **Exact** button shows each sub-proof as one line per step, each line being
+that step's computed effect (`Node.exact` in `prooflens/model.py`):
+
+```
+Given `x y : ℝ`, `hx : |x| ≤ 1`, `hy : |y| ≤ 1`. To prove: `|x| * |y| ≤ 1 * 1`.
+apply mul_le_mul hx hy
+  Splits this into 2 goals, each to be proved separately: (1) case c0: replaces
+  the claim `|x| * |y| ≤ 1 * 1` by `0 ≤ |y|`; (2) case b0: replaces the claim …
+exact abs_nonneg y
+  Case `c0`: finishes the proof of `0 ≤ |y|`.
+```
+
+No model writes, rewords or titles any of it, so it does not vary from run to
+run and it appears as soon as Lean has checked the file, with or without
+Ollama. What it is and is not:
+
+- It says what each step did to the goal: what became known, how the claim
+  changed, which goal was closed. It keeps Lean's names and notation.
+- It does not say why a step works or why the author chose it, and for
+  automation (`simp`, `linarith`, …) it says only what was proved.
+- Its rules are deliberately cautious. A hypothesis that disappears is reported
+  as "no longer available", since the goals do not show whether it was used or
+  cleared; a step that leaves the goals alone is reported as closing nothing.
+- It is only shown for proofs Lean fully accepted.
+- "Exact" means every line is derived from Lean's goals by code, not that the
+  code is proven correct. The rules are covered by the tests, and the reading
+  of the twelve sample proofs (83 lines) was audited line by line against
+  Lean's raw goals by a separate model: no false or misleading line was found.
+  (Two phrases were added after that audit, on its advice: "The steps inside
+  it:" and "No longer available: …" in a case line.) That is one audit of
+  twelve short proofs; a tactic the rules have not met could still be
+  described clumsily or incompletely.
+- What it leaves out can still surprise a reader. It does not say that
+  `apply lemma h1 h2` used `h1` and `h2`, that Lean renamed a bound variable,
+  or that `Even n` was unfolded to `n = k + k`; it only shows the goals that
+  resulted.
+
+### Measured accuracy
+
+The twelve sample proofs (five core Lean, seven Mathlib) were explained and then
+audited sentence by sentence against Lean's trace by a separate, stronger model
+that did not know which system wrote them. "Major" means a false statement about
+the mathematics or about what the proof does; "minor" means true but imprecise,
+attached to the wrong step, or Lean jargon shown to a non-Lean reader.
+
+| Version | Proofs explained | Sentences | Major | Minor | Seconds per proof |
+|---|---|---|---|---|---|
+| `gemma4:12b`, before effect lines | 12 of 12 | 204 | 3 | 3 | 32 |
+| `gpt-oss:20b`, before effect lines | 10 of 12 audited | 146 | 3 | 25 | 57 |
+| `gemma4:12b`, with effect lines | 12 of 12 | 195 | 3 | 0 | 32 |
+| `gemma4:12b`, effect lines plus the automation rule (current) | 12 of 12 | 190 | 3 | 4 | 31 |
+
+What this does and does not show:
+
+- Roughly 98–99% of sentences were judged accurate, and about three per run
+  were plainly wrong. That number did not move across four runs and three sets
+  of changes, so it looks like the limit of this model, not something more
+  prompt work will fix. Expect the same order of magnitude on similar
+  undergraduate-level proofs; nothing is known yet about longer or
+  research-level ones.
+- Which sentences are wrong changes from run to run. The injectivity proof was
+  explained correctly in one run and backwards in the next.
+- The larger local model was not better: the same number of major errors on
+  fewer sentences, many more minor ones, and nearly twice as slow.
+- Each row is a single run. The model's output varies from run to run, so
+  differences of one or two errors between rows are within the noise.
+- The auditor is itself an AI model. Two of its findings were checked by hand and
+  were real errors; the rest were not individually verified.
+- The model's own review step did not flag most of the major errors. Treat a
+  flag as "check this against the goals", and the absence of a flag as weaker
+  than it looks. The computed "effect" under each step is the dependable part.
+
+To compare models yourself: `python tools/compare_models.py MODEL_A MODEL_B`.
+`--backend claude` (the Claude API) is the untried option for higher accuracy.
+
+## Setup
+
+1. Install Lean (the `elan` version manager), from PowerShell:
+
+   ```powershell
+   curl.exe -sSfL -o "$env:TEMP\elan-init.ps1" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.ps1; powershell -ExecutionPolicy Bypass -Command "& '$env:TEMP\elan-init.ps1' -NoPrompt 1"
+   ```
+
+2. Install [Ollama](https://ollama.com) and download the model (about 8 GB):
+
+   ```powershell
+   ollama pull gemma4:12b
+   ```
+
+## Mathlib and Lake projects
+
+ProofLens decides how to check a file from where it lives and what it imports:
+
+| The file… | is checked with… |
+|---|---|
+| sits inside a Lake project (a folder with a `lakefile`) | that project's own Lean version and packages. Build the project first (`lake exe cache get`, `lake build`). |
+| is a loose file that imports Mathlib | a copy of Mathlib that ProofLens downloads once. |
+| is a loose file using only core Lean | nothing extra. |
+
+The Mathlib download is several gigabytes. The app offers it the first time a
+file needs it; from the command line run `python -m prooflens setup-mathlib`.
+It goes into `%LOCALAPPDATA%\ProofLens\mathlib` unless you set
+`PROOFLENS_MATHLIB_DIR`, or `"mathlibDir"` in
+`%LOCALAPPDATA%\ProofLens\settings.json`.
+
+The downloaded Mathlib is release `v4.36.0`, the one built for Lean 4.36.
+A project on another Lean version gets its own build of ProofLens's extractor
+for that version; versions far from 4.36 may fail to build it.
+
+## The desktop app
+
+`dist\ProofLens\ProofLens.exe` is a normal Windows program: open a `.lean`
+file and read the result. Lean's own steps and goals appear within seconds, and
+the explanations then arrive proof by proof.
+
+- **Open Lean file…** picks a file; recent files are listed on the start screen.
+  `ProofLens.exe path\to\File.lean` opens one directly.
+- **Mathematician / Learning Lean / Undergraduate / Exact** at the top right
+  switch the reading. Exact is ready as soon as Lean has checked the file.
+- **Model** lists the models Ollama has downloaded.
+- **Explain again** rewrites the explanations from scratch. Otherwise an
+  unchanged proof reuses its saved explanation, with no model needed.
+- If Lean, Ollama or the model is missing, the app says so and shows the
+  command that fixes it.
+
+The app needs Lean and Ollama installed (see Setup); it does not bundle them.
+It keeps its settings, saved explanations and its own build of the Lean
+extractor in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
+talks only to Lean and to Ollama on this computer, and works offline.
+
+To rebuild the exe after changing the code:
+
+```powershell
+.\packaging\build.ps1
+```
+
+The whole `dist\ProofLens` folder is the app; move or copy it as one piece.
+To run the app from source instead: `.venv\Scripts\python -m prooflens.app`.
+
+## The command line
+
+```powershell
+python -m prooflens run examples/Basics.lean
+```
+
+This writes `build/Basics.html`, a single file you can send to someone (it
+loads its maths renderer from the internet). Other commands:
+
+| Command | Does |
+|---|---|
+| `run FILE --no-explain` | Lean's trace and the page with the Exact reading only, no model |
+| `extract FILE` | only run Lean and save the trace |
+| `show FILE` | print the trace text exactly as the model sees it |
+| `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem) |
+| `render FILE` | only rebuild the page |
+
+Explanations are cached per theorem, so re-running only redoes proofs whose
+trace, model or prompts changed.
+
+### Choosing the model
+
+| Option | Meaning |
+|---|---|
+| `--model NAME` | another Ollama model, e.g. `--model gpt-oss:20b` |
+| `--think` | experimental: let the local model reason before answering. With `gemma4:12b` it took minutes per proof and failed ("the answer was cut off") on a Mathlib sample |
+| `--backend claude` | use the Claude API instead (`pip install anthropic`, set `ANTHROPIC_API_KEY`); more accurate, paid per use |
+
+The environment variables `PROOFLENS_BACKEND` and `PROOFLENS_MODEL` set the defaults.
+
+## Tests
+
+```powershell
+.venv\Scripts\python -m pytest tests
+```
+
+They run without Lean or a model: the tree builder is checked against a saved
+real trace, and the audit rules, the app's job runner and its local server
+against scripted stand-ins.
+
+## Limits
+
+- A file is checked with Lean's default options, not the options a project
+  sets in its lakefile (for example Mathlib's own `autoImplicit false`).
+- Proofs written as a single term (no tactics) are listed but have no steps.
+- In a `calc` chain, only the steps justified by tactics (`:= by …`) have goals
+  recorded; a step justified by a bare lemma name is shown as text.
+- Automation (`simp`, `omega`, ...) is described by what it proved, not how:
+  Lean does not record its internal reasoning in a readable form.
