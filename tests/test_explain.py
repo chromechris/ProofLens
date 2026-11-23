@@ -128,6 +128,28 @@ class ScriptedModel:
         return self.answers.pop(0)
 
 
+def test_cut_off_answer_is_asked_for_again_differently():
+    from prooflens.backends import OllamaBackend
+    backend = OllamaBackend("some-model")
+    backend._think, backend._capabilities = False, []
+    replies = [{"done_reason": "length", "message": {"content": '{"title": "x", "it'}},
+               {"done_reason": "stop", "message": {"content": '{"ok": 1}'}}]
+    sent = []
+
+    def request(path, payload=None, timeout=900):
+        sent.append(dict(payload["options"]))
+        return replies[len(sent) - 1]
+
+    backend._request = request
+    assert backend.complete("system", "trace", [{"role": "user", "content": "q"}], {}) == {"ok": 1}
+    first, second = sent
+    # Nothing is left to chance at first, and a runaway answer is capped.
+    assert first["temperature"] == 0 and first["num_predict"] < first["num_ctx"]
+    # The same request would fail the same way, so the second one differs.
+    assert second["temperature"] > 0 and second["seed"] and second["repeat_penalty"] > 1
+    assert second["num_ctx"] == 2 * first["num_ctx"]
+
+
 def test_rule_failures_get_one_repair_round_then_a_review():
     doc = load()
     thm = doc.theorems[1]

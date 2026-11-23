@@ -109,7 +109,11 @@ def explain_selection() -> None:
 
     backend = make_backend(None, None, False)
     started = time.time()
+    named = [a for a in sys.argv[1:] if not a.startswith("--")]  # only these proofs, if given
     for name, wanted in SELECTION.items():
+        wanted = [w for w in wanted if not named or w in named]
+        if not wanted:
+            continue
         doc = load(name)
         missing = set(wanted) - {t.name for t in doc.theorems}
         if missing:

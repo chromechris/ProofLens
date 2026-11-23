@@ -109,7 +109,10 @@ class OllamaBackend:
             "messages": messages,
             "format": schema,
             "stream": False,
-            "options": {"temperature": 0, "num_ctx": num_ctx},
+            # An explanation is a few hundred tokens. The cap on the answer catches a
+            # model that has fallen into repeating itself, long before the window fills.
+            "options": {"temperature": 0, "num_ctx": num_ctx,
+                        "num_predict": 8192 if self._think else 3072},
         }
         if "thinking" in self._capabilities:
             if self.model.startswith("gpt-oss"):
@@ -118,15 +121,19 @@ class OllamaBackend:
             else:
                 payload["think"] = bool(self._think)
         last_error = "no answer"
-        for _ in range(2):
+        for attempt in range(3):
             reply = self._request("/api/chat", payload)
             text = reply.get("message", {}).get("content", "")
             if reply.get("done_reason") == "length":
-                # The model ran out of room, usually because its reasoning filled the
-                # window. Asking again unchanged would fail the same way, so the
-                # second attempt gets twice the room.
+                # The model ran out of room: its reasoning filled the window, or it got
+                # stuck repeating itself. Asked again unchanged it would do exactly the
+                # same (the first attempt leaves nothing to chance), so later attempts
+                # get more room, a different draw, and a penalty on repetition.
                 last_error = "the answer was cut off"
-                payload["options"]["num_ctx"] *= 2
+                options = payload["options"]
+                options["num_ctx"] *= 2
+                options["num_predict"] *= 2
+                options.update(temperature=0.4, seed=attempt + 1, repeat_penalty=1.15)
                 continue
             try:
                 return json.loads(text)
