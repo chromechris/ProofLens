@@ -8,7 +8,7 @@ that ended up in the proof term, and the declarations and messages of the file.
 Everything downstream (the explanations, the viewer) is built from this trace,
 never from a guess about what the source text means.
 
-Usage (from this directory):  lake exe prooflens-extract <input.lean> <output.json>
+Usage (from this directory):  lake exe prooflens-extract <input.lean> <output.json> [<setup.json>]
 -/
 import Lean
 
@@ -203,15 +203,51 @@ def constsJson (env : Environment) (names : NameSet) : IO Json :=
         fields := (n.toString, Json.mkObj [("type", toJson ty), ("isInstance", toJson inst)]) :: fields
     return Json.mkObj fields
 
-unsafe def run (input output : System.FilePath) : IO Unit := do
+/-- The options a project sets for a file, as Lake reports them, restricted to options
+that exist once the file's imports are loaded. Lake marks an option that may be absent
+with a `weak.` prefix; here every unknown option is dropped, so that a project setting
+never stops a file from being read. -/
+def projectOptions (setup : ModuleSetup) : IO Options := do
+  let decls ← getOptionDecls
+  let mut opts : Options := {}
+  for (name, val) in setup.options.toOptions do
+    let name := name.replacePrefix `weak Name.anonymous
+    if (decls.find? name).isSome then
+      opts := opts.set name val
+  return opts
+
+/-- `setupFile?`: for a file inside a Lake project, what `lake setup-file` printed for
+it: the module's name, where its imports were built, and the project's options. -/
+unsafe def run (input output : System.FilePath) (setupFile? : Option System.FilePath) : IO Unit := do
   enableInitializersExecution
   initSearchPath (← findSysroot)
   let src ← IO.FS.readFile input
   let inputCtx := Parser.mkInputContext src input.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  let setup? ← setupFile?.mapM ModuleSetup.load
   -- Elaborate proofs synchronously so every info tree is complete when we read it.
-  let opts : Options := Options.empty.setBool `Elab.async false
-  let (env, messages) ← processHeader header opts messages inputCtx
+  let sync (opts : Options) : Options := opts.setBool `Elab.async false
+  let (env, messages, opts) ← match setup? with
+    | none =>
+      let opts := sync Options.empty
+      let (env, messages) ← processHeader header opts messages inputCtx
+      pure (env, messages, opts)
+    | some setup =>
+      setup.dynlibs.forM Lean.loadDynlib
+      let header : HeaderSyntax := header
+      let (env, messages) ← processHeaderCore header.startPos
+        (setup.imports?.getD header.imports) (setup.isModule || header.isModule)
+        (sync setup.options.toOptions) messages inputCtx (plugins := setup.plugins)
+        (mainModule := setup.name) (package? := setup.package?) (arts := setup.importArts)
+        (headerStx? := header)
+      pure (env, messages, sync (← projectOptions setup))
+  -- Lean does not carry these over into the final state: without them a failed import
+  -- would leave only the errors that follow from it.
+  let headerMessages := messages
+  -- With an import that could not be loaded the file is read in an empty environment,
+  -- and nothing Lean then says about it means anything. Say so, for the caller to stop.
+  let importError? ← headerMessages.toList.findSomeM? fun m => do
+    if m.severity matches .error then return some (← m.data.toString) else return none
   let cmdState : Command.State :=
     { Command.mkState env messages opts with infoState := { enabled := true } }
   let st ← IO.processCommands inputCtx parserState cmdState
@@ -238,8 +274,12 @@ unsafe def run (input output : System.FilePath) : IO Unit := do
     idx := idx + 1
 
   let mut msgs : Array Json := #[]
-  for m in st.commandState.messages.toList do
+  let mut seen : Array (Nat × Nat × String) := #[]
+  for m in headerMessages.toList ++ st.commandState.messages.toList do
     let text ← m.data.toString
+    if seen.contains (m.pos.line, m.pos.column, text) then
+      continue
+    seen := seen.push (m.pos.line, m.pos.column, text)
     let sev := match m.severity with
       | .error => "error"
       | .warning => "warning"
@@ -256,6 +296,7 @@ unsafe def run (input output : System.FilePath) : IO Unit := do
     ("version", toJson (1 : Nat)),
     ("file", toJson input.toString),
     ("lean", toJson Lean.versionString),
+    ("importError", toJson importError?),
     ("messages", Json.arr msgs),
     ("commands", Json.arr cmds),
     ("decls", Json.arr decls),
@@ -267,13 +308,16 @@ end ProofLens
 
 unsafe def main (args : List String) : IO UInt32 := do
   match args with
-  | [input, output] =>
+  | input :: output :: rest =>
+    if rest.length > 1 then
+      IO.eprintln "usage: prooflens-extract <input.lean> <output.json> [<setup.json>]"
+      return 2
     try
-      ProofLens.run input output
+      ProofLens.run input output (rest.head?.map System.FilePath.mk)
       return 0
     catch e =>
       IO.eprintln s!"prooflens-extract: {e}"
       return 1
   | _ =>
-    IO.eprintln "usage: prooflens-extract <input.lean> <output.json>"
+    IO.eprintln "usage: prooflens-extract <input.lean> <output.json> [<setup.json>]"
     return 2

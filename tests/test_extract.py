@@ -67,3 +67,80 @@ def test_each_lean_version_gets_its_own_extractor_build(tmp_path, monkeypatch):
     assert other != extract.extractor_dir(DEFAULT_TOOLCHAIN)
     assert (other / "lean-toolchain").read_text(encoding="utf-8").strip() == "leanprover/lean4:v4.30.0"
     assert (other / "Main.lean").read_text(encoding="utf-8") == (extract.BUNDLED_LEAN_DIR / "Main.lean").read_text(encoding="utf-8")
+
+
+class Ran:
+    """Stands in for subprocess.run: answers `lake setup-file` as told, and writes a trace
+    for the extractor."""
+
+    def __init__(self, setup=(0, '{"name": "My.File", "options": {"autoImplicit": false}}', ""), trace=None):
+        self.setup, self.trace, self.commands = setup, trace or {"messages": []}, []
+
+    def __call__(self, command, **kwargs):
+        import json
+        import types
+        from pathlib import Path
+
+        self.commands.append([str(c) for c in command])
+        if "setup-file" in command:
+            code, out, err = self.setup
+            return types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
+        Path(command[4]).write_text(json.dumps(self.trace), encoding="utf-8")  # lake env exe FILE TRACE
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+def in_project(tmp_path, monkeypatch, ran):
+    monkeypatch.setattr(extract, "build_extractor", lambda toolchain: tmp_path / "extractor.exe")
+    monkeypatch.setattr(extract, "_lake_env", lambda: ("lake", {}))
+    monkeypatch.setattr(extract.subprocess, "run", ran)
+    write(tmp_path / "Proj" / "lakefile.toml", 'name = "proj"\n')
+    return write(tmp_path / "Proj" / "My" / "File.lean", "import My.Other\n")
+
+
+def test_file_in_a_project_is_checked_with_what_lake_says_about_it(tmp_path, monkeypatch):
+    ran = Ran()
+    file = in_project(tmp_path, monkeypatch, ran)
+    trace = extract.extract(file, tmp_path / "out" / "File.trace.json")
+    assert trace["environment"].startswith("project Proj")
+    asked, checked = ran.commands
+    assert asked == ["lake", "--no-build", "setup-file", str(file)]  # nothing is built on the way
+    setup = tmp_path / "out" / "File.setup.json"
+    assert checked[-1] == str(setup) and '"autoImplicit": false' in setup.read_text(encoding="utf-8")
+
+
+def test_loose_file_is_checked_without_asking_lake_about_it(tmp_path, monkeypatch):
+    ran = Ran()
+    in_project(tmp_path, monkeypatch, ran)
+    loose = write(tmp_path / "Loose.lean", "theorem t : True := trivial\n")
+    extract.extract(loose, tmp_path / "out" / "Loose.trace.json")
+    assert len(ran.commands) == 1 and ran.commands[0][-1].endswith("Loose.trace.json")
+
+
+def test_project_with_unbuilt_imports_is_not_read_against_stale_files(tmp_path, monkeypatch):
+    log = "✖ [2/4] Building My.Other\nerror: target is out-of-date and needs to be rebuilt\n"
+    ran = Ran(setup=(3, "", log))
+    file = in_project(tmp_path, monkeypatch, ran)
+    with pytest.raises(extract.BuildNeeded, match=r"\(My\.Other\)\. Run `lake build` in ") as failed:
+        extract.extract(file, tmp_path / "out" / "File.trace.json")
+    assert "cache get" not in str(failed.value) and len(ran.commands) == 1  # the extractor never ran
+
+    many = "".join(f"✖ [{i}/9] Building Mathlib.M{i}\n" for i in range(5))
+    ran.setup = (3, many, "error: target is out-of-date and needs to be rebuilt\n")
+    with pytest.raises(extract.BuildNeeded, match=r"Mathlib\.M0, Mathlib\.M1, Mathlib\.M2 and 2 more") as failed:
+        extract.extract(file, tmp_path / "out" / "File.trace.json")
+    assert "lake exe cache get" in str(failed.value)  # or Mathlib would be compiled from source
+
+
+def test_lake_that_cannot_describe_the_file_is_not_fatal(tmp_path, monkeypatch):
+    ran = Ran(setup=(1, "", "error: unknown command 'setup-file'"))
+    file = in_project(tmp_path, monkeypatch, ran)
+    extract.extract(file, tmp_path / "out" / "File.trace.json")
+    assert ran.commands[1][-1].endswith("File.trace.json")  # checked as before, without a setup
+
+
+def test_failed_import_is_reported_as_such_and_not_as_what_follows_from_it(tmp_path, monkeypatch):
+    ran = Ran(trace={"importError": "object file 'Other.olean' of module My.Other does not exist",
+                     "messages": [{"severity": "error", "line": 3, "col": 0, "text": "Unknown constant `OfNat`"}]})
+    file = in_project(tmp_path, monkeypatch, ran)
+    with pytest.raises(extract.ExtractError, match="could not load what this file imports.*\n.*My.Other does not exist"):
+        extract.extract(file, tmp_path / "out" / "File.trace.json")

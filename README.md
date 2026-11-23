@@ -285,7 +285,7 @@ ProofLens decides how to check a file from where it lives and what it imports:
 
 | The file… | is checked with… |
 |---|---|
-| sits inside a Lake project (a folder with a `lakefile`) | that project's own Lean version and packages. Build the project first (`lake exe cache get`, `lake build`). |
+| sits inside a Lake project (a folder with a `lakefile`) | that project's own Lean version, packages and options, as Lake reports them for the file. Build the project first (`lake exe cache get` if it uses Mathlib, then `lake build`). |
 | is a loose file that imports Mathlib | a copy of Mathlib that ProofLens downloads once. |
 | is a loose file using only core Lean | nothing extra. |
 
@@ -297,7 +297,32 @@ It goes into `%LOCALAPPDATA%\ProofLens\mathlib` unless you set
 
 The downloaded Mathlib is release `v4.36.0`, the one built for Lean 4.36.
 A project on another Lean version gets its own build of ProofLens's extractor
-for that version; versions far from 4.36 may fail to build it.
+for that version; versions far from 4.36 may fail to build it. This has not
+been tried: only Lean 4.36 is installed where ProofLens was developed.
+
+For a file in a project, ProofLens asks Lake what the file is to be checked
+with (`lake setup-file`, the same question an editor asks) and checks it that
+way, so a proof is accepted or rejected as the project's own build would:
+
+- The project's options apply. A project that sets `autoImplicit = false`
+  rejects `theorem t (xs : List α) …`, and so does ProofLens; goals are printed
+  the way the project prints them (`fun x ↦ …` under `pp.unicode.fun`).
+- ProofLens builds nothing. If a module the file imports is not built, or its
+  source has changed since it was built, ProofLens stops and says which and
+  what to run, instead of reading the file against a stale module. (A project
+  can take hours to build; that is left to you to start.)
+- If an import cannot be loaded at all, ProofLens says so and stops. Lean
+  would otherwise go on in an empty environment and report errors that only
+  follow from the missing import.
+- A file lying in the project's folder without belonging to one of its
+  libraries is checked with the project's packages and options too.
+
+Tried on three projects, all on Lean 4.36: Batteries, as written by its
+authors and copied out to stand alone (two files, 345 proofs, no errors); a
+file of Mathlib's Archive read where it lies inside a project that depends on
+Mathlib; and a small project made for the purpose, with one module importing
+another, in the states built, not built, changed since built, importing a
+module that does not exist, and breaking a project option.
 
 ## The desktop app
 
@@ -379,8 +404,12 @@ what Lean, the tree builder and the Exact reading make of them.
 
 ## Limits
 
-- A file is checked with Lean's default options, not the options a project
-  sets in its lakefile (for example Mathlib's own `autoImplicit false`).
+- A loose file is checked with Lean's default options. Only a file inside a
+  Lake project gets that project's options; a loose file that imports Mathlib
+  does not get the options Mathlib sets for its own files.
+- The command line names what it writes after the file alone
+  (`build\Basic.html`), so two files called `Basic.lean` overwrite each
+  other's output there. The app keeps them apart.
 - Proofs written as a single term (no tactics) are listed but have no steps.
 - A proof written as a term with tactic blocks inside it (`fun x => by …`,
   `⟨by simp, by omega⟩`, a term-mode `calc`) is shown block by block, each

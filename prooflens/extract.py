@@ -52,6 +52,10 @@ class MathlibNeeded(ExtractError):
     """The file needs Mathlib and ProofLens has not downloaded it yet."""
 
 
+class BuildNeeded(ExtractError):
+    """The file imports modules of its project that are not built, or not up to date."""
+
+
 @dataclass
 class LeanEnv:
     kind: str  # "core" | "project" | "mathlib"
@@ -206,6 +210,43 @@ def build_extractor(toolchain: str) -> Path:
     return exe
 
 
+_BUILDING_RE = re.compile(r"Building (\S+)")
+MAX_MODULES_NAMED = 3
+
+
+def project_setup(lean_file: Path, root: Path, lake: str, process_env: dict) -> str | None:
+    """What Lake says a file of the project at `root` is to be checked with: where its
+    imports were built, its module name, and the options the project sets (the same
+    thing Lake tells an editor). None if this Lake cannot say.
+
+    Nothing is built here. A project can take hours to build (Mathlib without its
+    downloaded cache), so if an import is missing or out of date this stops and says so,
+    instead of reading the file against stale or absent modules."""
+    proc = subprocess.run(
+        [lake, "--no-build", "setup-file", str(lean_file)], cwd=root, env=process_env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    said = proc.stdout + "\n" + proc.stderr
+    stale = list(dict.fromkeys(_BUILDING_RE.findall(said)))
+    if proc.returncode != 0 and (stale or "needs to be rebuilt" in said):
+        names = ", ".join(stale[:MAX_MODULES_NAMED])
+        if len(stale) > MAX_MODULES_NAMED:
+            names += f" and {len(stale) - MAX_MODULES_NAMED} more"
+        cache = (" If the project uses Mathlib, run `lake exe cache get` before that, so that "
+                 "Mathlib is downloaded and not compiled." if any(m.split(".")[0] == "Mathlib" for m in stale) else "")
+        raise BuildNeeded(
+            "This file imports parts of its project that are not built yet, or that have "
+            f"changed since they were built{' (' + names + ')' if names else ''}. Run `lake build` "
+            f"in {root} and open the file again.{cache}")
+    try:
+        setup = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except ValueError:
+        setup = None
+    # Anything else (a Lake too old for this, a broken lakefile): go on without, as for
+    # a loose file. Lean will report what it cannot import.
+    return proc.stdout if isinstance(setup, dict) else None
+
+
 def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None) -> dict:
     """Elaborate `lean_file` with Lean and write its trace to `trace_path`."""
     lean_file = lean_file.resolve()
@@ -219,13 +260,23 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None) -> di
     # `lake env` runs the extractor with the workspace's packages on Lean's search
     # path, and the working folder makes elan select that workspace's Lean version.
     workspace = env.root or extractor_dir(env.toolchain)
+    command = [lake, "env", str(exe), str(lean_file), str(trace_path)]
+    if env.kind == "project":
+        setup = project_setup(lean_file, workspace, lake, process_env)
+        if setup is not None:
+            setup_path = trace_path.with_name(trace_path.name.removesuffix(".trace.json") + ".setup.json")
+            setup_path.write_text(setup, encoding="utf-8")
+            command.append(str(setup_path))
     proc = subprocess.run(
-        [lake, "env", str(exe), str(lean_file), str(trace_path)],
+        command,
         cwd=workspace, env=process_env, capture_output=True, text=True,
         encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
     if proc.returncode != 0:
         raise ExtractError(f"the extractor failed:\n{proc.stderr.strip() or proc.stdout.strip()}")
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    if trace.get("importError"):
+        raise ExtractError("Lean could not load what this file imports, so nothing in it can be "
+                           f"checked:\n{trace['importError']}")
     trace["environment"] = env.describe()
     trace_path.write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
     return trace
