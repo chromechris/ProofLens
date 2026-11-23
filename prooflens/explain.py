@@ -1,19 +1,22 @@
-"""Write the three explanations of each sub-proof, then audit them.
+"""Write the three explanations of each sub-proof, checking every sentence.
 
 The model does not explain a proof from scratch. ProofLens first reads each
 sub-proof off Lean's goals by fixed rules (the "Exact reading", `Node.exact`):
 one line per step saying what the step did. The model's job is to restate
 those lines for a reader, and to say for every sentence which lines it
-restates. That keeps it from inventing the structure of an argument, and it
-makes every sentence checkable against a line or two:
+restates. Each sentence is then checked on its own against those lines:
 
-  1. rule checks (this file, no model involved): every line is restated, in
-     order, a few lines at a time; a line that works backwards is not turned
-     into an established fact; no number appears that the part does not have;
-     no Lean jargon where the reader does not know Lean. If these fail, the
-     model gets one chance to repair its answer.
-  2. model review: a separate request that compares each sentence with the
-     lines it restates and reports anything they do not say.
+  1. by fixed rules (no model involved): a line that works backwards is not
+     turned into an established fact, no number appears that the part does not
+     have, a variable Lean marked as distinct is not merged with another, no
+     Lean jargon where the reader does not know Lean;
+  2. by a second model request that sees only the sentence and its lines and
+     reports anything the lines do not say.
+
+A sentence that fails gets one rewrite. If the rewrite fails too, the sentence
+is dropped and Lean's exact line is shown in its place, as is any line the
+model left out. So what the page shows is either a sentence that passed both
+checks or a line that needs none.
 """
 from __future__ import annotations
 
@@ -28,14 +31,34 @@ from pathlib import Path
 from .backends import AnswerError, BackendError
 from .model import Document, Node, Theorem
 
-PROMPT_VERSION = "8"
+PROMPT_VERSION = "9"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
+MAX_ITEM_CHARS = 1500  # a sentence or two, even with long formulas
 
 
 class ExplainError(Exception):
     pass
 
+
+HOW_TO_READ = """\
+How to read a line:
+- "Given ... To prove: X" states what is known and what has to be proved.
+- "[step: ...]" is the Lean step the line is about, as the author wrote it.
+- "Adds the known fact h : F" or "Introduces x": from here on F is known, or x is available.
+- "Replaces the claim A by B (a backward step ...)": nothing new is known. B is what now \
+remains to be proved, because proving B is enough to get A.
+- "Finishes the proof of X", "Proves X outright", "This block as a whole proves X": X is \
+now proved.
+- "Splits this into N goals ... (1) the goal labelled a: ...; (2) the goal labelled b: ...": \
+N separate things remain to be proved, as listed. A label such as zero, succ, inl or left is \
+only Lean's name for a goal. It does not say that some variable is zero or a successor: what \
+the goal is about is the claim given for it.
+- "(inside the step of line k)": the line is one of the steps written inside the step of \
+line k, for example the proof of a fact that line k adds.
+- Text between backticks is Lean notation for a formula or a name.
+- A name with a prime, such as n', is a variable of its own. It is not n.
+"""
 
 BASE = """\
 You are part of ProofLens, a tool that explains Lean 4 proofs to human readers.
@@ -48,30 +71,20 @@ proved. They are reliable but stiff, and they use Lean's notation.
 Your job is to restate those lines for the reader described below. You are a translator, \
 not an author: the lines decide what is said, you decide how to say it for this reader.
 
-How to read a line:
-- "Given ... To prove: X" states what is known and what has to be proved.
-- "[step: ...]" is the Lean step the line is about, as the author wrote it.
-- "Adds the known fact h : F" or "Introduces x": from here on F is known, or x is available.
-- "Replaces the claim A by B (a backward step ...)": nothing new is known. B is what now \
-remains to be proved, because proving B is enough to get A.
-- "Finishes the proof of X", "Proves X outright", "This block as a whole proves X": X is \
-now proved.
-- "Splits this into N goals ... (1) case a: ...; (2) case b: ...": N separate things remain \
-to be proved, as listed.
-- "(inside the step of line k)": the line is one of the steps written inside the step of \
-line k, for example the proof of a fact that line k adds.
-- Text between backticks is Lean notation for a formula or a name.
-
+""" + HOW_TO_READ + """
 Rules, which matter more than style:
 - Say what the lines say and nothing else. Do not add a claim, a reason, a case, or an \
-intermediate result that is not in the lines you are restating. If you know a more usual \
-proof of this statement, do not describe it.
+intermediate result that is not in the lines you are restating.
+- Do not interpret. Do not say why a step works, what it is "based on", or what kind of \
+argument it is (an induction, a base case, an induction hypothesis, a contradiction) unless \
+the line itself says so. If you know a more usual proof of this statement, do not describe it.
 - Keep every formula exactly: the same variables, the same two sides, the same relation, \
-the same numbers. Only the notation changes.
+the same numbers, and every part of it, including a condition such as "n' + 1 < n \\to". \
+Only the notation changes. Keep n' and n apart: write $n'$ for n'.
 - Keep the direction. A line that replaces the claim A by B becomes "it suffices to prove \
 B" or "the claim reduces to B". Never write that B holds, follows or has been shown.
 - A line saying Lean records no intermediate steps: say only that the claim follows by \
-routine simplification, arithmetic or computation. Do not say how.
+routine simplification, arithmetic or computation. Do not say how or why.
 - A line ending "its steps are set out separately below": say in a few words what that \
 part proves and that it is treated separately. Leave its details out.
 - You may say what a lemma named in a step gives here, taken from LEMMA STATEMENTS. Do not \
@@ -91,11 +104,9 @@ the tactic and any lemma it uses, exactly as written in "[step: ...]" and betwee
 backticks, for example `intro h`, and say what it does to the goal, as the line states it.""",
     "undergraduate": """\
 Your reader is a first- or second-year undergraduate who does not know Lean. Take small \
-steps and say in plain words what each one achieves; you may briefly say what a general \
-technique is (for example induction, or proving two things separately). Use no Lean \
-vocabulary at all: no tactic names, no Lean identifiers, no names of hypotheses, no \
-mention of goals or Lean. Write formulas in ordinary notation, not Lean's: for a list, \
-$|xs|$ and not xs.length.""",
+steps and say in plain words what each one achieves. Use no Lean vocabulary at all: no \
+tactic names, no Lean identifiers, no names of hypotheses, no mention of goals or Lean. \
+Write formulas in ordinary notation, not Lean's: for a list, $|xs|$ and not xs.length.""",
 }
 
 FORMAT = """\
@@ -124,35 +135,59 @@ Your answer has these problems:
 
 Write the whole answer again with them fixed. Keep everything that was already correct."""
 
-REVIEW_REPAIR_TASK = """\
-A reviewer compared each item with the lines it restates and reported these problems:
-{problems}
+REWRITE_TASK = """\
+One sentence of your answer did not pass a check. It was meant to restate:
+{lines}
 
-Read those lines again, then write the whole answer again with the real problems fixed. \
-Keep everything that was already correct, keep the order of the lines, and make sure each \
-item says only what its own lines say.
+Your sentence: {text}
+
+The problem: {problem}
+
+Write that one sentence again for the same reader, so that it says only what those lines \
+say, with every formula kept exactly."""
+
+# The rewrite of a single sentence answers with that sentence only, not with a whole answer.
+REWRITE_FORMAT = """\
+Format of your answer: JSON with one field, "text", holding the one sentence (or two) you \
+were asked to write again, and nothing else. Write mathematics in LaTeX between dollar \
+signs, with LaTeX commands only, never raw symbols such as ∧ or →. Every LaTeX backslash \
+must be written twice inside the string: "$a \\\\le b$".
+"""
+
+REVIEW_SYSTEM = """\
+You check one sentence from an explanation of a Lean 4 proof against the lines it is \
+supposed to restate. The lines were read off Lean's own record by fixed rules and are \
+correct. The sentence was written by a language model for a human reader and may be wrong.
+
+""" + HOW_TO_READ + """
+The sentence is allowed to be shorter or vaguer than its lines, to use ordinary \
+mathematical notation, and to say what a lemma listed under LEMMA STATEMENTS states. It is \
+not allowed to say anything the lines do not say. In particular it is "not_supported" if:
+- a formula differs from the line's: another variable (n in place of n'), another relation \
+or direction, another number, a side or a condition left out or added;
+- it presents as known or proved something the lines only say remains to be proved, or the \
+reverse;
+- it describes a case differently from the claim the line gives for that case (for example \
+"the case n = 0" when the line's claim for that case contains "0 < n");
+- it adds a reason, an assumption, an interpretation or a kind of argument (induction, \
+induction hypothesis, contradiction, "because ... is false") that the lines do not contain;
+- it says how an automatic step reached its result when the line says no intermediate \
+steps are recorded.
+
+Answer with:
+- "says": the mathematical claims the sentence makes, listed plainly.
+- "check": each of those claims compared with the lines.
+- "verdict": "supported" or "not_supported".
+- "problem": for "not_supported", one sentence saying what the lines say instead; \
+otherwise an empty string.
 """
 
 REVIEW_TASK = """\
-Below, each item of an explanation of part [{id}] is shown with the numbered lines it is \
-supposed to restate. The lines are correct. Audit each item against its lines only.
+{context}THE LINES THE SENTENCE RESTATES:
+{lines}
 
-For each item give:
-- "check": one or two sentences comparing the item with its lines. Are the formulas the \
-same (variables, sides, relation, numbers)? Is the direction the same: what is known, what \
-is proved, what merely remains to be proved? Are the cases the same? Does the item say \
-anything its lines do not?
-- "verdict": "not_supported" if the item changes a formula, turns something that remains \
-to be proved into something established (or the reverse), names different cases, or adds a \
-claim or a reason that its lines do not contain. Otherwise "supported".
-- "problem": for "not_supported", one sentence saying what the lines say instead. For \
-"supported", an empty string.
-
-Style, wording and level of detail are not grounds for "not_supported", and neither is \
-saying what a lemma listed under LEMMA STATEMENTS states. Most items are correct.
-
-{items}
-"""
+THE SENTENCE:
+{text}"""
 
 ANSWER_SCHEMA = {
     "type": "object",
@@ -176,27 +211,24 @@ ANSWER_SCHEMA = {
     "additionalProperties": False,
 }
 
-# The reviewer writes its comparison before its verdict, so the verdict follows from
-# the comparison instead of being rationalised afterwards.
+REWRITE_SCHEMA = {
+    "type": "object",
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+    "additionalProperties": False,
+}
+
+# The reviewer writes out what the sentence claims and compares before its verdict, so
+# the verdict follows from the comparison instead of being rationalised afterwards.
 REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
-        "reviews": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "item": {"type": "integer"},
-                    "check": {"type": "string"},
-                    "verdict": {"type": "string", "enum": ["supported", "not_supported"]},
-                    "problem": {"type": "string"},
-                },
-                "required": ["item", "check", "verdict", "problem"],
-                "additionalProperties": False,
-            },
-        }
+        "says": {"type": "string"},
+        "check": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["supported", "not_supported"]},
+        "problem": {"type": "string"},
     },
-    "required": ["reviews"],
+    "required": ["says", "check", "verdict", "problem"],
     "additionalProperties": False,
 }
 
@@ -217,14 +249,22 @@ def _what(sub: Node) -> str:
     return "the whole proof" if sub.kind == "proof" else sub.head.splitlines()[0]
 
 
+_SUB_SUPER = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+_DAGGER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)✝(?![⁰¹²³⁴⁵⁶⁷⁸⁹])")
+
+
 @dataclass
 class Sheet:
     """One sub-proof as the model is shown it: its Exact reading, line by line."""
     sub: Node
     lines: list[dict]  # exactly the Exact reading the page shows for this part
     nodes: dict[str, Node]  # the steps the lines are about, by id
-    text: str  # what the model reads
+    shown: list[str]  # each line as the model reads it, without its number
+    text: str  # the whole sheet
+    lemmas: dict[str, str]  # statements of the lemmas the steps name
     numbers: set[str]  # every number occurring in the part or its context
+    primed: set[str]  # variables shown with a prime (Lean's n✝): distinct from the bare name
 
     def step_lines(self) -> list[int]:
         """Numbers (from 1) of the lines that are about a step and must be restated."""
@@ -233,44 +273,59 @@ class Sheet:
     def node(self, number: int) -> Node | None:
         return self.nodes.get(self.lines[number - 1]["steps"][0])
 
-
-_SUB_SUPER = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
-_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+    def quote(self, numbers: list[int]) -> str:
+        return "\n".join(f"  line {n}: {self.shown[n - 1]}" for n in numbers)
 
 
 def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     base = None if sub is thm.root else thm.root.opening_goal()
     lines = sub.exact(base)
     nodes = thm.nodes()
-    out = [f"THEOREM {thm.name}", "", "Statement as written:", _indent(thm.statement, "  ")]
+    head = [f"THEOREM {thm.name}", "", "Statement as written:", _indent(thm.statement, "  ")]
     if thm.doc:
-        out += ["", "Author's docstring:", _indent(thm.doc, "  ")]
-    content = [thm.statement]  # the mathematical content, for the check on numbers
-    if base is not None:
-        opening = thm.root.exact()[0]["text"]
-        out += ["", "The proof as a whole starts from:", "  " + opening]
-        content.append(opening)
+        head += ["", "Author's docstring:", _indent(thm.doc, "  ")]
+    opening = thm.root.exact()[0]["text"] if base is not None else ""
+    if opening:
+        head += ["", "The proof as a whole starts from:", "  " + opening]
     elif thm.pieces and sub is not thm.root:
-        out += ["", "The proof is written as a term. This part is one tactic block inside it; "
-                    "it proves its own goal, which is not the theorem."]
-    out += ["", f"PART [{sub.id}] ({_what(sub)}), line by line:"]
+        head += ["", "The proof is written as a term. This part is one tactic block inside it; "
+                     "it proves its own goal, which is not the theorem."]
+    head += ["", f"PART [{sub.id}] ({_what(sub)}), line by line:"]
+    shown = []
     parents: list[int] = []  # for each depth, the line of the step enclosing deeper lines
     for i, line in enumerate(lines, 1):
         depth = line["depth"]
         inside = f"(inside the step of line {parents[depth - 1]}) " if 0 < depth <= len(parents) else ""
         step = f"[step: {line['lean']}] " if line["lean"] else ""
-        out.append(f"{i}. {inside}{step}{line['text']}")
-        content += [line["lean"], line["text"]]
+        shown.append(f"{inside}{step}{line['text']}")
         if line["lean"]:
             del parents[depth:]
             parents.append(i)
-    lemmas = sorted({l for line in lines for l in nodes[line["steps"][0]].lemmas if l in consts})
+    lemmas = {l: consts[l]["type"] for l in sorted(
+        {l for line in lines for l in nodes[line["steps"][0]].lemmas if l in consts})}
+    tail = []
     if lemmas:
-        out += ["", "LEMMA STATEMENTS (what the lemmas named in these steps say):"]
-        out += [f"  {l} : {consts[l]['type']}" for l in lemmas]
-        content += [consts[l]["type"] for l in lemmas]
-    numbers = set(_NUMBER_RE.findall("\n".join(content).translate(_SUB_SUPER)))
-    return Sheet(sub, lines, nodes, "\n".join(out), numbers)
+        tail += ["", "LEMMA STATEMENTS (what the lemmas named in these steps say):"]
+        tail += [f"  {name} : {statement}" for name, statement in lemmas.items()]
+
+    # Lean marks a variable it named itself with a dagger: n✝ beside n. A model drops
+    # the dagger and merges the two, so it is shown the name with a prime instead.
+    everything = "\n".join([*head, *shown, *tail])
+    primed = set(_DAGGER_RE.findall(everything))
+    mark = "'" if not any(f"{name}'" in everything for name in primed) else "''"
+
+    def plain(text: str) -> str:
+        text = _DAGGER_RE.sub(lambda m: m.group(1) + mark, text)
+        # Lean's goal labels (zero, succ, inl) read like descriptions of a case and get
+        # taken for one ("the case where n is a successor"). Present them as labels.
+        text = re.sub(r"\bCase (`[^`]+`)", r"The goal Lean labels \1", text)
+        return re.sub(r"(\(\d+\) |\()case ([^:;()`]+?)(?=[:)])", r"\1the goal labelled \2", text)
+
+    shown = [plain(s) for s in shown]
+    text = "\n".join([*map(plain, head), *(f"{i}. {s}" for i, s in enumerate(shown, 1)), *map(plain, tail)])
+    content = "\n".join([thm.statement, opening, *shown, *lemmas.values()])
+    numbers = set(_NUMBER_RE.findall(content.translate(_SUB_SUPER)))
+    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed)
 
 
 # ---------------------------------------------------------------------------
@@ -321,84 +376,99 @@ left right big Big bigg Bigg bigl bigr Bigl Bigr middle lvert rvert lVert rVert 
 rangle lfloor rfloor lceil rceil lbrace rbrace
 infty partial nabla ell hbar Re Im aleph prime angle triangle square Box diamond therefore because
 dots ldots cdots vdots ddots quad qquad colon
-begin end displaystyle textstyle scriptstyle limits nolimits substack
+begin end displaystyle textstyle scriptstyle limits nolimits substack cases
 N Z Q R C
 """.split())
 # Lean spellings inside mathematics: method calls such as xs.length, and :: or ++ on lists.
 _LEAN_MATH_RE = re.compile(r"[A-Za-z_)\]]\.[a-z][A-Za-z_]*|::|\+\+")
 
 
+def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
+    """What fixed rules find wrong with one sentence, given the lines it restates.
+    `item` is {"lines": [numbers from 1], "text"}."""
+    lines, text, maths = item["lines"], item["text"], _MATH_RE.findall(item["text"])
+    if not lines:
+        return ["It does not say which lines it restates."]
+    if len(text) > MAX_ITEM_CHARS or re.search(r'"(lines|items|title|text|content)"\s*:', text):
+        return ["This is not one or two sentences."]  # e.g. a whole answer pasted into one item
+    found = []
+    if len(lines) > MAX_LINES_PER_ITEM:
+        found.append(f"It restates {len(lines)} lines at once. Restate at most three lines in one "
+                     "item, so that each step is said clearly.")
+    about = [n for n in lines if sh.lines[n - 1]["lean"]]
+    steps = [sh.node(n) for n in about]
+    if about and all("(a backward step" in sh.lines[n - 1]["text"] for n in about) \
+            and not _BACKWARD_RE.search(text):
+        found.append("The lines replace the claim by another one (a backward step), and nothing new "
+                     "is known yet. Say that it now suffices to prove the new claim; do not say "
+                     "that it holds or has been shown.")
+    # Only automation that finishes its goal outright: where a step leaves a goal
+    # behind, Lean did record what the claim became, and saying so is fine.
+    if steps and all(n.automation and n.is_leaf and not n.focus()[1] for n in steps) \
+            and _INTERMEDIATE_RE.search(text):
+        found.append("It says what the claim \"simplifies to\" or \"reduces to\" inside an automation "
+                     "step. Lean records no intermediate form there: state the claim as it is in "
+                     "the line and say only that it follows by simplification or arithmetic.")
+    # 0, 1 and 2 come in with ordinary notation (the length of the empty list,
+    # $2k$ for `k + k`), so only other numbers count as invented.
+    invented = sorted({n for m in maths for n in _NUMBER_RE.findall(_SUBSCRIPT_RE.sub("", m))}
+                      - sh.numbers - {"0", "1", "2"}, key=float)
+    if invented:
+        found.append("The formulas contain " + ", ".join(invented) + ", a number that occurs "
+                     "nowhere in this part of the proof. Keep every formula exactly as the lines give it.")
+    quoted = " ".join(sh.shown[n - 1] for n in lines)
+    for name in sorted(sh.primed):
+        # The lines speak of n' (Lean's n✝); the sentence uses n in its formulas and never n'.
+        bare = re.compile(rf"(?<![A-Za-z\\]){re.escape(name)}(?![A-Za-z0-9'_^])")
+        marked = re.compile(rf"(?<![A-Za-z\\]){re.escape(name)}\s*('|_|\^)")
+        if re.search(rf"(?<![A-Za-z]){re.escape(name)}'", quoted) and maths \
+                and any(bare.search(m) for m in maths) and not any(marked.search(m) for m in maths):
+            found.append(f"The lines are about {name}', which is a different variable from {name}. "
+                         f"The formulas only use {name}. Write ${name}'$ wherever the lines have {name}'.")
+    if audience != "lean_learner":
+        prose = _MATH_RE.sub(" ", text)
+        words = sorted(set(_LEAN_WORD_RE.findall(prose)) | set(_LEAN_NAME_RE.findall(prose)))
+        if "`" in prose:
+            words.append("code in backticks")
+        if words:
+            found.append("It uses Lean vocabulary this reader does not know: " + ", ".join(words) + ".")
+        lean_math = sorted({hit for m in maths for hit in _LEAN_MATH_RE.findall(m)})
+        if lean_math:
+            found.append("The mathematics uses Lean notation (" + ", ".join(lean_math) + "); write it "
+                         "in ordinary notation, for example $|xs|$ for the length of a list.")
+    raw = sorted({ch for m in maths for ch in m if ord(ch) > 126})
+    if raw:
+        found.append("The mathematics contains raw symbols (" + " ".join(raw) + "); write them as "
+                     "LaTeX commands such as \\land, \\to, \\le.")
+    unknown = sorted({"\\" + c for m in maths for c in _LATEX_COMMAND_RE.findall(m)
+                      if c not in LATEX_COMMANDS})
+    if unknown:
+        found.append("Unknown LaTeX command (" + ", ".join(unknown) + "); it will not display. Use "
+                     "standard commands such as \\in, \\circ, \\le.")
+    return found
+
+
 def rule_findings(sh: Sheet, audience: str, items: list[dict]) -> list[dict]:
-    """Problems that can be established without any judgement about the mathematics.
-    `items` are {"lines": [numbers from 1], "text"}."""
-    findings = []
-
-    def flag(item: int, problem: str) -> None:
-        findings.append({"item": item, "problem": problem})
-
-    restated: set[int] = set()
+    """Every problem fixed rules find in a whole answer: {"item": number from 1, or 0 for
+    the answer as a whole, "problem"}."""
+    findings = [{"item": i, "problem": p} for i, item in enumerate(items, 1)
+                for p in sentence_problems(sh, audience, item)]
     reached = 0  # the last line any earlier item restated
     for i, item in enumerate(items, 1):
-        lines = item["lines"]
-        restated.update(lines)
-        if not lines:
-            flag(i, "This item does not say which lines it restates.")
-            continue
-        if len(lines) > MAX_LINES_PER_ITEM:
-            flag(i, f"Restates {len(lines)} lines at once. Restate at most three lines in one item, "
-                    "so that each step is said clearly.")
-        if lines[0] < reached:
-            flag(i, f"Out of order: it goes back to line {lines[0]} after line {reached} was "
-                    "restated. Keep the items in the order of the lines.")
-        reached = max(reached, lines[-1])
-        text, maths = item["text"], _MATH_RE.findall(item["text"])
-        steps = [sh.node(n) for n in lines if sh.lines[n - 1]["lean"]]
-        if steps and all("(a backward step" in sh.lines[n - 1]["text"]
-                         for n in lines if sh.lines[n - 1]["lean"]) and not _BACKWARD_RE.search(text):
-            flag(i, "The lines replace the claim by another one (a backward step), and nothing new "
-                    "is known yet. Say that it now suffices to prove the new claim; do not say "
-                    "that it holds or has been shown.")
-        # Only automation that finishes its goal outright: where a step leaves a goal
-        # behind, Lean did record what the claim became, and saying so is fine.
-        if steps and all(n.automation and n.is_leaf and not n.focus()[1] for n in steps) \
-                and _INTERMEDIATE_RE.search(text):
-            flag(i, "Says what the claim \"simplifies to\" or \"reduces to\" inside an automation "
-                    "step. Lean records no intermediate form there: state the claim as it is in "
-                    "the line and say only that it follows by simplification or arithmetic.")
-        # 0, 1 and 2 come in with ordinary notation (the length of the empty list,
-        # $2k$ for `k + k`), so only other numbers count as invented.
-        invented = sorted({n for m in maths for n in _NUMBER_RE.findall(_SUBSCRIPT_RE.sub("", m))}
-                          - sh.numbers - {"0", "1", "2"}, key=float)
-        if invented:
-            flag(i, "The formulas contain " + ", ".join(invented) + ", a number that occurs "
-                    "nowhere in this part of the proof. Keep every formula exactly as the lines give it.")
-        if audience != "lean_learner":
-            prose = _MATH_RE.sub(" ", text)
-            words = sorted(set(_LEAN_WORD_RE.findall(prose)) | set(_LEAN_NAME_RE.findall(prose)))
-            if "`" in prose:
-                words.append("code in backticks")
-            if words:
-                flag(i, "Uses Lean vocabulary this reader does not know: " + ", ".join(words) + ".")
-            lean_math = sorted({hit for m in maths for hit in _LEAN_MATH_RE.findall(m)})
-            if lean_math:
-                flag(i, "The mathematics uses Lean notation (" + ", ".join(lean_math) + "); write it "
-                        "in ordinary notation, for example $|xs|$ for the length of a list.")
-        raw = sorted({ch for m in maths for ch in m if ord(ch) > 126})
-        if raw:
-            flag(i, "The mathematics contains raw symbols (" + " ".join(raw) + "); write them as "
-                    "LaTeX commands such as \\land, \\to, \\le.")
-        unknown = sorted({"\\" + c for m in maths for c in _LATEX_COMMAND_RE.findall(m)
-                          if c not in LATEX_COMMANDS})
-        if unknown:
-            flag(i, "Unknown LaTeX command (" + ", ".join(unknown) + "); it will not display. Use "
-                    "standard commands such as \\in, \\circ, \\le.")
+        if item["lines"]:
+            if item["lines"][0] < reached:
+                findings.append({"item": i, "problem": (
+                    f"Out of order: it goes back to line {item['lines'][0]} after line {reached} "
+                    "was restated. Keep the items in the order of the lines.")})
+            reached = max(reached, item["lines"][-1])
+    restated = {n for item in items for n in item["lines"]}
     missed = [n for n in sh.step_lines() if n not in restated]
     if items and missed:
-        flag(0, "No item restates " + "; ".join(
-            f"line {n} [step: {sh.lines[n - 1]['lean']}]" for n in missed))
+        findings.append({"item": 0, "problem": "No item restates " + "; ".join(
+            f"line {n} [step: {sh.lines[n - 1]['lean']}]" for n in missed)})
     if not items:
-        flag(0, "The explanation is empty.")
-    return findings
+        findings.append({"item": 0, "problem": "The explanation is empty."})
+    return sorted(findings, key=lambda f: f["item"] or len(items) + 1)
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +482,7 @@ def _fix_latex(text: str) -> str:
         text = text.replace(char, "\\" + letter)
     # The same for "\\nu", "\\neq" and friends, which turn into a line break inside maths.
     text = _MATH_RE.sub(lambda m: re.sub(r"\n(?=[a-z])", r"\\n", m.group(0)), text)
-    # Step ids and line numbers belong in "lines"; a model sometimes echoes them into the prose.
+    # Step ids belong in "lines"; a model sometimes echoes them into the prose.
     text = re.sub(r"\s*[\[(]t\d+(?:\.\d+)*[\])]", "", text)
     return " ".join(text.split())
 
@@ -428,19 +498,39 @@ def _clean(answer: dict, sh: Sheet) -> dict:
     return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
 
 
-def _stored(answer: dict, sh: Sheet) -> dict:
-    """The answer in the form the page uses: each sentence with the steps to highlight
-    and the lines of the Exact reading (counted from 0) that it restates."""
-    items = []
-    for item in answer["items"]:
-        steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
-        items.append({"text": item["text"], "steps": steps or [sh.sub.id],
-                      "lines": [n - 1 for n in item["lines"]]})
-    return {"title": answer["title"], "items": items}
+def review_sentence(backend, sh: Sheet, item: dict) -> str:
+    """Ask the model whether one sentence says only what its lines say. Returns the
+    problem it reports, or "" if it finds none. It is shown nothing but the sentence,
+    those lines, the goal the part opens with, and the lemmas the lines name."""
+    context = ""
+    if 1 not in item["lines"] and not sh.lines[0]["lean"]:
+        context = f"FOR CONTEXT ONLY, what this part of the proof starts from:\n  {sh.shown[0]}\n\n"
+    named = {name: s for name, s in sh.lemmas.items()
+             if any(name in sh.nodes[sh.lines[n - 1]["steps"][0]].lemmas for n in item["lines"])}
+    if named:
+        context += "LEMMA STATEMENTS:\n" + "\n".join(f"  {n} : {s}" for n, s in named.items()) + "\n\n"
+    reply = backend.complete(REVIEW_SYSTEM, "", [{"role": "user", "content": REVIEW_TASK.format(
+        context=context, lines=sh.quote(item["lines"]), text=item["text"])}], REVIEW_SCHEMA)
+    if reply.get("verdict") != "not_supported":
+        return ""
+    return _fix_latex(str(reply.get("problem") or reply.get("check") or "")) or "not supported by its lines"
 
 
-def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: dict) -> tuple[dict, list[dict]]:
-    """Returns (answer, findings) for one sub-proof and one reader."""
+def _exact_item(sh: Sheet, number: int) -> dict:
+    """Line `number` of the Exact reading, standing in for a sentence."""
+    line = sh.lines[number - 1]
+    return {"text": line["text"], "lean": line["lean"], "steps": line["steps"],
+            "lines": [number - 1], "exact": True}
+
+
+def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: dict,
+                     should_stop=lambda: False) -> tuple[dict, list[dict]]:
+    """Returns (answer, findings) for one sub-proof and one reader.
+
+    The answer's items are, in the order of the lines, either a sentence that passed
+    every check ({"text", "steps", "lines"}) or a line of the Exact reading shown in
+    place of one that did not ({..., "exact": True}). The findings say why, for each
+    such replacement."""
     sh = sheet(thm, sub, consts)
     system = system_prompt(audience)
     turns = [{"role": "user", "content": EXPLAIN_TASK.format(id=sub.id, last=len(sh.lines))}]
@@ -448,56 +538,60 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh)
     problems = rule_findings(sh, audience, answer["items"])
     if problems:
-        # One chance to repair what the rule checks caught.
+        # One chance to repair, as a whole, what the rule checks caught.
         described = "\n".join(
             f"- {'Item ' + str(p['item']) + ': ' if p['item'] else ''}{p['problem']}" for p in problems)
-        turns += [
+        repaired = _clean(backend.complete(system, sh.text, turns + [
             {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
             {"role": "user", "content": REPAIR_TASK.format(problems=described)},
-        ]
-        repaired = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh)
-        repaired_problems = rule_findings(sh, audience, repaired["items"])
-        if len(repaired_problems) <= len(problems):
-            answer, problems = repaired, repaired_problems
-
-    def review(candidate: dict) -> list[dict]:
-        if not candidate["items"]:
-            return []
-        shown = []
-        for i, item in enumerate(candidate["items"], 1):
-            shown.append(f"ITEM {i}: {item['text']}")
-            shown += [f"    line {n}: " + (f"[step: {sh.lines[n - 1]['lean']}] " if sh.lines[n - 1]["lean"] else "")
-                      + sh.lines[n - 1]["text"] for n in item["lines"]] or ["    (restates no line)"]
-        reply = backend.complete(
-            system, sh.text,
-            [{"role": "user", "content": REVIEW_TASK.format(id=sub.id, items="\n".join(shown))}],
-            REVIEW_SCHEMA)
-        found = []
-        for r in reply.get("reviews", []):
-            in_range = isinstance(r.get("item"), int) and 1 <= r["item"] <= len(candidate["items"])
-            if in_range and r.get("verdict") == "not_supported":
-                problem = _fix_latex(str(r.get("problem") or r.get("check") or ""))
-                found.append({"item": r["item"], "problem": problem})
-        return found
-
-    doubts = review(answer)
-    if doubts:
-        # One chance to repair what the reviewer questioned. The rewrite is kept only
-        # if it breaks no more rules and a fresh review questions less of it.
-        described = "\n".join(f"- Item {d['item']}: {d['problem']}" for d in doubts)
-        rewrite = _clean(backend.complete(system, sh.text, [
-            turns[0],
-            {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
-            {"role": "user", "content": REVIEW_REPAIR_TASK.format(problems=described)},
         ], ANSWER_SCHEMA), sh)
-        rewrite_problems = rule_findings(sh, audience, rewrite["items"])
-        if len(rewrite_problems) <= len(problems):
-            rewrite_doubts = review(rewrite)
-            if len(rewrite_doubts) < len(doubts):
-                answer, problems, doubts = rewrite, rewrite_problems, rewrite_doubts
+        if len(rule_findings(sh, audience, repaired["items"])) <= len(problems):
+            answer = repaired
 
-    findings = [dict(p, source="rule") for p in problems] + [dict(d, source="model") for d in doubts]
-    return _stored(answer, sh), findings
+    def check(item: dict) -> tuple[str, str]:
+        """(problem, who found it) for one sentence; ("", "") if it passes."""
+        by_rule = sentence_problems(sh, audience, item)
+        if by_rule:
+            return " ".join(by_rule), "rule"
+        doubt = review_sentence(backend, sh, item)
+        return (doubt, "model") if doubt else ("", "")
+
+    kept: list[tuple[int, dict]] = []  # (first line, item), sentences and exact lines alike
+    failed: list[tuple[int, str, str]] = []  # (line, problem, source) of each replacement
+    for item in answer["items"]:
+        if should_stop():
+            raise Cancelled("stopped")
+        problem, source = check(item)
+        if problem and item["lines"]:
+            # One rewrite of just this sentence, told what was wrong with it.
+            reply = backend.complete(
+                "\n".join([BASE, READERS[audience], "", REWRITE_FORMAT]), sh.text,
+                [{"role": "user", "content": REWRITE_TASK.format(
+                    lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
+            again = {"lines": item["lines"], "text": _fix_latex(str(reply.get("text", "")))}
+            if again["text"] and not check(again)[0]:
+                item, problem = again, ""
+        if not problem:
+            steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
+            kept.append((item["lines"][0], {"text": item["text"], "steps": steps,
+                                           "lines": [n - 1 for n in item["lines"]]}))
+        else:
+            # Fail closed: show what Lean's goals say instead of a sentence in doubt.
+            failed += [(n, problem, source) for n in item["lines"]]
+
+    covered = {n + 1 for _, item in kept for n in item["lines"]}
+    for n in sh.step_lines():
+        if n not in covered:
+            kept.append((n, _exact_item(sh, n)))
+    kept.sort(key=lambda pair: pair[0])
+    items = [item for _, item in kept]
+    findings = []
+    for position, item in enumerate(items, 1):
+        if item.get("exact"):
+            why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1),
+                       ("The model left this line out.", "rule"))
+            findings.append({"item": position, "problem": why[0], "source": why[1]})
+    return {"title": answer["title"], "items": items}, findings
 
 
 class Cancelled(ExplainError):
@@ -533,7 +627,7 @@ def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
             if should_stop():
                 raise Cancelled("stopped")
             started = time.monotonic()
-            answer, found = explain_subproof(backend, thm, sub, audience, consts)
+            answer, found = explain_subproof(backend, thm, sub, audience, consts, should_stop)
             report({"type": "part", "subproof": sub.id, "audience": audience,
                     "seconds": time.monotonic() - started})
             entry[audience] = answer["items"]
@@ -549,8 +643,8 @@ def _key(backend) -> str:
 
 def _hash(key: str, thm: Theorem, consts: dict) -> str:
     """Changes whenever the proof, the model (`key`) or the prompts change."""
-    parts = [key, PROMPT_VERSION, BASE, FORMAT, EXPLAIN_TASK, REPAIR_TASK, REVIEW_TASK,
-             REVIEW_REPAIR_TASK, *READERS.values(),
+    parts = [key, PROMPT_VERSION, BASE, FORMAT, EXPLAIN_TASK, REPAIR_TASK, REWRITE_TASK, REWRITE_FORMAT,
+             REVIEW_SYSTEM, REVIEW_TASK, *READERS.values(),
              *(sheet(thm, sub, consts).text for sub in thm.subproofs())]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 

@@ -114,6 +114,10 @@ class OllamaBackend:
             "options": {"temperature": 0, "num_ctx": num_ctx,
                         "num_predict": 8192 if self._think else 3072},
         }
+        if os.environ.get("PROOFLENS_NUM_GPU"):
+            # How many of the model's layers go on the graphics card. 0 keeps it on the
+            # processor: several times slower, but usable while the card is busy.
+            payload["options"]["num_gpu"] = int(os.environ["PROOFLENS_NUM_GPU"])
         if "thinking" in self._capabilities:
             if self.model.startswith("gpt-oss"):
                 # This family always reasons; it only lets you choose how much.

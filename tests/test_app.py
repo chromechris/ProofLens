@@ -43,7 +43,7 @@ class FakeModel:
         if self.cut_off and context.startswith(f"THEOREM {self.cut_off}\n"):
             raise AnswerError("the answer was cut off")
         if schema is REVIEW_SCHEMA:
-            return {"reviews": []}
+            return {"says": "", "check": "", "verdict": "supported", "problem": ""}
         lines = re.findall(r"^(\d+)\. (?:\(inside[^)]*\) )?\[step:", context, flags=re.M)
         return {"title": "A fake title",
                 "items": [{"lines": [int(n)], "text": "It remains to check this."} for n in lines]}
@@ -115,7 +115,8 @@ def test_one_proof_the_model_cannot_finish_does_not_stop_the_others(controller):
 
     controller.model = FakeModel()  # next time the model manages: only that proof is redone
     job = run(controller)
-    assert job["summary"]["explained"] == 5 and controller.model.calls == 6  # 3 readers x (write + review)
+    # 3 readers x (one request to write + one to check each of the 4 sentences)
+    assert job["summary"]["explained"] == 5 and controller.model.calls == 15
 
 
 def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkeypatch):

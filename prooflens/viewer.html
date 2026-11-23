@@ -84,6 +84,11 @@ body[data-aud="exact"] .prose.exact { display: block; }
 .xl { margin: 0 0 7px; }
 .xl .lean { display: block; font: 12.5px/1.5 var(--mono); color: var(--muted); background: none; padding: 0; }
 .xl.goal .sent { color: var(--muted); }
+.sent.xin { display: block; font: 14px/1.5 var(--sans); background: var(--code-bg); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+.sent.xin.pin, .sent.xin:hover { background: var(--accent-soft); }
+.xin .xtag { font: 600 10.5px/1 var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: 8px; }
+.xin .lean { font: 12.5px/1.5 var(--mono); color: var(--muted); background: none; padding: 0; margin-right: 8px; }
+.xin span code { background: var(--panel); }
 .xnote { font: 13.5px/1.5 var(--sans); background: var(--code-bg); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
 .xnote .xhead { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
 .xnote .xl { margin: 0 0 5px; }
@@ -161,8 +166,9 @@ function trustHtml(aud) {
   return FROM_LEAN + (hasAny
     ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> the explanations, which restate the <b>Exact</b> reading ' +
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
-      'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass; a wavy underline marks sentences a check questioned. ' +
-      'Click any sentence to see the Lean steps and the exact lines it restates.'
+      'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
+      'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
+      'A sentence that passed can still be wrong: click it to see the Lean steps and the exact lines it restates.'
     : DATA.pending
       ? 'The explanations are being written and will appear here proof by proof. The <b>Exact</b> reading is ready now.'
       : 'No explanations have been generated for this file yet. The <b>Exact</b> reading needs none.');
@@ -301,12 +307,29 @@ function subproofEl(node, expl, isRoot) {
     AUDS.forEach(aud => {
       const p = el('p', 'prose ' + aud);
       sp[aud].forEach((s, i) => {
-        const span = el('span', 'sent');
-        span.innerHTML = proseHtml(s.text);
         const steps = s.steps.length ? s.steps : [node.id];
-        span.dataset.steps = steps.join(',');
         const findings = (expl.findings || []).filter(
           f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
+        if (s.exact) {
+          // The model's sentence for this step did not pass a check, or was missing:
+          // the line of the Exact reading is shown instead. It needs no flag.
+          const box = el('span', 'sent xin nomath');
+          box.appendChild(el('span', 'xtag', 'Exact line'));
+          if (s.lean) box.appendChild(el('code', 'lean', s.lean));
+          const text = el('span');
+          text.innerHTML = proseHtml(s.text);
+          box.appendChild(text);
+          box.title = 'Shown from the Exact reading, because the model\'s sentence for this step ' +
+            'did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
+          box.addEventListener('mouseenter', () => highlight(steps, false));
+          box.addEventListener('mouseleave', () => restore());
+          box.addEventListener('click', () => pin(box, steps));
+          p.appendChild(box);
+          return;
+        }
+        const span = el('span', 'sent');
+        span.innerHTML = proseHtml(s.text);
+        span.dataset.steps = steps.join(',');
         if (findings.length) {
           span.classList.add('flag');
           span.title = findings.map(checkLabel).join('\n');
@@ -438,6 +461,7 @@ setAud(!hasAny && !DATA.pending ? 'exact' : MODES.includes(saved) ? saved : 'mat
 <script defer src="__KATEX__/katex.min.js"></script>
 <script defer src="__KATEX__/contrib/auto-render.min.js"
   onload="document.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model').forEach(p => renderMathInElement(p, {
-    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false }))"></script>
+    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false,
+    ignoredClasses: ['nomath'] }))"></script>
 </body>
 </html>

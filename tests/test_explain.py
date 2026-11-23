@@ -34,6 +34,10 @@ def test_the_model_is_shown_the_exact_reading_line_by_line():
     assert "1. Given `p q : Prop`. To prove: `p ∧ q → q ∧ p`." in text
     assert "2. [step: intro h] Adds the known fact `h : p ∧ q`; the claim becomes `q ∧ p`." in text
     assert "⊢" not in text  # no raw goals: the lines carry what the goals show
+    # Lean's goal labels are presented as labels, not as descriptions of a case.
+    assert "(1) the goal labelled left: replaces the claim" in text
+    assert "4. [step: exact h.2] The goal Lean labels `left`: finishes the proof of `q`." in text
+    assert thm.root.exact()[3]["text"] == "Case `left`: finishes the proof of `q`."  # the page's wording
 
     doc = load()
     nested = sheet(doc.theorems[4], doc.theorems[4].nodes()["t4.1.2"], doc.consts).text  # the cons case
@@ -65,6 +69,13 @@ def test_item_without_lines_is_reported():
     doc, thm = and_swap()
     items = [item("A remark about nothing."), item("All of it.", 2, 3, 4, 5)]
     assert problems(doc, thm, "undergraduate", items)[0][0] == 1
+
+
+def test_whole_answer_pasted_into_one_sentence_is_rejected():
+    doc, thm = and_swap()
+    pasted = item('title: Swap items": [ { "lines": [2], "content": "Assume $p \\land q$." } ]', 2)
+    found = problems(doc, thm, "mathematician", [pasted, item("Split.", 3), item("Done.", 4, 5)])
+    assert found == [(1, "This is not one or two sentences.")]
 
 
 def test_items_must_follow_the_order_of_the_lines():
@@ -212,49 +223,95 @@ def test_cut_off_answer_is_asked_for_again_differently():
     assert second["num_ctx"] == 2 * first["num_ctx"]
 
 
-def test_rule_failures_get_one_repair_round_then_a_review():
+def test_variable_lean_named_itself_is_shown_primed_and_may_not_be_merged():
+    trace = json.loads((ROOT / "tests/fixtures/Imo1964Q1.trace.json").read_text(encoding="utf-8"))
+    doc = build_document(trace, (ROOT / "tests/fixtures/Imo1964Q1.lean").read_text(encoding="utf-8"))
+    thm = next(t for t in doc.theorems if t.name == "imo1964_q1a")  # (_ : 0 < n) is Lean's x✝
+    sh = sheet(thm, thm.root, doc.consts)
+    assert thm.root.exact()[0]["text"].startswith("Given `n : ℕ`, `x✝ : 0 < n`.")  # the page keeps Lean's name
+    assert "1. Given `n : ℕ`, `x' : 0 < n`." in sh.text and "✝" not in sh.text  # the model sees a prime
+    merged = rule_findings(sh, "mathematician", [item("Let $n$ be a natural number and $x > 0$.", 1)])
+    assert any("x', which is a different variable from x" in f["problem"] for f in merged)
+    kept_apart = rule_findings(sh, "mathematician", [item("Let $n > 0$, a fact we call $x'$.", 1)])
+    assert not any("different variable" in f["problem"] for f in kept_apart)
+
+
+OK = {"says": "s", "check": "c", "verdict": "supported", "problem": ""}
+
+
+def doubt(problem):
+    return {"says": "s", "check": "c", "verdict": "not_supported", "problem": problem}
+
+
+def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     doc, thm = and_swap()
     bad = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2)]}
     good = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
                                        item("Prove each half from it.", 3, 4, 5)]}
-    review = {"reviews": [
-        {"item": 1, "check": "Same as line 2.", "verdict": "supported", "problem": ""},
-        {"item": 2, "check": "Lines 3 to 5 say more.", "verdict": "not_supported", "problem": "vague"},
-        {"item": 7, "check": "?", "verdict": "not_supported", "problem": "no such item"},
-    ]}
-    clean = {"reviews": []}
-    better = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
-                                         item("It suffices to prove $q$ and $p$.", 3),
-                                         item("Both are parts of the assumption.", 4, 5)]}
-    model = ScriptedModel([bad, good, review, better, clean])
+    rewritten = {"text": "It suffices to prove $q$ and $p$; both are parts of the assumption."}
+    model = ScriptedModel([bad, good, OK, doubt("vague"), rewritten, OK])
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    assert len(model.requests) == 5
-    assert all("1. Given `p q : Prop`" in context for context in model.contexts)  # the sheet, each time
-    assert "No item restates line 3 [step: constructor]" in model.requests[1][-1]["content"]  # after the rules
-    # The reviewer sees each sentence beside the lines it claims to restate.
-    assert "ITEM 2: Prove each half from it.\n    line 3: [step: constructor] Splits" in model.requests[2][-1]["content"]
-    assert "Item 2: vague" in model.requests[3][-1]["content"]  # repair after the review
+    write, repair, review1, review2, rewrite, review3 = model.requests
+    assert "1. Given `p q : Prop`" in model.contexts[0]  # the writer is shown the whole part
+    assert "No item restates line 3 [step: constructor]" in repair[-1]["content"]  # after the rules
+    # The reviewer is shown one sentence and the lines it claims to restate, nothing else.
+    assert model.contexts[2] == "" and "THE SENTENCE:\nAssume $p \\land q$." in review1[0]["content"]
+    assert "  line 2: [step: intro h] Adds the known fact" in review1[0]["content"]
+    assert "line 3" not in review1[0]["content"] and "  line 3: [step: constructor]" in review2[0]["content"]
+    assert "The problem: vague" in rewrite[0]["content"] and "Prove each half from it." in rewrite[0]["content"]
+    assert "It suffices to prove $q$ and $p$" in review3[0]["content"]
     assert findings == []
     # Stored for the page: the steps to highlight and the Exact lines (from 0) each sentence restates.
     assert answer == {"title": "Swap", "items": [
         {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
-        {"text": "It suffices to prove $q$ and $p$.", "steps": ["t1.2"], "lines": [2]},
-        {"text": "Both are parts of the assumption.", "steps": ["t1.3", "t1.4"], "lines": [3, 4]},
+        {"text": rewritten["text"], "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]},
     ]}
 
 
-def test_rewrite_after_review_is_dropped_unless_it_reviews_better():
+def test_sentence_that_fails_twice_is_replaced_by_the_exact_lines():
     doc, thm = and_swap()
     good = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
                                        item("Prove each half from it.", 3, 4, 5)]}
-    doubt = {"reviews": [{"item": 2, "check": "c", "verdict": "not_supported", "problem": "vague"}]}
-    worse = {"title": "Swap", "items": [item("Everything at once.", 2, 3, 4, 5)]}
-    still = {"reviews": [{"item": 1, "check": "c", "verdict": "not_supported", "problem": "too coarse"}]}
-    model = ScriptedModel([good, doubt, worse, still])
+    model = ScriptedModel([good, OK, doubt("vague"), {"text": "Both halves hold."}, doubt("still vague")])
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    assert [it["text"] for it in answer["items"]] == ["Assume $p \\land q$.", "Prove each half from it."]
-    assert findings == [{"item": 2, "problem": "vague", "source": "model"}]
+    first, *rest = answer["items"]
+    assert first == {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]}
+    # No sentence in doubt reaches the page: Lean's own lines stand in for it.
+    assert [(it["exact"], it["lean"], it["lines"]) for it in rest] == [
+        (True, "constructor", [2]), (True, "exact h.2", [3]), (True, "exact h.1", [4])]
+    assert rest[1]["text"] == "Case `left`: finishes the proof of `q`."
+    assert findings == [{"item": n, "problem": "vague", "source": "model"} for n in (2, 3, 4)]
+
+
+def test_line_the_model_leaves_out_is_shown_as_the_exact_line():
+    doc, thm = and_swap()
+    partial = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2), item("Split it.", 3)]}
+    model = ScriptedModel([partial, partial, OK, OK])  # the repair round changes nothing
+
+    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+
+    assert [it.get("exact", False) for it in answer["items"]] == [False, False, True, True]
+    assert findings == [{"item": n, "problem": "The model left this line out.", "source": "rule"} for n in (3, 4)]
+
+
+def test_rule_failure_needs_no_review_and_the_rewrite_is_checked_by_both():
+    doc = load("MathlibBasics")
+    thm = next(t for t in doc.theorems if t.name == "injective_comp'")
+    told = {"title": "Injective", "items": [
+        item("Let $x, y$ with $g(f(x)) = g(f(y))$; we show $x = y$.", 2),
+        item("Since $f$ is injective, $f(x) = f(y)$.", 3),  # line 3 is a backward step
+        item("It suffices that $g(f(x)) = g(f(y))$.", 4),
+        item("This is the assumption.", 5)]}
+    fixed = {"text": "As $f$ is injective, it suffices to show $f(x) = f(y)$."}
+    # Order of requests: write, repair (the rules object), then per sentence: review of 1;
+    # sentence 2 fails a rule, so it goes straight to a rewrite, which is then reviewed; 3; 4.
+    model = ScriptedModel([told, told, OK, fixed, OK, OK, OK])
+
+    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+
+    assert "backward step" in model.requests[3][0]["content"]  # the rewrite is told the rule it broke
+    assert [it["text"] for it in answer["items"]][1] == fixed["text"] and findings == []
