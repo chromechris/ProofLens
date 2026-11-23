@@ -355,6 +355,35 @@ _BACKWARD_RE = re.compile(
 # Wording that says the claim itself was exchanged for another.
 _REDUCES_RE = re.compile(r"\breduc\w*|\bsuffic\w*|\b(claim|goal)\b[^.$]{0,30}\b(becomes?|is now|turns? into)\b|"
                          r"\bit remains to\b", re.I)
+# What a sentence says an induction is on: the formula after "induction on".
+_INDUCTION_ON_RE = re.compile(r"\binduction\s+(?:on|over)\b[^.$]{0,40}\$([^$]*)\$", re.I)
+_INDUCTION_FACT_RE = re.compile(r"the induction is over the known fact `[^`:]+ : ([^`]+)` itself", re.I)
+_SIMPLE_FORMULA_RE = re.compile(r"[A-Za-z0-9'<>=≤≥≠+\-*!. ]+")
+# "for all $n$", "for any natural number $n > 0$", "\forall n": the variable quantified over.
+_FOR_ALL_RE = re.compile(r"(?:\bfor (?:all|any|every|each) (?:[A-Za-z-]+ ){0,4}\$\s*|\\forall\s*(?:\\?\{)?\s*)"
+                         r"([A-Za-z]'?)(?![A-Za-z'\\])")
+_LIMIT_WORDS_RE = re.compile(r"Tendsto|atTop|atBot")
+
+
+def _fixed_variables(quoted: str) -> set[str]:
+    """One-letter variables that the quoted lines use but neither introduce (`n : ℕ`,
+    "Introduces `k`") nor bind (∀ n, fun n => ..., {n | ...}): in those lines each
+    stands for one fixed thing."""
+    used, owned = set(), set()
+    for code in re.findall(r"`([^`]+)`", quoted):
+        used.update(re.findall(r"(?<![\w.'])[A-Za-z]'?(?![\w'])", code))
+        declared = re.match(r"((?:[^\s:()]+ )+): ", code)  # `m n : ℕ`
+        if declared:
+            owned.update(declared.group(1).split())
+        elif re.fullmatch(r"[A-Za-z_][\w']*(?: := .*)?", code):  # introduces `k`
+            owned.add(code.split(" ")[0])
+        binders = re.findall(r"[∀∃∑∏⋃⋂]ᶠ?([^,]*),", code) + re.findall(r"\b(?:fun|λ) ([^=↦]*)(?:=>|↦)", code) \
+            + re.findall(r"\{\s*([A-Za-z_][\w']*)\s*(?:\||∈|:|//)", code)
+        for binder in binders:
+            owned.update(re.findall(r"[A-Za-z_][\w']*", binder))
+    return used - owned
+
+
 # LaTeX commands the page's renderer (KaTeX) displays. A command outside this list
 # is almost always a slip (\rin for \in) and would show as a red error.
 LATEX_COMMANDS = set("""
@@ -426,6 +455,36 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
         found.append("The formulas contain " + ", ".join(invented) + ", a number that occurs "
                      "nowhere in this part of the proof. Keep every formula exactly as the lines give it.")
     quoted = " ".join(sh.shown[n - 1] for n in lines)
+    # The line's own note says which kind of limit its formulas state.
+    if "means that `f` tends to" in quoted and "means that `f` converges to" not in quoted \
+            and re.search(r"\bconverg", text, re.I):
+        found.append("The lines are about a function that tends to infinity (see the note on Tendsto "
+                     "in the line). That is not convergence. Say that it tends to infinity, or grows "
+                     "beyond every bound, and do not say that it converges.")
+    fact = _INDUCTION_FACT_RE.search(quoted)
+    on = _INDUCTION_ON_RE.search(text)
+    if fact and on:
+        # `_plain_code` turns the sentence's LaTeX back into Lean's symbols, to compare.
+        said, meant = ("".join(_plain_code(s).split()) for s in (on.group(1), fact.group(1)))
+        simple = _SIMPLE_FORMULA_RE.fullmatch(on.group(1).strip()) and _SIMPLE_FORMULA_RE.fullmatch(fact.group(1))
+        if re.fullmatch(r"[A-Za-z]'?", said) or (simple and said != meant):
+            found.append(f"It says the induction is on ${on.group(1).strip()}$. The line says it is over "
+                         f"the known fact `{fact.group(1)}`, not over a variable. Say that it is an "
+                         "induction on that fact, or do not say what the induction is on.")
+    # Lean does not mark a fact as an induction hypothesis. Only the author's own name
+    # for it (`ih`, `IH`, `ih₁`) in these lines says that it is one.
+    if re.search(r"\binducti(?:on|ve) hypothes[ie]s\b", text, re.I) \
+            and not re.search(r"(?<![A-Za-z])(?:ih|IH)(?![A-Za-z])", quoted):
+        found.append("It calls something the induction hypothesis. The lines do not say which fact, "
+                     "if any, is an induction hypothesis. Give the fact as the line has it, without "
+                     "calling it that.")
+    # A lemma named in these steps may itself be a statement about all n; then leave this be.
+    if not any(n.lemmas for n in steps):
+        fixed = _fixed_variables(quoted)
+        for name in sorted({m.group(1) for m in _FOR_ALL_RE.finditer(text)} & fixed):
+            found.append(f"It says \"for all\" about {name}. In these lines {name} is one fixed "
+                         f"variable, and no formula in them is a statement about every {name}. "
+                         "Give each formula as the line has it, without \"for all\".")
     for name in sorted(sh.primed):
         # The lines speak of n' (Lean's n✝); the sentence uses n in its formulas and never n'.
         bare = re.compile(rf"(?<![A-Za-z\\]){re.escape(name)}(?![A-Za-z0-9'_^])")
@@ -441,6 +500,11 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
             words.append("code in backticks")
         if words:
             found.append("It uses Lean vocabulary this reader does not know: " + ", ".join(words) + ".")
+        limit_words = sorted(set(_LIMIT_WORDS_RE.findall(text)))
+        if limit_words:
+            found.append("It uses Lean's notation for limits (" + ", ".join(limit_words) + "), which "
+                         "this reader does not know. Say in words what tends to what, as the note in "
+                         "the line does, or write it as a limit: $a_n \\to 0$ as $n \\to \\infty$.")
         lean_math = sorted({hit for m in maths for hit in _LEAN_MATH_RE.findall(m)})
         if lean_math:
             found.append("The mathematics uses Lean notation (" + ", ".join(lean_math) + "); write it "

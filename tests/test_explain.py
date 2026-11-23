@@ -373,3 +373,67 @@ def test_rule_failure_needs_no_review_and_the_rewrite_is_checked_by_both():
 
     assert "backward step" in model.requests[3][0]["content"]  # the rewrite is told the rule it broke
     assert [it["text"] for it in answer["items"]][1] == fixed["text"] and findings == []
+
+
+def test_induction_on_a_fact_may_not_be_told_as_induction_on_a_variable():
+    from handmade import induction_doc
+
+    doc = induction_doc()
+    (thm,) = doc.theorems
+
+    def found(text, line=2, reader="mathematician"):
+        return [p for _, p in problems(doc, thm, reader, [item(text, line)]) if "No item restates" not in p]
+
+    assert "not over a variable" in found("The claim is proved by induction on $n$.")[0]
+    assert "not over a variable" in found("The claim is proved by induction on $0 < n$.")[0]
+    assert found("The claim is proved by induction on the hypothesis $n \\lt m$.") == []
+    assert found("The claim is proved by an induction, set out below.") == []
+    # Where the line has no such note, the rule is silent.
+    plain = induction_doc(on="n")
+    assert not any("not over a variable" in p for _, p in problems(
+        plain, plain.theorems[0], "mathematician", [item("By induction on $n$.", 2)]))
+    # Lean does not mark a fact as an induction hypothesis: only the author's name `ih` does.
+    named = "The lines do not say which fact"
+    assert named in found("We prove $n! < m!$, and the induction hypothesis is $n < m$.", 1)[0]
+    assert not any(named in p for p in found(
+        "We get a number $k$ and the induction hypothesis $n! < k!$.", 4, "lean_learner"))  # `ih : n ! < k !`
+
+
+def test_fixed_variable_may_not_be_given_a_for_all():
+    from handmade import induction_doc
+
+    doc = induction_doc()
+    (thm,) = doc.theorems
+
+    def found(text, line):
+        return [p for _, p in problems(doc, thm, "undergraduate", [item(text, line)]) if '"for all"' in p]
+
+    # Line 4 introduces k and the fact n ! < k !, about the one n of the proof.
+    assert found("We now have a number $k$ and the fact that for all $n$, $n! < k!$.", 4)
+    assert found("We now know $\\forall n, n! < k!$.", 4)
+    assert not found("For any number $k$ of this kind we know $n! < k!$.", 4)  # k is introduced here
+    assert not found("We now have a number $k$ with $n! < k!$.", 4)
+    # Line 1 introduces n and m, so there "for all" is a fair reading of the statement.
+    assert not found("For all natural numbers $n$ and $m$ with $n < m$ we show $n! < m!$.", 1)
+    # A variable the lines do not mention is the sentence's own, not a fixed one.
+    assert not found("We have $n! < k!$, so for every bound $b$ below $n!$ also $b < k!$.", 4)
+
+
+def test_tending_to_infinity_may_not_be_told_as_convergence():
+    from handmade import limit_doc
+
+    doc = limit_doc()
+    (thm,) = doc.theorems
+
+    def found(text, line, reader="mathematician"):
+        return [p for _, p in problems(doc, thm, reader, [item(text, line)])]
+
+    assert any("not convergence" in p for p in found("This shows that $|r|^n$ converges at infinity.", 2))
+    assert found("This shows that $|r|^n$ tends to infinity as $n$ grows.", 2) == []
+    # Line 1 also has a fact about convergence to 0, so the word is in order there.
+    assert not any("not convergence" in p for p in found(
+        "Given that $r^n$ converges to $0$, we show that $|r|^n$ tends to infinity.", 1))
+    # Lean's own notation for limits says nothing to a reader who does not know Lean.
+    leaked = "This proves Tendsto $|r|^n$ atTop atTop."
+    assert any("notation for limits (Tendsto, atTop)" in p for p in found(leaked, 2))
+    assert not any("notation for limits" in p for p in found(leaked, 2, "lean_learner"))

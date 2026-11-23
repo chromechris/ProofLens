@@ -365,3 +365,39 @@ def test_sheet_gives_the_statements_of_the_lemmas_a_part_names():
     text = sheet(doc.theorems[2], doc.theorems[2].root, doc.consts).text  # even_add_even
     assert "To prove: `∃ k, a + b = 2 * k`." in text
     assert "Nat.mul_add : " in text
+
+
+def test_induction_on_a_known_fact_is_not_left_to_be_read_as_induction_on_a_variable():
+    from handmade import induction_doc
+
+    (thm,) = induction_doc().theorems
+    line = reading(thm.root)[1]
+    assert line[1] == "induction h with …"
+    assert line[2] == ("This block as a whole proves `n ! < m !`; the induction is over the known fact "
+                       "`h : n < m` itself (over the ways Lean's definition lets that fact hold), not "
+                       "over a variable. The steps inside it:")
+    # An induction on a variable needs no such note.
+    (plain,) = induction_doc(on="n").theorems
+    assert reading(plain.root)[1][2] == "This block as a whole proves `n ! < m !`. The steps inside it:"
+
+
+def test_limit_formulas_come_with_what_they_mean():
+    from handmade import limit_doc
+    from prooflens.model import _limit_notes
+
+    to_infinity = ("`Tendsto f atTop atTop` means that `f` tends to infinity (it eventually stays above "
+                   "every bound; this is not convergence to a number) as its argument tends to infinity.")
+    to_zero = "`Tendsto f atTop (𝓝 0)` means that `f` converges to `0` as its argument tends to infinity."
+    (thm,) = limit_doc().theorems
+    goal_line, step_line = (text for _, _, text in reading(thm.root))
+    assert goal_line.endswith(f" Notation: {to_zero} {to_infinity}")
+    assert step_line == f"Finishes the proof of `Tendsto (fun n => |r| ^ n) atTop atTop`. Notation: {to_infinity}"
+    # The filters are read off the formula itself, whatever brackets surround it.
+    assert _limit_notes("`¬(Tendsto (abs ∘ fun n => r ^ n) atTop (𝓝 (0 + 1)))`") == (
+        " Notation: `Tendsto f atTop (𝓝 (0 + 1))` means that `f` converges to `(0 + 1)` as its "
+        "argument tends to infinity.")
+    below = _limit_notes("`Tendsto f (𝓝 a) atBot`")
+    assert "`f` tends to minus infinity (" in below and below.endswith(") as its argument tends to `a`.")
+    # A filter this does not know is not guessed at, and prose about limits is left alone.
+    assert _limit_notes("`Tendsto f (𝓝[>] 0) atTop`") == ""
+    assert _limit_notes("`Tendsto f`, and Tendsto f atTop atTop outside code") == ""

@@ -239,6 +239,20 @@ class Node:
         acted = [] if first.no_change or not first.goals_before else first.focus()[0]
         return acted[0] if len(acted) == 1 else None
 
+    def induction_fact(self) -> dict | None:
+        """For `induction h ...` where `h` is a known fact of the goal (`h : n < m`) and
+        not a variable: that hypothesis. Such an induction runs over the ways the fact
+        can hold; read as an induction on `n` it becomes a different argument."""
+        match = _INDUCTION_RE.match(self.text)
+        if not match or self.no_change or not self.goals_before:
+            return None
+        acted = self.focus()[0]
+        if len(acted) != 1:
+            return None
+        # The last hypothesis of that name is the one the author's `h` refers to.
+        hyp = next((h for h in reversed(acted[0]["hyps"]) if h["name"] == match.group(1)), None)
+        return hyp if hyp and hyp.get("isProp") else None
+
     def exact(self, base: dict | None = None) -> list[dict]:
         """This sub-proof read out step by step, built from Lean's goals by the fixed
         rules of `effect` alone. No model writes or rewords any of it, so it is stiff,
@@ -249,14 +263,17 @@ class Node:
         items: list[dict] = []
 
         def say(text: str) -> None:
-            items.append({"lean": "", "steps": [self.id], "depth": 0, "text": text})
+            items.append({"lean": "", "steps": [self.id], "depth": 0, "text": text + _limit_notes(text)})
 
         opening = self.opening_goal()
         own, produced = ([], []) if self.no_change or not self.goals_before else self.focus()[:2]
         if opening:
             # The steps inside prove this node's own goal: a tactic proof, a case, a calc.
             # `base` is the goal the whole proof opened with, stated above this part.
-            say(_goal_line(opening, base, "Besides what the proof started with: "))
+            fact = self.induction_fact()
+            note = _induction_note(fact) if fact else ""
+            say(_goal_line(opening, base, "Besides what the proof started with: ")
+                + (" T" + note[1:] + "." if note else ""))
         elif self.kind == "proof":
             say("This proof is written as a term, not as a sequence of tactic steps. Lean records "
                 "goals only for the tactic blocks inside the term. They are read out below, each "
@@ -294,6 +311,9 @@ class Node:
                 acted, produced, _ = c.focus()
                 goal = acted[0] if len(acted) == 1 else None
                 body = c.effect() or "Lean records no goals for this step"
+                fact = c.induction_fact()
+                if fact:
+                    body += "; " + _induction_note(fact)
                 prefix = ""
                 if goal and goal["id"] != expected and not c.no_change:
                     # The step turns to another goal. If the reading has not stated that goal
@@ -307,7 +327,8 @@ class Node:
                     if goal["id"] in told or restates:
                         prefix = _case(goal, ": ")
                     else:
-                        items.append({"lean": "", "steps": [c.id], "depth": depth, "text": line})
+                        items.append({"lean": "", "steps": [c.id], "depth": depth,
+                                      "text": line + _limit_notes(line)})
                     told.add(goal["id"])
             if c.is_subproof:
                 body += " (its steps are set out separately below)"
@@ -315,8 +336,11 @@ class Node:
                 body = body[:1].upper() + body[1:]
             nested = bool(c.children) and not c.is_subproof
             # Say that the indented lines are inside this step, not further steps after it.
+            said = prefix + body + "."
+            notes = _limit_notes(said)  # last, so that "it" still reads as the step
             items.append({"lean": lean, "steps": [c.id], "depth": depth,
-                          "text": prefix + body + "." + (" The steps inside it:" if nested else "")})
+                          "text": said + (" The steps inside it" + (" follow." if notes else ":")
+                                          if nested else "") + notes})
             if nested:
                 c._exact_steps(items, depth + 1, goal or outer, told, base)
             if not c.synthetic and not c.no_change:
@@ -354,6 +378,80 @@ class Node:
 
 def _one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+_INDUCTION_RE = re.compile(r"induction'?\s+([A-Za-z_][\w'!?]*)(?=\s|$)")
+
+
+def _induction_note(fact: dict) -> str:
+    return (f"the induction is over the known fact `{_shown(fact['name'])} : {_one_line(fact['type'])}` "
+            "itself (over the ways Lean's definition lets that fact hold), not over a variable")
+
+
+# Mathlib writes every limit as `Tendsto f l₁ l₂`. What the two filters say is fixed by
+# their definitions, and a reader (or a model) who does not know them takes
+# `Tendsto f atTop atTop` for a statement of convergence. So a line that shows such a
+# formula also says what it means. Only for the filters listed here; any other is left alone.
+_TENDSTO_RE = re.compile(r"(?<![\w.])(?:Filter\.)?Tendsto(?= )")
+_OPENING, _CLOSING = "([{⟨", ")]}⟩"
+
+
+def _arguments(text: str, at: int, count: int) -> list[str] | None:
+    """The next `count` arguments of an application, from position `at`: each a bracketed
+    group or an unbroken word. None if there are not that many."""
+    found = []
+    for _ in range(count):
+        while at < len(text) and text[at] == " ":
+            at += 1
+        start, depth = at, 0
+        while at < len(text):
+            ch = text[at]
+            if ch in _OPENING:
+                depth += 1
+            elif ch in _CLOSING:
+                if depth == 0:
+                    break  # the application itself sits inside brackets, which close here
+                depth -= 1
+                if depth == 0:
+                    at += 1
+                    break
+            elif ch in " ," and depth == 0:
+                break
+            at += 1
+        if at == start or depth:
+            return None
+        found.append(text[start:at])
+    return found
+
+
+def _limit(filter_: str, of_argument: bool) -> str | None:
+    name = filter_.removeprefix("Filter.")
+    if name == "atTop":
+        return ("its argument tends to infinity" if of_argument else
+                "tends to infinity (it eventually stays above every bound; this is not convergence to a number)")
+    if name == "atBot":
+        return ("its argument tends to minus infinity" if of_argument else
+                "tends to minus infinity (it eventually stays below every bound; this is not convergence to a number)")
+    at_point = re.fullmatch(r"\((?:𝓝|nhds) ([^`]+)\)", filter_)
+    if at_point:
+        point = at_point.group(1)
+        return f"its argument tends to `{point}`" if of_argument else f"converges to `{point}`"
+    return None
+
+
+def _limit_notes(text: str) -> str:
+    """What the limit formulas quoted in `text` mean, to follow it; "" if it quotes none."""
+    notes: list[str] = []
+    for code in re.findall(r"`([^`]+)`", text):
+        for match in _TENDSTO_RE.finditer(code):
+            args = _arguments(code, match.end(), 3)
+            if not args:
+                continue
+            source, target = _limit(args[1], True), _limit(args[2], False)
+            note = f"`Tendsto f {args[1]} {args[2]}` means that `f` {target} as {source}."
+            if source and target and note not in notes:
+                notes.append(note)
+    return " Notation: " + " ".join(notes) if notes else ""
 
 
 def _shown(name: str) -> str:

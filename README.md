@@ -40,9 +40,12 @@ ProofLens therefore never explains the source text directly. Instead:
    restates:
    - by fixed rules, with no model involved: a line that works backwards is
      not told as an established fact; a link of a `calc` chain is not told as
-     the claim being reduced; no number appears that the sub-proof does not
-     contain; a variable Lean keeps apart (`n✝` beside `n`) is not merged;
-     formulas are valid; no Lean jargon for readers who do not know Lean;
+     the claim being reduced; a function that tends to infinity is not said
+     to converge; an induction on a known fact is not told as an induction on
+     a variable; a variable that is fixed in the lines is not given a "for
+     all"; no number appears that the sub-proof does not contain; a variable
+     Lean keeps apart (`n✝` beside `n`) is not merged; formulas are valid; no
+     Lean jargon or limit notation for readers who do not know Lean;
    - by a second model request that is shown only the sentence and its lines
      and reports anything the lines do not say.
 
@@ -84,6 +87,13 @@ Ollama. What it is and is not:
 
 - It says what each step did to the goal: what became known, how the claim
   changed, which goal was closed. It keeps Lean's names and notation.
+- In two places it also says what Lean's notation means, because both were
+  misread on real proofs. A line that quotes a limit says what its two
+  filters state ("`Tendsto f atTop atTop` means that `f` tends to infinity
+  … this is not convergence to a number"), for `atTop`, `atBot` and `𝓝 a`
+  only. And `induction h …`, where `h` is a known fact such as `h : n < m`
+  and not a variable, is said to be an induction over that fact. Both are
+  read off the formula and the step as written, by code.
 - It does not say why a step works or why the author chose it, and for
   automation (`simp`, `linarith`, …) it says only what was proved.
 - Its rules are deliberately cautious. A hypothesis that disappears is reported
@@ -209,9 +219,27 @@ What this shows:
   equivalences told as "the claim reduces to …". The Exact line for such a
   link did not say what the link proves. It now does where Lean records it,
   and a rule rejects that wording. That proof was then explained and audited
-  again: 44 sentences, none wrong. Counting it, the readings as they now
-  stand have 17 known wrong sentences in 619 (2.7%), in ten proofs.
-- One sentence in seven (98 of 715) was replaced by the exact line. Some of
+  again: 44 sentences, none wrong.
+- Seven more were the two misreadings named above, in two proofs that had
+  eight wrong sentences between them. The Exact
+  reading now says what a limit formula means and what an induction on a
+  known fact runs over, and rules reject "converges" for a function that
+  tends to infinity, "induction on `n`" for an induction on `n < m`, a "for
+  all" given to a fixed variable, a fact called the induction hypothesis
+  that the author did not name `ih`, and `Tendsto`/`atTop` shown to readers
+  who do not know Lean. Both proofs were explained and audited again: 80
+  sentences, two wrong (before: 88 and eight), neither of them one of those
+  misreadings, and 13 imprecise (before: 21). The two that are wrong: a
+  chain of inequalities told with the wrong links, and "a sequence
+  converging to 0 and a sequence converging to 1 would imply 0 = 1" for one
+  sequence with two limits, which the auditor called borderline. The new
+  Exact reading of these two proofs (38 lines, 16 of them with the new
+  statements) was audited too: no false line, and one loose phrase ("grows
+  beyond every bound"), since tightened.
+- Counting both re-runs, the readings as they now stand have 11 known wrong
+  sentences in 611 (1.8%), still in ten proofs.
+- One sentence in seven (98 of 715; 103 of 714 after the re-runs) was
+  replaced by the exact line. Some of
   those replacements were unnecessary: the checking model also rejects
   correct sentences (for instance "this is the assumption" for a step that
   closes the goal with a hypothesis).
@@ -229,8 +257,10 @@ What this shows:
   two designs were audited with the same instructions, by different auditor
   runs.
 
-So for real proofs, as things stand: about one model-written sentence in 35 is
-still wrong, and nothing on the page marks which. Read the three
+So for real proofs, as things stand: about one model-written sentence in 55 is
+still wrong, and nothing on the page marks which. Each fix so far has removed
+one kind of misreading that an audit had found; the kinds not yet met on
+these 24 proofs are still to be expected on others. Read the three
 model-written readings as a guide to what a proof is doing, click a sentence
 to see the exact lines it stands for, and rely on the Exact reading (and the
 goals under each step) for what the proof actually does.
@@ -338,7 +368,8 @@ graphics card is busy; it is many times slower.
 ```
 
 They run without Lean or a model: the tree builder is checked against saved
-real traces (the two sample files and one proof from Mathlib's Archive), and
+real traces (the two sample files and one proof from Mathlib's Archive) and
+two small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
 stand-ins.
 
