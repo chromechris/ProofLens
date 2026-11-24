@@ -968,7 +968,8 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
         if by_rule:
             return " ".join(by_rule), "rule"
         try:
-            doubt = review_sentence(backend, sh, item)
+            # A second model may be set to do the checking (see backends.WithChecker).
+            doubt = review_sentence(getattr(backend, "checker", backend), sh, item)
         except AnswerError as e:
             return f"This sentence could not be checked ({e}).", "rule"
         return (doubt, "model") if doubt else ("", "")

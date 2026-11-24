@@ -213,7 +213,8 @@ proof from Lean's trace. What they show, and what the last row adds:
   "effect" under each step is the dependable part.
 
 To compare models yourself: `python tools/compare_models.py MODEL_A MODEL_B`.
-`--backend claude` (the Claude API) is the untried option for higher accuracy.
+The Claude API, as writer or only as checker, is the untried option for higher
+accuracy; see "Choosing the model".
 
 ### Tried on real proofs
 
@@ -534,11 +535,43 @@ trace, model or prompts changed.
 |---|---|
 | `--model NAME` | another Ollama model, e.g. `--model gpt-oss:20b` |
 | `--think` | experimental: let the local model reason before answering. With `gemma4:12b` it took minutes per proof and failed ("the answer was cut off") on a Mathlib sample |
-| `--backend claude` | use the Claude API instead (`pip install anthropic`, set `ANTHROPIC_API_KEY`); more accurate, paid per use |
+| `--backend claude` | have the Claude API write and check the sentences, in place of the local model |
+| `--checker claude` | keep the local model as the writer and have the Claude API check each sentence against its lines. `--checker claude:claude-sonnet-5-5` names the model |
 
-The environment variables `PROOFLENS_BACKEND` and `PROOFLENS_MODEL` set the defaults.
-`PROOFLENS_NUM_GPU=0` keeps a local model on the processor, for when the
-graphics card is busy; it is many times slower.
+The environment variables `PROOFLENS_BACKEND`, `PROOFLENS_MODEL` and
+`PROOFLENS_CHECKER` set the defaults. `PROOFLENS_NUM_GPU=0` keeps a local model
+on the processor, for when the graphics card is busy; it is many times slower.
+
+#### The Claude API
+
+This is prepared and has not been run against the real API: no key was at
+hand when it was written. Its tests use a stand-in for the API.
+
+- Install the package (`pip install anthropic`) and set `ANTHROPIC_API_KEY` to
+  your key, in the environment and not in any file of the project. Without a
+  key ProofLens says so before it sends anything.
+- It is paid per use. The command line prints what a run used when it ends,
+  also when it stopped half-way: requests, tokens, and for the models whose
+  list price it knows an approximate cost.
+- The default model is `claude-opus-5-5`; `--model` names another. The model
+  thinks before it answers; `PROOFLENS_CLAUDE_EFFORT` (`low`, `medium`,
+  `high`, ...) sets how much, with `high` the default. Most of the cost is
+  that thinking, and how much there will be is not known until it is tried.
+- An estimate for the 36 proofs measured here, from the sizes of the requests
+  the local model's run made (about 425 to write and 1,060 to check):
+  `--checker claude` roughly $12 to $36 with `claude-opus-5-5` and $6 to $18
+  with `claude-sonnet-5-5`; `--backend claude` roughly $29 to $91 and $15 to
+  $45. The spread is the unknown amount of thinking. Trying it on two or
+  three proofs first settles which end it is.
+- What repeats from request to request (the instructions, then the part of the
+  proof) is sent first and marked for caching, which the API bills at a
+  fraction of the price.
+- The desktop app uses the local model only; the Claude API is for the
+  command line.
+- `tools/realworld.py` takes the same environment variables. Set
+  `PROOFLENS_RUN_TAG` (say to `opus`) with them and the readings go to files
+  of their own (`<name>.opus.explanations.json`, `audit-opus/`), so that the
+  local model's readings are kept for comparison.
 
 ## Tests
 
@@ -548,9 +581,11 @@ graphics card is busy; it is many times slower.
 
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files and one proof from Mathlib's Archive) and
-two small proofs written out by hand (`tests/handmade.py`), and
+a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
-stand-ins.
+stand-ins. The Claude backend is tested against a stand-in for the API, so no
+key is needed; four of those tests are skipped where the `anthropic` package
+is not installed.
 
 `python tools/realworld.py` runs the model-free stages over eighteen files
 from Mathlib and its Archive (it needs the downloaded Mathlib) and reports

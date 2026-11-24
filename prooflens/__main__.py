@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", choices=["ollama", "claude"],
                         help="which model service writes the explanations (default: ollama)")
     parser.add_argument("--model", help="model name for the chosen backend")
+    parser.add_argument("--checker", metavar="BACKEND[:MODEL]",
+                        help="have another model check the sentences, e.g. 'claude' or "
+                             "'claude:claude-sonnet-5-5' beside a local model that writes them")
     parser.add_argument("--only", metavar="THEOREM", help="explain just this theorem")
     parser.add_argument("--think", action="store_true",
                         help="experimental: let a local model reason before answering "
@@ -109,14 +112,20 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "explain" or (args.command == "run" and not args.no_explain):
             print("Writing explanations...", file=sys.stderr)
+            backend = None
             try:
-                backend = make_backend(args.backend, args.model, think=args.think)
+                backend = make_backend(args.backend, args.model, think=args.think, checker=args.checker)
                 explain_document(doc, paths["explanations"], backend,
                                  force=args.force, only=args.only)
             except (ExplainError, BackendError) as e:
                 if args.command == "explain":
                     raise
                 print(f"Stopped writing explanations: {e}", file=sys.stderr)
+            finally:
+                # A paid model: say what the run used, also when it stopped half-way.
+                used = getattr(backend, "cost_note", lambda: "")()
+                if used:
+                    print(f"Used: {used}", file=sys.stderr)
 
         if args.command in ("run", "render"):
             # Only explanations that still match the current proofs are shown.

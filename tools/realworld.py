@@ -11,6 +11,8 @@ Lean, the tree builder and the Exact reading make of them:
                                            #   --samples: the two sample files as well
                                            #   --share-gpu: wait while another program uses the card
     python tools/realworld.py --bundle     # write audit bundles for SELECTION
+                                           # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
+                                           #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
 
 Copies go to build/realworld/, next to each file's trace and a text dump of its
@@ -19,6 +21,7 @@ Exact reading (<name>.exact.txt). No model is involved.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -162,6 +165,14 @@ class Polite:
         return reply
 
 
+def tag() -> str:
+    """Set PROOFLENS_RUN_TAG to keep the readings of another model beside the usual ones:
+    with the tag `opus` they go to <name>.opus.explanations.json and audit-opus/, and the
+    readings of the default model are left alone."""
+    label = os.environ.get("PROOFLENS_RUN_TAG", "").strip()
+    return f".{label}" if label else ""
+
+
 def explain_samples(backend) -> None:
     """The two sample files, into build/ where the command line keeps them."""
     from prooflens.explain import explain_document
@@ -171,8 +182,8 @@ def explain_samples(backend) -> None:
         trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
         doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
         print(f"== {stem}", flush=True)
-        result = explain_document(doc, ROOT / "build" / f"{stem}.explanations.json", backend)
-        render(doc, result, ROOT / "build" / f"{stem}.html")
+        result = explain_document(doc, ROOT / "build" / f"{stem}{tag()}.explanations.json", backend)
+        render(doc, result, ROOT / "build" / f"{stem}{tag()}.html")
 
 
 def explain_selection() -> None:
@@ -198,13 +209,16 @@ def explain_selection() -> None:
         missing = set(wanted) - {t.name for t in doc.theorems}
         if missing:
             print(f"{name}: no such proofs: {sorted(missing)}")
-        out = OUT / f"{name}.explanations.json"
+        out = OUT / f"{name}{tag()}.explanations.json"
         print(f"== {name}", flush=True)
         result = explain_document(doc, out, backend, only=wanted)
         for tid, error in result["failed"].items():
             print(f"  FAILED {doc.theorem(tid).name}: {error}", flush=True)
-        render(doc, result, OUT / f"{name}.html")
+        render(doc, result, OUT / f"{name}{tag()}.html")
     print(f"done in {(time.time() - started) / 60:.1f} minutes")
+    used = getattr(backend, "cost_note", lambda: "")()  # set PROOFLENS_BACKEND or PROOFLENS_CHECKER to claude
+    if used:
+        print(f"used: {used}")
 
 
 def audit_bundles(per_bundle: int = 5) -> None:
@@ -212,12 +226,12 @@ def audit_bundles(per_bundle: int = 5) -> None:
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    sources = [(name, wanted, load(name), OUT / f"{name}.explanations.json")
+    sources = [(name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
                for name, wanted in SELECTION.items()]
     for stem in ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
         trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
         doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
-        sources.append((stem, None, doc, ROOT / "build" / f"{stem}.explanations.json"))
+        sources.append((stem, None, doc, ROOT / "build" / f"{stem}{tag()}.explanations.json"))
     blocks, sample_blocks = [], []
     for name, wanted, doc, saved_path in sources:
         saved = {}
@@ -270,7 +284,7 @@ def audit_bundles(per_bundle: int = 5) -> None:
                             k += 1
                             out.append(f"  M{k} [{', '.join(item['steps'])}] {item['text']}")
             (blocks if wanted is not None else sample_blocks).append("\n".join(out) + "\n")
-    folder = OUT / "audit"
+    folder = OUT / ("audit" + tag().replace(".", "-"))
     folder.mkdir(exist_ok=True)
     for old in folder.glob("*.txt"):
         old.unlink()

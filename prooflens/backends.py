@@ -4,6 +4,7 @@ Two backends with the same interface:
   - OllamaBackend: a model running on this machine through Ollama. No account,
     no internet once the model is downloaded. This is the default.
   - ClaudeBackend: the Claude API. Needs an API key and is paid per use.
+WithChecker pairs two of them: one writes the sentences, the other checks them.
 
 Both are asked for JSON that follows a schema, so the rest of the program never
 has to parse free-form text.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -19,9 +21,22 @@ DEFAULT_BACKEND = "ollama"
 DEFAULT_OLLAMA_MODEL = "gemma4:12b"
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 
+DEFAULT_CLAUDE_EFFORT = "high"
+# Room for the model's reasoning and its answer together; an answer is a few hundred tokens.
+CLAUDE_MAX_TOKENS = 32000
+
 # If Claude's safety system declines a request, let the API retry it on its
-# default fallback model instead of failing the run.
+# default fallback model instead of failing the run. Only these models have that.
 CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+CLAUDE_FALLBACK_MODELS = re.compile(r"claude-(?:opus-5|sonnet-5-5|fable-5|mythos-5)")
+
+# List prices in US dollars per million tokens (input, output, cached input read), for
+# the note on what a run cost. Writing to the cache is billed at 1.25 times the input price.
+CLAUDE_PRICES = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
+    "claude-opus-5-5": (4.0, 20.0, 0.20),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+}
 
 
 class BackendError(Exception):
@@ -147,10 +162,14 @@ class OllamaBackend:
 
 
 class ClaudeBackend:
-    def __init__(self, model: str | None = None):
+    def __init__(self, model: str | None = None, effort: str | None = None):
         self.model = model or DEFAULT_CLAUDE_MODEL
+        # How hard the model thinks before it answers. Checking a sentence against its
+        # lines is where a slip costs most, so the default is not the cheapest.
+        self.effort = (effort or os.environ.get("PROOFLENS_CLAUDE_EFFORT") or DEFAULT_CLAUDE_EFFORT).lower()
         self.name = f"{self.model} (Claude API)"
-        self.cache_key = f"claude/{self.model}"
+        self.cache_key = f"claude/{self.model}/effort={self.effort}"
+        self.usage = {"requests": 0, "input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
         self._client = None
 
     def prepare(self) -> None:
@@ -159,41 +178,64 @@ class ClaudeBackend:
         except ImportError as e:
             raise BackendError(
                 "the 'anthropic' package is not installed (pip install anthropic)") from e
-        self._client = anthropic.Anthropic()
+        missing = ("no key for the Claude API was found. Set the environment variable "
+                   "ANTHROPIC_API_KEY to your key and start again.")
+        try:
+            client = anthropic.Anthropic()
+        except anthropic.AnthropicError as e:  # e.g. a saved sign-in that cannot be read
+            raise BackendError(missing) from e
+        # Without credentials the SDK fails only at the first request, and not with one
+        # of its own errors. Say now what is missing.
+        if not (client.api_key or client.auth_token or getattr(client, "credentials", None)):
+            raise BackendError(missing)
+        self._client = client
+
+    def _request(self, system: str, context: str, turns: list[dict], schema: dict) -> dict:
+        """The arguments of one request. What repeats from request to request comes first
+        and is marked for caching: the instructions, then the part of the proof."""
+        messages = []
+        for i, turn in enumerate(turns):
+            content = turn["content"]
+            if i == 0 and context:  # an empty text block would be refused
+                content = [
+                    {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": turn["content"]},
+                ]
+            messages.append({"role": turn["role"], "content": content})
+        output = {"format": {"type": "json_schema", "schema": schema}}
+        if not self.model.startswith("claude-haiku-4"):  # that model has no effort setting
+            output["effort"] = self.effort
+        return {
+            "model": self.model,
+            "max_tokens": CLAUDE_MAX_TOKENS,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "output_config": output,
+            "messages": messages,
+        }
 
     def complete(self, system: str, context: str, turns: list[dict], schema: dict) -> dict:
         import anthropic
 
         if self._client is None:
             self.prepare()
-        messages = []
-        for i, turn in enumerate(turns):
-            if i == 0:
-                # The trace is the same for every request about a theorem, so cache it.
-                content = [
-                    {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}},
-                    {"type": "text", "text": turn["content"]},
-                ]
-            else:
-                content = turn["content"]
-            messages.append({"role": turn["role"], "content": content})
+        request = self._request(system, context, turns, schema)
         try:
-            with self._client.beta.messages.stream(
-                model=self.model,
-                max_tokens=64000,
-                betas=[CLAUDE_FALLBACK_BETA],
-                fallbacks="default",
-                system=system,
-                output_config={
-                    "effort": "high",
-                    "format": {"type": "json_schema", "schema": schema},
-                },
-                messages=messages,
-            ) as stream:
-                message = stream.get_final_message()
+            if CLAUDE_FALLBACK_MODELS.match(self.model):
+                # If the safety system declines a request, the API retries it on its
+                # default fallback model instead of failing the run.
+                stream = self._client.beta.messages.stream(
+                    **request, betas=[CLAUDE_FALLBACK_BETA], fallbacks="default")
+            else:
+                stream = self._client.messages.stream(**request)
+            with stream as events:
+                message = events.get_final_message()
         except anthropic.AuthenticationError as e:
             raise BackendError(
-                "the Claude API rejected the credentials (check ANTHROPIC_API_KEY)") from e
+                "the Claude API rejected the key (check ANTHROPIC_API_KEY)") from e
+        except anthropic.PermissionDeniedError as e:
+            raise BackendError(f"the Claude API refused access to {self.model}: {e.message}") from e
+        except anthropic.NotFoundError as e:
+            raise BackendError(f"the Claude API does not know the model '{self.model}'") from e
         except anthropic.RateLimitError as e:
             raise BackendError("rate limited by the Claude API; try again in a minute") from e
         except anthropic.APIStatusError as e:
@@ -202,6 +244,7 @@ class ClaudeBackend:
             raise BackendError("could not reach the Claude API (network problem)") from e
         except anthropic.AnthropicError as e:
             raise BackendError(f"could not call the Claude API: {e}") from e
+        self._count(message.usage)
         if message.stop_reason == "refusal":
             raise AnswerError("the model declined this request")
         if message.stop_reason == "max_tokens":
@@ -209,14 +252,76 @@ class ClaudeBackend:
         text = next((b.text for b in message.content if b.type == "text"), None)
         if text is None:
             raise AnswerError("the model returned no text")
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except ValueError as e:
+            raise AnswerError("the answer was not valid JSON") from e
+
+    def _count(self, usage) -> None:
+        self.usage["requests"] += 1
+        for ours, theirs in (("input", "input_tokens"), ("cache_read", "cache_read_input_tokens"),
+                             ("cache_write", "cache_creation_input_tokens"), ("output", "output_tokens")):
+            self.usage[ours] += getattr(usage, theirs, 0) or 0
+
+    def cost_note(self) -> str:
+        """What this run used, and roughly what that costs at the list price."""
+        u = self.usage
+        if not u["requests"]:
+            return ""
+        note = (f"{self.model}: {u['requests']} requests, {u['input'] + u['cache_read'] + u['cache_write']:,} "
+                f"tokens in ({u['cache_read']:,} of them read from cache), {u['output']:,} tokens out")
+        price = CLAUDE_PRICES.get(self.model)
+        if price:
+            in_, out, read = price
+            cost = (u["input"] * in_ + u["cache_write"] * in_ * 1.25 + u["cache_read"] * read + u["output"] * out) / 1e6
+            note += f"; about ${cost:.2f} at list prices"
+        return note
 
 
-def make_backend(kind: str | None = None, model: str | None = None, think: bool = False):
-    kind = (kind or os.environ.get("PROOFLENS_BACKEND") or DEFAULT_BACKEND).lower()
-    model = model or os.environ.get("PROOFLENS_MODEL") or None
+class WithChecker:
+    """One model writes the sentences and another checks each of them against its lines.
+    Checking is the smaller job (a sentence and a few lines per request), so a stronger
+    model can be afforded there while a local one writes."""
+
+    def __init__(self, writer, checker):
+        self.writer, self.checker = writer, checker
+        self.cache_key = f"{writer.cache_key}+checked-by:{checker.cache_key}"
+
+    @property
+    def name(self) -> str:
+        return f"{self.writer.name}, checked by {self.checker.name}"
+
+    def __getattr__(self, name):  # everything else is the writer's
+        return getattr(self.writer, name)
+
+    def prepare(self) -> None:
+        self.writer.prepare()
+        self.checker.prepare()
+
+    def complete(self, *args, **kwargs) -> dict:
+        return self.writer.complete(*args, **kwargs)
+
+    def cost_note(self) -> str:
+        return "; ".join(note for b in (self.writer, self.checker)
+                         if (note := getattr(b, "cost_note", lambda: "")()))
+
+
+def _one_backend(kind: str, model: str | None, think: bool = False):
     if kind == "ollama":
         return OllamaBackend(model, think=think)
     if kind == "claude":
         return ClaudeBackend(model)
     raise BackendError(f"unknown backend '{kind}' (use 'ollama' or 'claude')")
+
+
+def make_backend(kind: str | None = None, model: str | None = None, think: bool = False,
+                 checker: str | None = None):
+    """`checker`: a second model to check the sentences, written `claude`, `ollama`, or
+    with its model as in `claude:claude-sonnet-5-5`."""
+    kind = (kind or os.environ.get("PROOFLENS_BACKEND") or DEFAULT_BACKEND).lower()
+    backend = _one_backend(kind, model or os.environ.get("PROOFLENS_MODEL") or None, think)
+    checker = checker or os.environ.get("PROOFLENS_CHECKER") or None
+    if checker:
+        checker_kind, _, checker_model = checker.partition(":")
+        backend = WithChecker(backend, _one_backend(checker_kind.lower(), checker_model or None))
+    return backend
