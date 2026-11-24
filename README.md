@@ -61,9 +61,18 @@ ProofLens therefore never explains the source text directly. Instead:
 
    A sentence that fails gets one rewrite. If that fails too, the sentence is
    dropped and the exact line is shown in its place, as is any line the model
-   left out. The same happens when the model gives no usable answer at all
-   (cut off, or not in the form asked for): the lines that answer was needed
-   for are shown exactly, and the rest of the proof keeps its sentences.
+   left out. That includes the lines that state a goal, which the model is
+   allowed to leave out: a part that opens without its goal uses facts the
+   reader was never given. The same happens when the model gives no usable
+   answer at all (cut off, or not in the form asked for): the lines that
+   answer was needed for are shown exactly, and the rest of the proof keeps
+   its sentences.
+
+   What fixed code learns to do later also reaches explanations saved
+   earlier, without asking a model again: when a saved explanation is
+   reused, a formula such as `\cos x^2` for Lean's `cos x ^ 2` is put right
+   from the lines, and any line no saved sentence covers is added as it
+   stands.
 5. **Render** (`prooflens/render.py`, `viewer.html`). One HTML page: Lean source
    on the left, explanations on the right. Clicking a sentence highlights the
    Lean it describes, and shows the exact lines it restates and the goals Lean
@@ -451,7 +460,17 @@ On the 24 real proofs:
   LaTeX as `\cos x^2`, which shows the cosine of x². Its auditor called it a
   carry-over of Lean's spelling that could also be counted as imprecise; the
   local model made the same slip once, and that auditor did count it so.
-  Nothing was changed for it.
+  Code now puts such a formula right from the lines (`\cos^2 x`), also in
+  explanations already saved, and a rule asks for brackets where a part has
+  both the power of a cosine and the cosine of a power. That proof of
+  Claude's was audited again as it now reads: 36 sentences, none wrong and
+  none imprecise. Counting that, no sentence of Claude's on the 24 real
+  proofs stands as wrong; the table keeps the figures as first audited.
+- One auditor noticed a part of a sample that opened, for one reader,
+  without its goal and induction hypothesis: the model may leave out a line
+  that states a goal, and nothing was shown in its place. Such a line is now
+  shown as it stands (35 of them in the saved readings: 33 in the local
+  model's, 2 in Claude's), which adds to the exact lines counted above.
 - No sentence of Claude's was found to tell a step wrongly: no wrong
   direction, case, lemma or fact, in 816 sentences here and 230 on the
   samples (none wrong, 6 imprecise).

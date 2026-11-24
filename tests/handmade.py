@@ -121,3 +121,16 @@ def stale_fact_doc():
         (0, "Lean.Parser.Tactic.rwSeq", "rw [h] at hnm", [start], [after]),
         (0, "Lean.Parser.Tactic.cases", "cases lt_irrefl _ hnm", [after], []),
     ])
+
+
+def cosine_doc(also_of_a_power: bool = False):
+    """Lean's `cos x ^ 2`, which is (cos x)²; optionally with a fact about cos (x ^ 2) at hand."""
+    given = " (h : cos (x ^ 2) = 0)" if also_of_a_power else ""
+    source = f"theorem t (x : ℝ){given} : cos x ^ 2 = 1 / 2 + cos (2 * x) / 2 := by\n  rw [cos_sq]\n"
+    proof = source[source.index("by\n"):].rstrip()
+    context = [("x", "ℝ", False)] + ([("h", "cos (x ^ 2) = 0", True)] if also_of_a_power else [])
+    start = goal("g0", "cos x ^ 2 = 1 / 2 + cos (2 * x) / 2", *context)
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.rwSeq", "rw [cos_sq]", [start], []),
+    ])

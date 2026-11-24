@@ -106,8 +106,9 @@ def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     controller.model = FakeModel(cut_off="and_swap")
     job = run(controller)
     assert job["state"] == "done" and job["done"] == 5
-    # 3 readers x 4 lines of and_swap, each shown exactly; the other proofs are untouched.
-    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 12, "skipped": 0}
+    # 3 readers x 5 lines of and_swap (its goal and four steps), each shown exactly; the
+    # other proofs are untouched.
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 15, "skipped": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
         controller.page.read_text(encoding="utf-8"), re.S).group(1))

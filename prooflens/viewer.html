@@ -319,8 +319,8 @@ function subproofEl(node, expl, isRoot) {
           const text = el('span');
           text.innerHTML = proseHtml(s.text);
           box.appendChild(text);
-          box.title = 'Shown from the Exact reading, because the model\'s sentence for this step ' +
-            'did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
+          box.title = 'Shown from the Exact reading, because the model\'s sentence for this line ' +
+            'was missing or did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
           box.addEventListener('mouseenter', () => highlight(steps, false));
           box.addEventListener('mouseleave', () => restore());
           box.addEventListener('click', () => pin(box, steps));

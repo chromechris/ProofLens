@@ -2,7 +2,8 @@
 import json
 from pathlib import Path
 
-from prooflens.explain import _fix_latex, explain_subproof, rule_findings, sheet
+from prooflens.explain import (_fix_latex, _function_powers, brought_up_to_date, explain_subproof,
+                               rule_findings, sheet)
 from prooflens.model import build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -278,19 +279,20 @@ def doubt(problem):
 
 def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     doc, thm = and_swap()
-    bad = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2)]}
-    good = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
+    goal = item("We prove that $p \\land q$ implies $q \\land p$.", 1)
+    bad = {"title": "Swap", "items": [goal, item("Assume $p \\land q$.", 2)]}
+    good = {"title": "Swap", "items": [goal, item("Assume $p \\land q$.", 2),
                                        item("Prove each half from it.", 3, 4, 5)]}
     rewritten = {"text": "It suffices to prove $q$ and $p$; both are parts of the assumption."}
-    model = ScriptedModel([bad, good, OK, doubt("vague"), rewritten, OK])
+    model = ScriptedModel([bad, good, OK, OK, doubt("vague"), rewritten, OK])
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    write, repair, review1, review2, rewrite, review3 = model.requests
+    write, repair, _, review1, review2, rewrite, review3 = model.requests
     assert "1. Given `p q : Prop`" in model.contexts[0]  # the writer is shown the whole part
     assert "No item restates line 3 [step: constructor]" in repair[-1]["content"]  # after the rules
     # The reviewer is shown one sentence and the lines it claims to restate, nothing else.
-    assert model.contexts[2] == "" and "THE SENTENCE:\nAssume $p \\land q$." in review1[0]["content"]
+    assert model.contexts[3] == "" and "THE SENTENCE:\nAssume $p \\land q$." in review1[0]["content"]
     assert "  line 2: [step: intro h] Adds the known fact" in review1[0]["content"]
     assert "line 3" not in review1[0]["content"] and "  line 3: [step: constructor]" in review2[0]["content"]
     assert "The problem: vague" in rewrite[0]["content"] and "Prove each half from it." in rewrite[0]["content"]
@@ -298,6 +300,7 @@ def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     assert findings == []
     # Stored for the page: the steps to highlight and the Exact lines (from 0) each sentence restates.
     assert answer == {"title": "Swap", "items": [
+        {"text": goal["text"], "steps": ["t1"], "lines": [0]},
         {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
         {"text": rewritten["text"], "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]},
     ]}
@@ -311,13 +314,16 @@ def test_sentence_that_fails_twice_is_replaced_by_the_exact_lines():
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    first, *rest = answer["items"]
+    goal, first, *rest = answer["items"]
+    # The goal of the part, which this writer left out, is shown as it stands; that is no finding.
+    assert (goal["exact"], goal["lean"], goal["text"]) == (
+        True, "", "Given `p q : Prop`. To prove: `p ∧ q → q ∧ p`.")
     assert first == {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]}
     # No sentence in doubt reaches the page: Lean's own lines stand in for it.
     assert [(it["exact"], it["lean"], it["lines"]) for it in rest] == [
         (True, "constructor", [2]), (True, "exact h.2", [3]), (True, "exact h.1", [4])]
     assert rest[1]["text"] == "Case `left`: finishes the proof of `q`; the step names the known fact `h : p ∧ q`."
-    assert findings == [{"item": n, "problem": "vague", "source": "model"} for n in (2, 3, 4)]
+    assert findings == [{"item": n, "problem": "vague", "source": "model"} for n in (3, 4, 5)]
 
 
 def test_line_the_model_leaves_out_is_shown_as_the_exact_line():
@@ -327,8 +333,9 @@ def test_line_the_model_leaves_out_is_shown_as_the_exact_line():
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    assert [it.get("exact", False) for it in answer["items"]] == [False, False, True, True]
-    assert findings == [{"item": n, "problem": "The model left this line out.", "source": "rule"} for n in (3, 4)]
+    assert [it.get("exact", False) for it in answer["items"]] == [True, False, False, True, True]
+    # A step left out is reported; the goal line, which a writer may leave out, is only shown.
+    assert findings == [{"item": n, "problem": "The model left this line out.", "source": "rule"} for n in (4, 5)]
 
 
 def test_unusable_answer_costs_only_the_sentences_that_needed_it():
@@ -345,7 +352,7 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
 
     # No answer at all for the part: every line is shown exactly, and the page says why.
     answer, findings = explain_subproof(Failing([cut_off]), thm, thm.root, "mathematician", doc.consts)
-    assert [it.get("exact") for it in answer["items"]] == [True] * 4
+    assert [it.get("exact") for it in answer["items"]] == [True] * 5 and len(findings) == 5
     assert all("no usable answer" in f["problem"] and "cut off" in f["problem"] for f in findings)
 
     # A check that cannot be made counts as a failed check; a rewrite that fails changes nothing.
@@ -353,7 +360,7 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
                                        item("Prove each half from it.", 3, 4, 5)]}
     answer, findings = explain_subproof(Failing([good, cut_off, cut_off, OK]), thm, thm.root,
                                         "mathematician", doc.consts)
-    assert [it.get("exact", False) for it in answer["items"]] == [True, False]
+    assert [it.get("exact", False) for it in answer["items"]] == [True, True, False]  # goal, line 2, the rest
     assert "could not be checked" in findings[0]["problem"] and len(findings) == 1
 
 
@@ -373,7 +380,7 @@ def test_rule_failure_needs_no_review_and_the_rewrite_is_checked_by_both():
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
     assert "backward step" in model.requests[3][0]["content"]  # the rewrite is told the rule it broke
-    assert [it["text"] for it in answer["items"]][1] == fixed["text"] and findings == []
+    assert [it["text"] for it in answer["items"]][2] == fixed["text"] and findings == []
 
 
 def test_induction_on_a_fact_may_not_be_told_as_induction_on_a_variable():
@@ -592,3 +599,56 @@ def test_changed_fact_may_not_be_told_as_a_changed_claim_nor_a_number_given_anot
     # Line 1 gives `n m : Nat`.
     assert "keep that kind of number" in found("Given $n : \\mathbb{R}$ and $m \\in \\mathbb{N}$, we show $n = m$.", 1)
     assert "keep that kind of number" not in found("Given $n, m \\in \\mathbb{N}$ we show $n = m$.", 1)
+
+
+def test_power_of_a_function_is_not_shown_as_the_function_of_a_power():
+    from handmade import cosine_doc
+
+    doc = cosine_doc()  # line 1: the goal `cos x ^ 2 = 1 / 2 + cos (2 * x) / 2`; line 2: rw [cos_sq]
+    (thm,) = doc.theorems
+    sh = sheet(thm, thm.root, doc.consts)
+    # Lean's `cos x ^ 2` is (cos x)^2. Copied into LaTeX it would display as cos(x^2).
+    copied = {"title": "Cosine", "items": [
+        item("We must prove $\\cos x^2 = \\frac{1}{2} + \\frac{\\cos(2x)}{2}$.", 1),
+        item("This is a known identity for $\\cos x^{2}$.", 2)]}
+    answer, findings = explain_subproof(ScriptedModel([copied, OK, OK]), thm, thm.root, "undergraduate", doc.consts)
+    assert [it["text"] for it in answer["items"]] == [
+        "We must prove $\\cos^2 x = \\frac{1}{2} + \\frac{\\cos(2x)}{2}$.",
+        "This is a known identity for $\\cos^{2} x$."] and findings == []
+
+    def fixed(text, sheet_=sh):
+        return _function_powers(text, sheet_)
+
+    assert fixed("$\\cos(2x)^2$ and $\\cos \\theta^2$") == "$\\cos^2 (2x)$ and $\\cos^2 \\theta$"
+    assert fixed("$\\cos x^{-1}$") == "$(\\cos x)^{-1}$"  # not the inverse function
+    assert fixed("$\\cos x^n$") == "$(\\cos x)^n$"
+    # Already right, quoted Lean code, and a function the part does not raise to a power: left alone.
+    for text in ("$\\cos^2 x$", "$(\\cos x)^2$", "`cos x ^ 2`", "$\\sin y^2$", "$\\cos(2x) / 2$"):
+        assert fixed(text) == text
+
+    # With the cosine of a power also in the part, code cannot tell which is meant: a rule asks.
+    both = cosine_doc(also_of_a_power=True)
+    (thm,) = both.theorems
+    assert fixed("$\\cos x^2$", sheet(thm, thm.root, both.consts)) == "$\\cos x^2$"
+    found = " ".join(p for _, p in problems(both, thm, "undergraduate", [item("We prove a fact about $\\cos x^2$.", 1, 2)]))
+    assert "with brackets" in found
+    assert "with brackets" not in " ".join(
+        p for _, p in problems(both, thm, "undergraduate", [item("We prove a fact about $(\\cos x)^2$.", 1, 2)]))
+
+
+def test_saved_reading_is_given_the_goal_lines_it_lacks_without_a_model():
+    doc, thm = and_swap()
+    partial = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2), item("Split it.", 3)]}
+    answer, findings = explain_subproof(ScriptedModel([partial, partial, OK, OK]), thm, thm.root,
+                                        "mathematician", doc.consts)
+    # As an earlier version saved it: without the goal line, findings numbered accordingly.
+    old = {"subproofs": {"t1": {"title": "Swap", "mathematician": answer["items"][1:]}},
+           "findings": [dict(f, item=f["item"] - 1, subproof="t1", audience="mathematician") for f in findings]}
+    assert [f["item"] for f in old["findings"]] == [3, 4]
+
+    new = brought_up_to_date(json.loads(json.dumps(old)), thm, doc.consts)
+
+    items = new["subproofs"]["t1"]["mathematician"]
+    assert items == answer["items"] and items[0]["text"].startswith("Given `p q : Prop`. To prove:")
+    assert [f["item"] for f in new["findings"]] == [4, 5]  # they still point at the same lines
+    assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new  # nothing more to do

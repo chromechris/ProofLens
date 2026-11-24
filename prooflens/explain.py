@@ -557,6 +557,49 @@ def _whole_quotes(text: str, sh: Sheet, lines: list[int]) -> str:
     return re.sub(r"`([^`\n]+)`", name_right, text)
 
 
+# Lean's `cos x ^ 2` is (cos x)²: applying a function binds tighter than `^`. Copied
+# into LaTeX as "\cos x^2" it displays as the cosine of x².
+_POWER_FUNCTIONS = {
+    "cos": ("cos",), "sin": ("sin",), "tan": ("tan",), "cot": ("cot",), "cosh": ("cosh",),
+    "sinh": ("sinh",), "tanh": ("tanh",), "log": ("log",), "ln": ("log",), "exp": ("exp", "rexp"),
+    "arctan": ("arctan",), "arcsin": ("arcsin",), "arccos": ("arccos",),
+}
+_RAISED_IN_PLACE = {"cos", "sin", "tan", "cot", "cosh", "sinh", "tanh"}  # \cos^2 x is how these are written
+_GROUP = r"\((?:[^()]|\([^()]*\))*\)"
+_GREEK = (r"\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|kappa|lambda|mu|nu|xi|pi|rho|"
+          r"sigma|tau|phi|varphi|chi|psi|omega)(?![A-Za-z])")
+_FUNCTION_POWER_RE = re.compile(
+    r"\\(" + "|".join(sorted(_POWER_FUNCTIONS, key=len, reverse=True)) + r")(?![A-Za-z])\s*"
+    r"(" + _GROUP + r"|(?:\d+\s*)?(?:[A-Za-z]|" + _GREEK + r")'*)\s*"
+    r"\^\s*(\{[^{}]*\}|\d|[A-Za-z])")
+
+
+def _power_readings(sh: Sheet, function: str) -> tuple[bool, bool]:
+    """Whether the part has Lean's `f x ^ n`, the power of a value of the function, and
+    whether it has `f (x ^ n)`, the function of a power."""
+    names = "(?:" + "|".join(_POWER_FUNCTIONS[function]) + ")"
+    of_value = re.search(r"(?<![\w.])(?:Real\.|Complex\.)?" + names + r" (?:[\w.↑'✝]+|" + _GROUP + r") \^", sh.text)
+    of_power = re.search(r"(?<![\w.])(?:Real\.|Complex\.)?" + names + r" \((?:[^()]|\([^()]*\))*\^", sh.text)
+    return bool(of_value), bool(of_power)
+
+
+def _function_powers(text: str, sh: Sheet) -> str:
+    """Write "\\cos x^2" as "\\cos^2 x" where the part only has Lean's `cos x ^ 2`,
+    which is (cos x)². Where the part also has the cosine of a power, a rule asks for
+    brackets instead (see `sentence_problems`)."""
+    def fix(m: re.Match) -> str:
+        function, argument, power = m.groups()
+        of_value, of_power = _power_readings(sh, function)
+        if not of_value or of_power:
+            return m.group(0)
+        number = power.strip("{}").strip()
+        if function in _RAISED_IN_PLACE and number.isdigit() and int(number) >= 2:
+            return f"\\{function}^{power} {argument}"
+        return f"(\\{function} {argument})^{power}"  # "\cos^{-1} x" would read as the inverse function
+
+    return _MATH_RE.sub(lambda maths: _FUNCTION_POWER_RE.sub(fix, maths.group(0)), text)
+
+
 def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     """What fixed rules find wrong with one sentence, given the lines it restates.
     `item` is {"lines": [numbers from 1], "text"}."""
@@ -738,6 +781,13 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     if unknown:
         found.append("Unknown LaTeX command (" + ", ".join(unknown) + "); it will not display. Use "
                      "standard commands such as \\in, \\circ, \\le.")
+    for function in sorted({m.group(1) for formula in maths for m in _FUNCTION_POWER_RE.finditer(formula)}):
+        if _power_readings(sh, function) == (True, True):
+            # With only `cos x ^ 2` in the part the formula is put right by code (`_function_powers`).
+            found.append(f"A formula has \\{function} of something followed by a power with no brackets, "
+                         f"which displays as \\{function} of the power. Lean's `{_POWER_FUNCTIONS[function][0]} "
+                         f"x ^ 2` is the square of the value, $(\\{function} x)^2$; `{_POWER_FUNCTIONS[function][0]} "
+                         f"(x ^ 2)` is $\\{function}(x^2)$. Write the one the line has, with brackets.")
     if any(re.search(r"\\not\s*\\not(?![A-Za-z])", m) for m in maths):
         found.append("A formula has \\not twice in a row, which displays a garbled sign and not "
                      "the relation of the line. Write the relation the line has: \\equiv for a "
@@ -899,7 +949,7 @@ def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
         if text:
             lines = sorted({n for n in item.get("lines", [])
                             if isinstance(n, int) and 1 <= n <= len(sh.lines)})
-            items.append({"lines": lines, "text": _whole_quotes(text, sh, lines)})
+            items.append({"lines": lines, "text": _function_powers(_whole_quotes(text, sh, lines), sh)})
     return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
 
 
@@ -990,8 +1040,8 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                         lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
             except AnswerError:
                 reply = {}
-            again = {"lines": item["lines"], "text": _whole_quotes(
-                _fix_latex(str(reply.get("text", "")), audience), sh, item["lines"])}
+            again = {"lines": item["lines"], "text": _function_powers(_whole_quotes(
+                _fix_latex(str(reply.get("text", "")), audience), sh, item["lines"]), sh)}
             if again["text"] and not check(again)[0]:
                 item, problem = again, ""
         if not problem:
@@ -1002,8 +1052,11 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
             # Fail closed: show what Lean's goals say instead of a sentence in doubt.
             failed += [(n, problem, source) for n in item["lines"]]
 
+    # Every line reaches the reader, in a sentence or as it stands. That includes the
+    # lines that state a goal: the model may leave those out, and a part whose opening
+    # goal is missing uses facts the reader was never given.
     covered = {n + 1 for _, item in kept for n in item["lines"]}
-    for n in sh.step_lines():
+    for n in range(1, len(sh.lines) + 1):
         if n not in covered:
             kept.append((n, _exact_item(sh, n)))
     kept.sort(key=lambda pair: pair[0])
@@ -1011,9 +1064,13 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     findings = []
     for position, item in enumerate(items, 1):
         if item.get("exact"):
-            why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1),
-                       (unusable or "The model left this line out.", "rule"))
-            findings.append({"item": position, "problem": why[0], "source": why[1]})
+            why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1), None)
+            if why is None and (unusable or item["lean"]):
+                why = (unusable or "The model left this line out.", "rule")
+            # A line that states a goal may be left out by the model; shown as it stands,
+            # it is not counted against the reading.
+            if why:
+                findings.append({"item": position, "problem": why[0], "source": why[1]})
     return {"title": answer["title"], "items": items}, findings
 
 
@@ -1072,6 +1129,39 @@ def _hash(key: str, thm: Theorem, consts: dict) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
+def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
+    """A saved explanation whose proof has not changed, with what fixed code has since
+    learned to do applied to it. No model is asked: a formula such as "\\cos x^2" is put
+    right from the lines (`_function_powers`), and a line that no saved sentence covers
+    is shown as it stands (earlier versions showed only the lines about steps). Doing it
+    again changes nothing."""
+    for sub in thm.subproofs():
+        saved = entry["subproofs"].get(sub.id)
+        if not saved:
+            continue
+        sh = sheet(thm, sub, consts)
+        for audience in AUDIENCES:
+            items = saved.get(audience)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not item.get("exact"):
+                    item["text"] = _function_powers(item["text"], sh)
+            covered = {n for item in items for n in item["lines"]}  # from 0, as the page stores them
+            missing = [n for n in range(len(sh.lines)) if n not in covered]
+            if not missing:
+                continue
+            placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), 0, item) for item in items]
+                            + [(n, 1, _exact_item(sh, n + 1)) for n in missing], key=lambda entry_: entry_[:2])
+            moved = {id(item): position for position, (_, _, item) in enumerate(placed, 1)}
+            mine = [f for f in entry["findings"] if f.get("subproof") == sub.id and f.get("audience") == audience]
+            for finding in mine:
+                if 1 <= finding["item"] <= len(items):
+                    finding["item"] = moved[id(items[finding["item"] - 1])]
+            saved[audience] = [item for _, _, item in placed]
+    return entry
+
+
 def valid_cached(doc: Document, out_path: Path) -> dict:
     """The saved explanations that still belong to the current proofs, in the shape
     of the saved file. An explanation written for an earlier version of a proof is
@@ -1083,7 +1173,7 @@ def valid_cached(doc: Document, out_path: Path) -> dict:
         for thm in explainable(doc):
             entry = saved.get("theorems", {}).get(thm.id)
             if entry and entry.get("hash") == _hash(entry.get("key", ""), thm, doc.consts):
-                result["theorems"][thm.id] = entry
+                result["theorems"][thm.id] = brought_up_to_date(entry, thm, doc.consts)
                 result["model"] = result["model"] or entry.get("model")
             elif thm.id in saved.get("failed", {}):
                 result["failed"][thm.id] = saved["failed"][thm.id]
@@ -1129,6 +1219,8 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
         # `only`: one theorem's name, or several.
         skip = only is not None and thm.name not in ({only} if isinstance(only, str) else set(only))
         if cached and (skip or (cached.get("hash") == digest and not force)):
+            if cached.get("hash") == _hash(cached.get("key", ""), thm, doc.consts):
+                cached = brought_up_to_date(cached, thm, doc.consts)  # not one kept for a proof since changed
             result["theorems"][thm.id] = cached
             if not skip:
                 save()
