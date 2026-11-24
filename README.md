@@ -110,7 +110,8 @@ Ollama. What it is and is not:
   at the term behind each formula, not at its printed form, and a line that
   quotes such a formula says so once in each part: for `/` and `-` between
   natural numbers, `/` between integers, the natural-number square root and
-  `pred`.
+  `pred`. It also says so where a formula divides by a literal zero: Lean
+  gives `x / 0` the value `0`, where a reader takes it for undefined.
 - A rewrite with a lemma that has hypotheses leaves those as goals of their
   own. They are reported as side conditions of the rewrite that remain to be
   proved, not as what the claim was replaced by.
@@ -120,6 +121,10 @@ Ollama. What it is and is not:
 - A step that names the theorem being proved is said to use the theorem
   itself on other values (a recursive use). Told without that, such a step
   reads as an appeal to some unrelated fact.
+- A variable a step introduces is given with its type ("introduces `k : ℤ`",
+  "introduces `R : NNReal := …`"). Whether a new `k` is a natural number, an
+  integer or a real decides how the formulas it appears in are to be read,
+  and the formulas do not say.
 - A line lists the known facts its step refers to by name, each as it stands
   at that point: "the step names the known fact `hnm : m ! < m !`". A fact
   may have been rewritten since it was introduced, and a reader (or a model)
@@ -147,7 +152,10 @@ Ollama. What it is and is not:
   lines of the 36 proofs, no false line, three imprecise ones (two were a
   case's own variable passing for an earlier one of the same name, now
   announced; one a named fact left out, now listed). The 88 lines of the
-  proofs those fixes changed were audited again: no false line. A tactic
+  proofs those fixes changed were audited again: no false line. Last, with
+  the types of what a step introduces and the note on division by zero in
+  it, the whole of it was audited again: all 389 lines of the 36 proofs, no
+  false line and no imprecise one. A tactic
   the rules have not met could still be described clumsily or incompletely.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
   are matched by Lean's identity for them first and by name and type second.
@@ -179,7 +187,9 @@ attached to the wrong step, or Lean jargon shown to a non-Lean reader.
 | `gemma4:12b`, effect lines plus the automation rule | 12 of 12 | 190 | 3 | 4 | 31 |
 | `gemma4:12b`, restating the Exact reading, every sentence checked | 12 of 12 | 185 | 1 | 20 | not timed separately |
 | `gemma4:12b`, the same with the rules added since | 12 of 12 | 186 | 1 | 16 | 117 (average over all 36 proofs) |
-| `gemma4:12b`, with the Exact reading's later additions (current) | 12 of 12 | 186 | 0 | 7 | 140 (average over all 36 proofs) |
+| `gemma4:12b`, with the Exact reading's later additions | 12 of 12 | 186 | 0 | 7 | 140 (average over all 36 proofs) |
+| `gemma4:12b`, with the types of introduced variables (current) | 12 of 12 | 187 | 0 | 11 | not timed (the run was interrupted) |
+| `claude-opus-5-5` over the Claude API, writing and checking, same Exact reading | 12 of 12 | 230 | 0 | 6 | 160 (average over all 36 proofs) |
 
 The first four rows are the earlier design, in which the model explained each
 proof from Lean's trace. What they show, and what the last row adds:
@@ -213,8 +223,9 @@ proof from Lean's trace. What they show, and what the last row adds:
   "effect" under each step is the dependable part.
 
 To compare models yourself: `python tools/compare_models.py MODEL_A MODEL_B`.
-The Claude API, as writer or only as checker, is the untried option for higher
-accuracy; see "Choosing the model".
+The Claude API has been tried as writer and checker on all 36 proofs (the
+last row, and "Tried on real proofs" below); as checker only, with the local
+model writing, it is still untried. See "Choosing the model".
 
 ### Tried on real proofs
 
@@ -404,12 +415,65 @@ reading and the sentences both.
   and 125 exact lines in place of a sentence. For the third time running
   the count is 3, and for the third time they are not the same three.
 
-So for real proofs, as things stand: about one model-written sentence in 200
-was found wrong in the latest audits, against one in 27 in the first run, and
-nothing on the page marks which. That figure has now stayed where it is
-through three rounds of fixes, each of which did remove the errors it aimed
-at: with this model and this design it looks like the level to expect, not
-one more fix away from zero. Take it as the result of audits by AI models
+**Then the types of what a step introduces.** The Exact line now says what
+kind of thing a new variable is ("introduces `k : ℤ`"), and says once per
+part that Lean gives a division by `0` a value where a formula writes one.
+All 36 proofs were explained again by the local model and audited again.
+
+- The Exact reading: 389 lines, no false line and no imprecise one.
+- Sentences on the 24 real proofs: 582, of which 4 wrong and 84 imprecise,
+  with 134 exact lines in place of a sentence. On the twelve samples: 187,
+  none wrong, 11 imprecise.
+- The 4, none of a kind seen before: `exact exists_or.symm` told as "the
+  symmetry of the biconditional" to two readers (the fact used is that
+  "there exists" distributes over "or"; `.symm` only turns it round), a
+  remaining claim `1 + k < n → True` told as `1 + k < n`, and a lemma said
+  to be applied to `1 < n - 1` where the step first derives `1 < (n - 1)!`
+  from it. Nothing was changed for them.
+
+**Then the same 36 proofs with the Claude API** (`claude-opus-5-5` writing
+and checking, `--backend claude`), from the same Exact lines and audited with
+the same instructions by auditors who were not told which model wrote what.
+On the 24 real proofs:
+
+| | `gemma4:12b` (local) | `claude-opus-5-5` |
+|---|---|---|
+| Model-written sentences | 582 | 816 |
+| Exact lines shown in place of a sentence | 134 | 5 |
+| Wrong | 4 | 2 |
+| Imprecise | 84 | 17 |
+| of those: Lean notation shown to a reader who does not know Lean | 34 | 8 |
+| of those: slips of form | 16 | 2 |
+| of those: other | 34 | 7 |
+
+- Claude's two wrong sentences are one slip, in two neighbouring sentences
+  for the Lean learner: Lean's `cos x ^ 2`, which is (cos x)², written in
+  LaTeX as `\cos x^2`, which shows the cosine of x². Its auditor called it a
+  carry-over of Lean's spelling that could also be counted as imprecise; the
+  local model made the same slip once, and that auditor did count it so.
+  Nothing was changed for it.
+- No sentence of Claude's was found to tell a step wrongly: no wrong
+  direction, case, lemma or fact, in 816 sentences here and 230 on the
+  samples (none wrong, 6 imprecise).
+- It also leaves far less to the fallback: 5 exact lines against 134, so its
+  readings are nearly all prose, and longer (816 sentences against 582 for
+  the same lines).
+- What it cost: about $13.60 at list prices for the 36 proofs (1,422
+  requests, 96 minutes, about 160 seconds and $0.38 a proof), most of it the
+  model's thinking. The local model costs nothing per proof and took 140
+  seconds a proof when last timed.
+- The limits of this comparison: one run of each model; and the auditors are
+  AI models of the same family as the writer here, told nothing about who
+  wrote the sentences but possibly sharing its blind spots. By that measure
+  and on these proofs, two wrong in 816 is about one in 400.
+
+So for real proofs with the local model, as things stand: about one
+model-written sentence in 150
+to 200 was found wrong in the latest audits, against one in 27 in the first
+run, and nothing on the page marks which. That figure has now stayed where
+it is through four runs and three rounds of fixes, each of which did remove
+the errors it aimed at: with this model and this design it looks like the
+level to expect, not one more fix away from zero. Take it as the result of audits by AI models
 that do not always agree, on a model whose output varies. Each fix so far has removed one kind of misreading that
 an audit had found; the kinds not yet met on these 24 proofs are still to be
 expected on others. Read the three
@@ -544,8 +608,8 @@ on the processor, for when the graphics card is busy; it is many times slower.
 
 #### The Claude API
 
-This is prepared and has not been run against the real API: no key was at
-hand when it was written. Its tests use a stand-in for the API.
+It has been run on all 36 proofs measured here, as writer and checker; the
+result is under "Tried on real proofs". Its tests use a stand-in for the API.
 
 - Install the package (`pip install anthropic`) and set `ANTHROPIC_API_KEY` to
   your key, in the environment and not in any file of the project. Without a
@@ -556,13 +620,14 @@ hand when it was written. Its tests use a stand-in for the API.
 - The default model is `claude-opus-5-5`; `--model` names another. The model
   thinks before it answers; `PROOFLENS_CLAUDE_EFFORT` (`low`, `medium`,
   `high`, ...) sets how much, with `high` the default. Most of the cost is
-  that thinking, and how much there will be is not known until it is tried.
-- An estimate for the 36 proofs measured here, from the sizes of the requests
-  the local model's run made (about 425 to write and 1,060 to check):
-  `--checker claude` roughly $12 to $36 with `claude-opus-5-5` and $6 to $18
-  with `claude-sonnet-5-5`; `--backend claude` roughly $29 to $91 and $15 to
-  $45. The spread is the unknown amount of thinking. Trying it on two or
-  three proofs first settles which end it is.
+  that thinking.
+- Measured: `--backend claude` with `claude-opus-5-5` on the 36 proofs took
+  1,422 requests and about $13.60 at list prices ($0.19 for one short proof
+  run on its own). That is well under the
+  estimate made before it was tried ($29 to $91). `--checker claude` and
+  `claude-sonnet-5-5` have not been run; by the same proportion the earlier
+  estimates for them ($12 to $36, and half that with Sonnet) are probably
+  too high as well.
 - What repeats from request to request (the instructions, then the part of the
   proof) is sent first and marked for caching, which the API bills at a
   fraction of the price.

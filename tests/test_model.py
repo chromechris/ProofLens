@@ -72,7 +72,7 @@ def by_name(doc, name):
 def test_effect_says_which_way_a_step_works():
     nodes = by_name(load_mathlib(), "injective_comp'").nodes()
     assert nodes["t3.1"].effect() == (
-        "introduces `x`, `y`; adds the known fact `hxy : (g ∘ f) x = (g ∘ f) y`; the claim becomes `x = y`")
+        "introduces `x y : α`; adds the known fact `hxy : (g ∘ f) x = (g ∘ f) y`; the claim becomes `x = y`")
     backward = nodes["t3.2"].effect()  # apply hf
     assert backward.startswith("replaces the claim `x = y` by `f x = f y`") and "backward step" in backward
     assert nodes["t3.4"].effect() == "finishes the proof of `g (f x) = g (f y)`"
@@ -90,7 +90,7 @@ def test_effect_of_forward_steps_splits_and_automation():
     assert cases.startswith("splits this into 2 goals")
     assert "case inl: adds the known fact `h : 0 ≤ x`" in cases and "case inr: adds the known fact `h : x < 0`" in cases
     even = by_name(doc, "even_sq_of_even").nodes()["t1.1"].effect()
-    assert even == ("introduces `k`; adds the known fact `hk : n = k + k`; "
+    assert even == ("introduces `k : ℤ`; adds the known fact `hk : n = k + k`; "
                     "`h : Even n` is no longer available; the claim is unchanged")
 
 
@@ -279,7 +279,7 @@ def test_calc_block_opens_with_its_own_goal_not_its_first_links():
         "Besides what the proof started with: `t : ℕ := n % 3`, `this : t < 3`. "
         "To prove: `7 ∣ 2 ^ n - 1 ↔ 3 ∣ n`. Notation: A `-` between natural numbers, here and below, "
         "stops at 0 (`2 - 5 = 0`).")
-    assert texts(thm.root)[1] == "Introduces `t := n % 3`; the claim is unchanged."
+    assert texts(thm.root)[1] == "Introduces `t : ℕ := n % 3`; the claim is unchanged."
     # A block written inside a step's own expression does not cut the step short.
     assert [it["lean"] for it in thm.root.exact()][2] == "have : t < 3 := Nat.mod_lt _ (by decide)"
 
@@ -326,7 +326,7 @@ def test_reused_name_is_told_apart_by_leans_own_identity():
     _as_lean_shows(after)
     assert [h["name"] for h in after["hyps"]] == ["t✝", "b", "t", "h"]
     assert step([before], [after]).effect() == (
-        "changes the known fact `h` from `Q t` to `Q (cons b t)`; introduces `b`, `t`; "
+        "changes the known fact `h` from `Q t` to `Q (cons b t)`; introduces `b : I`, `t : Finset I`; "
         "the earlier `t` is now shown as `t✝`; the claim becomes `P (cons b t)`")
 
 
@@ -538,3 +538,17 @@ def test_facts_named_after_a_nested_block_are_listed_too():
     # `have H : ... := calc ... := by ...` goes on to `_ ≡ 0 [MOD 7] := h.modEq_zero_nat`.
     line = next(text for lean, text in lines.items() if lean.startswith("have H :"))
     assert "; the step names the known fact `h : 7 ∣ 2 ^ n + 1` (its steps are set out separately below)." in line
+
+
+def test_division_by_zero_is_said_to_have_a_value_in_lean():
+    from prooflens.model import _notes
+
+    said = "Lean gives it a value: for natural, integer, rational and real numbers `x / 0 = 0`."
+    for formula in ("2 - 2 / ↑0 = 0", "2 / (↑0 * (↑0 + 1)) = 0", "n / 0 = 0"):
+        assert said in _notes(f"To prove: `{formula}`.", {}, set())
+    # A divisor that only starts with a 0, or contains one, is not zero.
+    for formula in ("2 / (0 + 1) = 2", "x / 0.5 = 2 * x", "1 / 10 < 1", "a / (b * 0 + 1) = a"):
+        assert _notes(f"To prove: `{formula}`.", {}, set()) == ""
+    # Once in a part, like the other notes on arithmetic.
+    noted = set()
+    assert said in _notes("`2 / ↑0 = 0`", {}, noted) and _notes("`3 / ↑0 = 0`", {}, noted) == ""

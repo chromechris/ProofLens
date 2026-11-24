@@ -32,7 +32,7 @@ from pathlib import Path
 from .backends import AnswerError, BackendError
 from .model import Document, Node, Theorem, quoted_traps
 
-PROMPT_VERSION = "11"
+PROMPT_VERSION = "12"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
 MAX_ITEM_CHARS = 1500  # a sentence or two, even with long formulas
@@ -46,7 +46,8 @@ HOW_TO_READ = """\
 How to read a line:
 - "Given ... To prove: X" states what is known and what has to be proved.
 - "[step: ...]" is the Lean step the line is about, as the author wrote it.
-- "Adds the known fact h : F" or "Introduces x": from here on F is known, or x is available.
+- "Adds the known fact h : F" or "Introduces x : T": from here on F is known, or x is \
+available. T says what kind of thing x is: ℕ a natural number, ℤ an integer, ℝ a real number.
 - "Replaces the claim A by B (a backward step ...)": nothing new is known. B is what now \
 remains to be proved, because proving B is enough to get A.
 - "Finishes the proof of X", "Proves X outright", "This block as a whole proves X": X is \

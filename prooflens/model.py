@@ -585,7 +585,11 @@ TRAP_NOTES = {
     "natSqrt": ("`k.sqrt`, here and below, is the natural-number square root of `k`: the largest natural "
                 "number whose square is at most `k`. It is not the real root `√k`."),
     "natPred": "`pred`, here and below, is the predecessor of a natural number: `n - 1`, and `0` for `n = 0`.",
+    # Read off the formula as printed: a divisor that is `0`, `↑0`, or a product starting with it.
+    "divZero": ("A division by `0` is written in this part. Lean gives it a value: for natural, "
+                "integer, rational and real numbers `x / 0 = 0`. It is not undefined, as it is on paper."),
 }
+_DIVISION_BY_ZERO_RE = re.compile(r"/ ↑?0(?![\d.])|/ \(↑?0 \* ")
 
 
 def _trap_table(root: "Node") -> dict[str, set[str]]:
@@ -612,6 +616,8 @@ def quoted_traps(text: str, table: dict[str, set[str]]) -> set[str]:
     for code in re.findall(r"`([^`]+)`", text):
         formula = re.sub(r"^[^:()]+ : ", "", code)  # a fact is quoted as `h : formula`
         found |= table.get(code, set()) | table.get(formula, set())
+        if _DIVISION_BY_ZERO_RE.search(code):
+            found.add("divZero")
     return found
 
 
@@ -850,11 +856,12 @@ def _delta(before: dict, after: dict, backward_note: bool) -> str:
         what = "the known fact" if h.get("isProp") else "the type of"
         phrases.append(f"changes {what} `{_shown(h['name'])}` from `{gone.pop(h['name'])}` "
                        f"to `{_one_line(h['type'])}`")
-    objects = [_shown(h["name"]) + (f" := {_one_line(h['value'])}" if h.get("value") else "")
-               for h in fresh if not h.get("isProp")]
+    # With its type: whether a new `k` is a natural number, an integer or a real decides
+    # how the formulas it appears in are to be read, and the formulas do not say.
+    objects = [h for h in fresh if not h.get("isProp")]
     facts = [f"`{_shown(h['name'])} : {_one_line(h['type'])}`" for h in fresh if h.get("isProp")]
     if objects:
-        phrases.append("introduces " + ", ".join(f"`{name}`" for name in objects))
+        phrases.append("introduces " + _context(objects))
     if again:
         phrases.append(_new_under_old_name(again)[0].lower() + _new_under_old_name(again)[1:])
     if facts:
