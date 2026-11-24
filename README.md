@@ -22,7 +22,9 @@ ProofLens therefore never explains the source text directly. Instead:
 
 1. **Extract** (`lean/Main.lean`). Lean elaborates the file and records every
    tactic the author wrote, the goals before and after it, and the lemmas that
-   ended up in the proof term. This trace is Lean's own output.
+   ended up in the proof term. For each formula it also notes arithmetic that
+   prints like the ordinary kind and is not (division of natural numbers,
+   for one). This trace is Lean's own output.
 2. **Structure** (`prooflens/model.py`). The trace is arranged into proofs,
    sub-proofs (multi-step cases, `have` blocks and the like) and steps. For
    every step an "effect" is computed from Lean's goals by fixed rules, with no
@@ -40,14 +42,18 @@ ProofLens therefore never explains the source text directly. Instead:
    restates:
    - by fixed rules, with no model involved: a line that works backwards is
      not told as an established fact; a link of a `calc` chain is not told as
-     the claim being reduced; a function that tends to infinity is not said
+     the claim being reduced, nor is a claim that the lines simply prove said
+     to be what something "reduces to"; a function that tends to infinity is not said
      to converge; an induction on a known fact is not told as an induction on
      a variable; a variable that is fixed in the lines is not given a "for
      all"; no number appears that the sub-proof does not contain; a variable
      Lean keeps apart (`n✝` beside `n`) is not merged; formulas are valid;
      and for readers who do not know Lean: no Lean jargon or limit notation,
      no `False` for a contradiction, no `n.succ` or `xs.length`, no names of
-     hypotheses (`hn`) or of goals (`inl`);
+     hypotheses (`hn`) or of goals (`inl`), no natural-number division
+     written as an ordinary fraction and no natural-number square root
+     written as `√`; and for the reader learning Lean: a step is quoted as it
+     is written, and a rule of a rewrite is not called a tactic;
    - by a second model request that is shown only the sentence and its lines
      and reports anything the lines do not say.
 
@@ -96,6 +102,22 @@ Ollama. What it is and is not:
   only. And `induction h …`, where `h` is a known fact such as `h : n < m`
   and not a variable, is said to be an induction over that fact. Both are
   read off the formula and the step as written, by code.
+- It points out arithmetic that only looks ordinary. Lean prints `n / 3` the
+  same whether `n` is a natural number (then it rounds down) or a real one,
+  and `(2 * n).sqrt` is the natural-number root, not `√`. The extractor looks
+  at the term behind each formula, not at its printed form, and a line that
+  quotes such a formula says so once in each part: for `/` and `-` between
+  natural numbers, `/` between integers, the natural-number square root and
+  `pred`.
+- A rewrite with a lemma that has hypotheses leaves those as goals of their
+  own. They are reported as side conditions of the rewrite that remain to be
+  proved, not as what the claim was replaced by.
+- Where a step turns an equivalence into one goal that assumes one side and
+  asks for the other (`refine ⟨proof, fun h => ?_⟩`), the line says which
+  direction is left and that the step itself proved the other.
+- A step that names the theorem being proved is said to use the theorem
+  itself on other values (a recursive use). Told without that, such a step
+  reads as an appeal to some unrelated fact.
 - It does not say why a step works or why the author chose it, and for
   automation (`simp`, `linarith`, …) it says only what was proved.
 - Its rules are deliberately cautious. A hypothesis that disappears is reported
@@ -107,8 +129,11 @@ Ollama. What it is and is not:
   goals by a separate model, twice: on the twelve sample proofs (83 lines, no
   false or misleading line), and on 24 real proofs from Mathlib (306 lines, no
   false line, four imprecise ones, three of which led to fixes; see "Tried on
-  real proofs"). A tactic the rules have not met could still be described
-  clumsily or incompletely.
+  real proofs"). What was added to it later was audited as it was added: the
+  259 lines of the proofs concerned, in three rounds, with no false line and
+  one loose phrase, since tightened. The other real proofs' lines have not
+  been audited again since the first time. A tactic the rules have not met
+  could still be described clumsily or incompletely.
 - One known imprecision remains. Lean quietly re-creates hypotheses it did not
   really change, so hypotheses are matched by Lean's identity for them first
   and by name and type second. A genuinely new variable that takes the name
@@ -305,8 +330,37 @@ What the last column shows:
   those replacements came from the new rules; the rest from the checking
   model, which rejected more sentences in this run than in the first.
 
+**A further batch of fixes** followed, each taken from a finding above or from
+an auditor's note on the Exact reading: the notes on natural-number
+arithmetic, the side conditions of a rewrite, the direction of an
+equivalence that a step leaves, the recursive use of the theorem being
+proved, and the rules that go with them (see "How it stays faithful to
+Lean"). Fifteen of the 36 proofs changed and were explained again, some of
+them two or three times as rules were added, and audited after each time.
+
+- The Exact reading of those proofs was audited with the new statements in
+  it (`tools/audit_instructions_exact.txt`): 221 lines, no false line and no
+  misleading one.
+- The model-written readings of the 24 real proofs, taking for each proof the
+  audit of the reading it has now: 586 sentences, 3 wrong, 77 imprecise, and
+  134 exact lines shown in place of a sentence. Three wrong is what it was
+  before the batch, and one of the three is the same sentence, in a proof
+  the batch did not touch. The natural-number root written as `√` is gone.
+  The side condition told as a fact was written three times by the model
+  and was wrong three times, differently each time. New is a variable given
+  the type of the real numbers where Lean has the non-negative reals.
+- On the way, audits of intermediate readings found things that rules then
+  removed: two blocks of a term proof introduced by "it suffices to prove",
+  and a rewrite with the theorem itself explained as a property of the gcd
+  (first seen in the very first audit of that proof).
+- So at this level the count of wrong sentences no longer falls with each
+  fix. Each fix removes its kind of error, the model makes another kind
+  elsewhere, and two auditors do not draw the line in the same place: one
+  counted 15 uses of a Lean definition's name (`mersenne(k + 1)`) as
+  imprecise where the others counted none.
+
 So for real proofs, as things stand: about one model-written sentence in 200
-was found wrong in the latest run, against one in 27 in the first, and
+was found wrong in the latest audits, against one in 27 in the first run, and
 nothing on the page marks which. Take the latest figure as one run of a model
 whose output varies. Each fix so far has removed one kind of misreading that
 an audit had found; the kinds not yet met on these 24 proofs are still to be
@@ -411,7 +465,10 @@ python -m prooflens run examples/Basics.lean
 ```
 
 This writes `build/Basics.html`, a single file you can send to someone (it
-loads its maths renderer from the internet). Other commands:
+loads its maths renderer from the internet). A file inside a Lake project is
+named after the project and its place in it (`build/demo.Demo.Basic.html`),
+so that the many files called `Basic.lean` do not share an output. Other
+commands:
 
 | Command | Does |
 |---|---|
@@ -457,9 +514,6 @@ what Lean, the tree builder and the Exact reading make of them.
 - A loose file is checked with Lean's default options. Only a file inside a
   Lake project gets that project's options; a loose file that imports Mathlib
   does not get the options Mathlib sets for its own files.
-- The command line names what it writes after the file alone
-  (`build\Basic.html`), so two files called `Basic.lean` overwrite each
-  other's output there. The app keeps them apart.
 - Proofs written as a single term (no tactics) are listed but have no steps.
 - A proof written as a term with tactic blocks inside it (`fun x => by …`,
   `⟨by simp, by omega⟩`, a term-mode `calc`) is shown block by block, each

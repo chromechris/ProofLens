@@ -264,7 +264,9 @@ def test_real_term_proof_is_marked_and_its_statement_stops_at_the_proof():
     lines = texts(thm.root)
     assert lines[0].startswith("This proof is written as a term")
     # Each block is introduced with its own goal; none is offered as the theorem's.
-    assert lines[1] == "Given `n : ℕ`, `t : ℕ := n % 3`. To prove: `2 ^ n = 2 ^ (3 * (n / 3) + t)`."
+    rounds_down = " Notation: A `/` between natural numbers, here and below, rounds down (`7 / 2 = 3`)."
+    assert lines[1] == "Given `n : ℕ`, `t : ℕ := n % 3`. To prove: `2 ^ n = 2 ^ (3 * (n / 3) + t)`." + rounds_down
+    assert sum(rounds_down in line for line in lines) == 1  # said once in a part, not on every line
     assert not any("To prove: `2 ^ n ≡ 2 ^ (n % 3) [MOD 7]`" in line for line in lines)
     assert not by_name(load_imo(), "imo1964_q1a").pieces
 
@@ -273,8 +275,10 @@ def test_calc_block_opens_with_its_own_goal_not_its_first_links():
     thm = by_name(load_imo(), "imo1964_q1a")
     base = thm.root.opening_goal()
     calc = next(n for n in thm.subproofs() if n.head.startswith("calc"))
-    assert texts(calc, base)[0] == ("Besides what the proof started with: `t : ℕ := n % 3`, `this : t < 3`. "
-                                    "To prove: `7 ∣ 2 ^ n - 1 ↔ 3 ∣ n`.")
+    assert texts(calc, base)[0] == (
+        "Besides what the proof started with: `t : ℕ := n % 3`, `this : t < 3`. "
+        "To prove: `7 ∣ 2 ^ n - 1 ↔ 3 ∣ n`. Notation: A `-` between natural numbers, here and below, "
+        "stops at 0 (`2 - 5 = 0`).")
     assert texts(thm.root)[1] == "Introduces `t := n % 3`; the claim is unchanged."
     # A block written inside a step's own expression does not cut the step short.
     assert [it["lean"] for it in thm.root.exact()][2] == "have : t < 3 := Nat.mod_lt _ (by decide)"
@@ -401,3 +405,63 @@ def test_limit_formulas_come_with_what_they_mean():
     # A filter this does not know is not guessed at, and prose about limits is left alone.
     assert _limit_notes("`Tendsto f (𝓝[>] 0) atTop`") == ""
     assert _limit_notes("`Tendsto f`, and Tendsto f atTop atTop outside code") == ""
+
+
+def test_side_condition_of_a_rewrite_is_not_told_as_what_the_claim_became():
+    thm = by_name(load_imo(), "imo1964_q1a")
+    part = next(n for n in thm.subproofs() if n.head.startswith("7 ∣ 2 ^ n - 1 ↔ 2 ^ n ≡ 1"))
+    lines = {lean: text for _, lean, text in reading(part)}
+    # The rewrite as a whole closes the claim (its last rule leaves `x ↔ x`) and one condition stays open.
+    assert lines["rw [Nat.ModEq.comm, Nat.modEq_iff_dvd']"].startswith(
+        "Finishes the proof of `7 ∣ 2 ^ n - 1 ↔ 2 ^ n ≡ 1 [MOD 7]`, except that a side condition of the "
+        "rewrite remains to be proved: `1 ≤ 2 ^ n`.")
+    rule = lines["Nat.modEq_iff_dvd'"]
+    assert "by `7 ∣ 2 ^ n - 1 ↔ 7 ∣ 2 ^ n - 1` (a backward step" in rule
+    assert rule.endswith("; a side condition of the rewrite remains to be proved: `1 ≤ 2 ^ n`.")
+    assert lines["apply Nat.one_le_pow'"] == "Finishes the proof of `1 ≤ 2 ^ n`."
+    # A rule without hypotheses reads as before.
+    assert "side condition" not in lines["Nat.ModEq.comm"]
+
+
+def test_step_that_proves_one_direction_of_an_equivalence_says_so():
+    from handmade import iff_doc
+    from prooflens.model import _iff_sides
+
+    (thm,) = iff_doc().theorems
+    assert reading(thm.root)[1][2] == (
+        "Adds the known fact `h : n < m`; the claim becomes `n ! < m !`; of the equivalence this leaves "
+        "the direction from `n < m` to `n ! < m !`; the other direction, from `n ! < m !` to `n < m`, "
+        "is proved by this step itself.")
+    assert _iff_sides("(∃ k, p k) ↔ ∃ k, q k ↔ r") == ("∃ k, p k", "∃ k, q k ↔ r")
+    # Not an equivalence as a whole: under a binder, a chain, inside brackets.
+    for claim in ("∀ x, p x ↔ q x", "a ↔ b ↔ c", "¬(a ↔ b)", "fun x => a ↔ b", "a = b"):
+        assert _iff_sides(claim) is None
+
+
+def test_arithmetic_that_only_looks_ordinary_is_pointed_out_once_in_a_part():
+    from handmade import rounding_doc
+
+    (thm,) = rounding_doc().theorems
+    goal_line, have_line, last = (text for _, _, text in reading(thm.root))
+    # The goal line quotes `h : n / 3 < n.sqrt` and the claim: both kinds, each said once.
+    assert goal_line.endswith(
+        "To prove: `3 * (n / 3) ≤ n`. Notation: A `/` between natural numbers, here and below, rounds down "
+        "(`7 / 2 = 3`). `k.sqrt`, here and below, is the natural-number square root of `k`: the largest "
+        "natural number whose square is at most `k`. It is not the real root `√k`.")
+    assert have_line == "Adds the known fact `hs : n.sqrt ≤ n`; the claim is unchanged."
+    assert "Notation" not in last
+    # A trace from before the extractor recorded this says nothing about it.
+    old = load().theorems[0]
+    assert not any("Notation" in text for _, _, text in reading(old.root))
+
+
+def test_step_that_uses_the_theorem_itself_is_said_to():
+    from handmade import induction_doc, recursive_doc
+
+    (thm,) = recursive_doc().theorems
+    assert reading(thm.root)[1][2] == (
+        "Finishes the proof of `P (k + 1)`; `t` here is the theorem being proved itself, used on other "
+        "values (a recursive use).")
+    # A step that does not name the theorem says nothing of the kind.
+    (other,) = induction_doc().theorems
+    assert not any("recursive" in text for _, _, text in reading(other.root))

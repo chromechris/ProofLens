@@ -37,6 +37,8 @@ AUTOMATION = {
     "lia", "field", "finiteness", "ac_rfl", "linear_combination", "norm_num1", "simp_arith",
     "exact_mod_cast", "assumption_mod_cast", "apply_mod_cast", "cancel_denoms", "simp_rw",
 }
+# Tactics that rewrite with lemmas and leave a lemma's hypotheses as goals of their own.
+REWRITERS = {"rw", "rwa", "rewrite", "nth_rewrite", "nth_rw", "erw"}
 MAX_UNNAMED_LEMMAS = 4
 MAX_RUNS_SHOWN = 4  # of a tactic Lean ran on many goals in turn
 
@@ -125,6 +127,11 @@ class Node:
     label: str = ""
     lemmas: list[str] = field(default_factory=list)
     is_subproof: bool = False
+    rule_of_rewrite: bool = False  # one rule of a `rw [...]`, or the `rfl` that `rw` tries last
+    own_use: str = ""  # the theorem's own name, where this step uses the theorem being proved
+    # For every formula of this proof (as Lean prints it): the operations in it that look
+    # like ordinary arithmetic and are not. One table, shared by the nodes of a proof.
+    traps: dict = field(default_factory=dict)
 
     @property
     def is_wrapper(self) -> bool:
@@ -191,7 +198,33 @@ class Node:
             if rest:
                 said.append(f"the other {rest} runs are not listed here")
             return f"is run {len(self.runs)} times, on different goals: " + "; ".join(said)
+        side = self.side_goals() if len(acted) == 1 else []
+        if side:
+            # A rewrite with a lemma that has hypotheses leaves them as goals of their own.
+            # Such a goal is a condition for the rewrite, not what the claim was turned into.
+            main = [g for g in produced if g not in side]
+            left = (f"{'a side condition' if len(side) == 1 else f'{len(side)} side conditions'} of the "
+                    f"rewrite {'remains' if len(side) == 1 else 'remain'} to be proved: {_claims(side)}")
+            if not main:
+                return f"finishes the proof of `{_one_line(acted[0]['target'])}`, except that {left}"
+            if len(main) == 1:
+                return _delta(acted[0], main[0], backward_note=True) + "; " + left
         return self._describe(acted, produced)
+
+    def side_goals(self) -> list[dict]:
+        """Goals this step produced that are side conditions of a rewrite rule. Lean's `rw`
+        puts the rewritten goal first and the hypotheses of the rule it used after it."""
+        if self.no_change or not self.goals_before:
+            return []
+        produced = self.focus()[1]
+        if self.rule_of_rewrite:
+            return produced[1:]
+        if _first_word(self.text) not in REWRITERS:
+            return []
+        if not self.children:  # a single rule: the step's own goals are that rule's
+            return produced[1:]
+        ids = {g["id"] for c in self.children if c.rule_of_rewrite for g in c.side_goals()}
+        return [g for g in produced if g["id"] in ids]
 
     def _describe(self, acted: list[dict], produced: list[dict], in_list: bool = False) -> str:
         """The effect of one run: the goals it took up and the goals it left in their place."""
@@ -208,7 +241,9 @@ class Node:
                 return f"proves `{claim}` outright; Lean records no intermediate steps for it"
             return f"finishes the proof of `{claim}`"
         if len(produced) == 1:
-            return _delta(acted[0], produced[0], backward_note=not in_list)
+            said = _delta(acted[0], produced[0], backward_note=not in_list)
+            direction = _iff_direction(acted[0], produced[0])
+            return said + ("; " + direction if direction else "")
         parts = []
         for i, goal in enumerate(produced, 1):
             tag = f"case {goal['tag']}: " if goal.get("tag") else ""
@@ -262,8 +297,11 @@ class Node:
         A nested sub-proof gets one line here and its own reading where it is shown."""
         items: list[dict] = []
 
+        noted: set[str] = set()  # arithmetic this part has already explained
+
         def say(text: str) -> None:
-            items.append({"lean": "", "steps": [self.id], "depth": 0, "text": text + _limit_notes(text)})
+            items.append({"lean": "", "steps": [self.id], "depth": 0,
+                          "text": text + _notes(text, self.traps, noted)})
 
         opening = self.opening_goal()
         own, produced = ([], []) if self.no_change or not self.goals_before else self.focus()[:2]
@@ -286,17 +324,21 @@ class Node:
         elif own:
             say(f"This block {self.effect()}.")  # e.g. a bullet after `<;>`, run on each goal
         # Otherwise (a link of a calc chain) the goal of the steps is stated when they start.
-        self._exact_steps(items, 0, opening, {opening["id"]} if opening else set(), base)
+        self._exact_steps(items, 0, opening, {opening["id"]} if opening else set(), base, noted)
         return items
 
     def _exact_steps(self, items: list[dict], depth: int, outer: dict | None, told: set[str],
-                     base: dict | None) -> None:
+                     base: dict | None, noted: set[str]) -> None:
         """`outer` is the goal this block started from, if the reading has stated one;
         `told` holds the goals it has stated, so that it says so when a step turns to another.
         `base` is the goal the whole proof opened with, when this is a part of that proof."""
         expected = outer["id"] if outer else None  # the goal the next step is expected to continue
         for c in self.children:
-            lean = c.head.split("\n")[0] + (" …" if "\n" in c.head else "")
+            lean = c.head.split("\n")[0]
+            # The step goes on: over further lines, or (`rw [` before rules on lines of
+            # their own) inside a bracket that this line leaves open.
+            if "\n" in c.head or sum((ch in _OPENING) - (ch in _CLOSING) for ch in lean) > 0:
+                lean += " …"
             goal = None
             if c.synthetic:
                 body = "one link of the calc chain, as the author wrote it"
@@ -328,8 +370,11 @@ class Node:
                         prefix = _case(goal, ": ")
                     else:
                         items.append({"lean": "", "steps": [c.id], "depth": depth,
-                                      "text": line + _limit_notes(line)})
+                                      "text": line + _notes(line, self.traps, noted)})
                     told.add(goal["id"])
+            if c.own_use:
+                body += (f"; `{c.own_use}` here is the theorem being proved itself, used on other "
+                         "values (a recursive use)")
             if c.is_subproof:
                 body += " (its steps are set out separately below)"
             if not prefix:
@@ -337,12 +382,12 @@ class Node:
             nested = bool(c.children) and not c.is_subproof
             # Say that the indented lines are inside this step, not further steps after it.
             said = prefix + body + "."
-            notes = _limit_notes(said)  # last, so that "it" still reads as the step
+            notes = _notes(said, self.traps, noted)  # last, so that "it" still reads as the step
             items.append({"lean": lean, "steps": [c.id], "depth": depth,
                           "text": said + (" The steps inside it" + (" follow." if notes else ":")
                                           if nested else "") + notes})
             if nested:
-                c._exact_steps(items, depth + 1, goal or outer, told, base)
+                c._exact_steps(items, depth + 1, goal or outer, told, base, noted)
             if not c.synthetic and not c.no_change:
                 told.update(g["id"] for g in produced)
                 expected = produced[0]["id"] if len(produced) == 1 else None
@@ -437,6 +482,110 @@ def _limit(filter_: str, of_argument: bool) -> str | None:
         point = at_point.group(1)
         return f"its argument tends to `{point}`" if of_argument else f"converges to `{point}`"
     return None
+
+
+# Arithmetic that Lean prints like the ordinary kind and that is not. The extractor says
+# which formulas contain it (`traps`); a line that quotes such a formula says so too.
+TRAP_NOTES = {
+    "natDiv": "A `/` between natural numbers, here and below, rounds down (`7 / 2 = 3`).",
+    "natSub": "A `-` between natural numbers, here and below, stops at 0 (`2 - 5 = 0`).",
+    "intDiv": "A `/` between integers, here and below, gives an integer (it rounds).",
+    "natSqrt": ("`k.sqrt`, here and below, is the natural-number square root of `k`: the largest natural "
+                "number whose square is at most `k`. It is not the real root `√k`."),
+    "natPred": "`pred`, here and below, is the predecessor of a natural number: `n - 1`, and `0` for `n = 0`.",
+}
+
+
+def _trap_table(root: "Node") -> dict[str, set[str]]:
+    """For each formula in the goals of a proof, what the extractor found in it. A text
+    that Lean printed for two different formulas keeps only what both contain, so that
+    nothing is said of a formula that is not true of it."""
+    table: dict[str, set[str]] = {}
+
+    def add(text: str, traps) -> None:
+        key = _one_line(text)
+        table[key] = table[key] & set(traps or ()) if key in table else set(traps or ())
+
+    for n in root.walk():
+        for g in n.goals_before + n.goals_after:
+            add(g["target"], g.get("traps"))
+            for h in g["hyps"]:
+                add(h["type"], h.get("traps"))
+    return table
+
+
+def quoted_traps(text: str, table: dict[str, set[str]]) -> set[str]:
+    """The kinds of look-alike arithmetic in the formulas that `text` quotes."""
+    found: set[str] = set()
+    for code in re.findall(r"`([^`]+)`", text):
+        formula = re.sub(r"^[^:()]+ : ", "", code)  # a fact is quoted as `h : formula`
+        found |= table.get(code, set()) | table.get(formula, set())
+    return found
+
+
+def _notes(text: str, table: dict[str, set[str]], noted: set[str]) -> str:
+    """What the notation quoted in `text` means where it is not what it looks like: the
+    limit formulas, and the arithmetic in `table`. To follow `text`; "" if nothing applies.
+    Each kind of arithmetic is explained once in a part: `noted` holds those already done."""
+    found = quoted_traps(text, table)
+    arithmetic = " ".join(note for kind, note in TRAP_NOTES.items() if kind in found - noted)
+    noted |= found
+    limits = _limit_notes(text)
+    if not arithmetic:
+        return limits
+    return (limits or " Notation:") + " " + arithmetic
+
+
+def _unbracketed(text: str) -> str:
+    """`text` without one pair of brackets around all of it."""
+    text = text.strip()
+    if text.startswith("("):
+        depth = 0
+        for i, ch in enumerate(text):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0:
+                return text[1:-1].strip() if i == len(text) - 1 else text
+    return text
+
+
+def _iff_sides(claim: str) -> tuple[str, str] | None:
+    """The two sides of a claim that is an equivalence `A ↔ B` as a whole. None for
+    anything else: `∀ x, A ↔ B`, a chain of several ↔, an ↔ inside brackets."""
+    if re.match(r"(fun|λ|∀|∃|∑|∏) ", claim):
+        return None
+    depth, at = 0, []
+    for i, ch in enumerate(claim):
+        if ch in _OPENING:
+            depth += 1
+        elif ch in _CLOSING:
+            depth -= 1
+        elif depth == 0 and ch == ",":
+            if not at:
+                return None  # a binder in front reaches over the ↔: `∀ x, A ↔ B`
+            break  # a binder on the right side: what follows is inside it
+        elif depth == 0 and claim.startswith(" ↔ ", i):
+            at.append(i)
+    if len(at) != 1:
+        return None
+    return _unbracketed(claim[:at[0]]), _unbracketed(claim[at[0] + 3:])
+
+
+def _iff_direction(before: dict, after: dict) -> str:
+    """Where a step turns an equivalence into one goal that assumes one side and asks for
+    the other, only that direction is left: the step has itself proved the other one
+    (as in `refine ⟨proof of one direction, fun h => ?_⟩`). Say so, or the reader sees an
+    "if and only if" become a one-way claim without a word."""
+    sides = _iff_sides(_one_line(before["target"]))
+    if not sides:
+        return ""
+    new = {_unbracketed(_one_line(h["type"])) for h in _compare(before["hyps"], after["hyps"])[0]
+           if h.get("isProp")}
+    goal = _unbracketed(_one_line(after["target"]))
+    for assumed, wanted in (sides, sides[::-1]):
+        if goal == wanted and assumed in new:
+            return (f"of the equivalence this leaves the direction from `{assumed}` to `{wanted}`; "
+                    f"the other direction, from `{wanted}` to `{assumed}`, is proved by this step itself")
+    return ""
 
 
 def _limit_notes(text: str) -> str:
@@ -813,10 +962,19 @@ def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str) -> 
         if n.lean_kind == "Lean.Parser.Term.byTactic" and not tag:
             n.label = "tactic block"  # a `by` inside a term, not a case of anything
     n.automation = bool(n.text) and _first_word(n.text) in AUTOMATION
+    if _first_word(n.text) in REWRITERS:
+        for c in n.children:
+            c.rule_of_rewrite = c.lean_kind == PART_KIND
     if n.is_leaf:
         usable = [c for c in n.used if c in consts and c != own_name
                   and not consts[c].get("isInstance") and not _is_noise(c)]
         tokens = set(_NAME_RE.findall(n.text))
+        # A step that names the theorem itself uses it on other values: a recursive proof.
+        # (Not for a name that is also a hypothesis here, which is then what the step means.)
+        local = {h["name"] for g in n.goals_before for h in g["hyps"]}
+        parts = own_name.split(".") if own_name != "example" else []
+        n.own_use = next((short for i in range(len(parts))
+                          if (short := ".".join(parts[i:])) in tokens and short not in local), "")
         named = [c for c in usable if _named_in(c, tokens)]
         unnamed = [c for c in usable if c not in named]
         if n.automation or n.synthetic:
@@ -911,6 +1069,9 @@ def build_document(trace: dict, source_text: str) -> Document:
             _mark_subproofs(root)
             _drop_redundant_subproofs(root)
             root.label = "proof"
+            table = _trap_table(root)
+            for node in root.walk():
+                node.traps = table
             statement = _statement(src.slice(start, body or root.start))
         elif status == "verified":
             status = "term"

@@ -3,8 +3,8 @@ fixture files do not contain."""
 from prooflens.model import build_document
 
 
-def goal(gid, target, *hyps, tag=None):
-    return {"id": gid, "tag": tag, "target": target, "pretty": target,
+def goal(gid, target, *hyps, tag=None, traps=()):
+    return {"id": gid, "tag": tag, "target": target, "pretty": target, "traps": list(traps),
             "hyps": [{"name": n, "type": t, "isProp": p} for n, t, p in hyps]}
 
 
@@ -62,4 +62,47 @@ def limit_doc():
     return _document(source, proof, [
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
         (0, "Lean.Parser.Tactic.exact", "exact foo h", [start], []),
+    ])
+
+
+def iff_doc():
+    """`refine ⟨proof of one direction, fun h => ?_⟩` on an equivalence."""
+    source = ("theorem t (n m : Nat) : n ! < m ! ↔ n < m := by\n"
+              "  refine ⟨fun h => lt_of_fact h, fun h => ?_⟩\n  exact fact_lt h\n")
+    proof = source[source.index("by\n"):].rstrip()
+    context = [("n", "Nat", False), ("m", "Nat", False)]
+    start = goal("g0", "n ! < m ! ↔ n < m", *context)
+    left = goal("g1", "n ! < m !", *context, ("h", "n < m", True))
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.refine", "refine ⟨fun h => lt_of_fact h, fun h => ?_⟩", [start], [left]),
+        (0, "Lean.Parser.Tactic.exact", "exact fact_lt h", [left], []),
+    ])
+
+
+def rounding_doc():
+    """Natural-number division and square root, which Lean prints like the ordinary kind."""
+    source = ("theorem t (n : Nat) (h : n / 3 < n.sqrt) : 3 * (n / 3) ≤ n := by\n"
+              "  have hs : n.sqrt ≤ n := Nat.sqrt_le_self n\n  omega\n")
+    proof = source[source.index("by\n"):].rstrip()
+    hyps = [{"name": "n", "type": "Nat", "isProp": False},
+            {"name": "h", "type": "n / 3 < n.sqrt", "isProp": True, "traps": ["natDiv", "natSqrt"]}]
+    known = {"name": "hs", "type": "n.sqrt ≤ n", "isProp": True, "traps": ["natSqrt"]}
+    start = {"id": "g0", "tag": None, "target": "3 * (n / 3) ≤ n", "pretty": "", "traps": ["natDiv"], "hyps": hyps}
+    after = dict(start, id="g1", hyps=hyps + [known])
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.tacticHave_", "have hs : n.sqrt ≤ n := Nat.sqrt_le_self n", [start], [after]),
+        (0, "Lean.Parser.Tactic.omega", "omega", [after], []),
+    ])
+
+
+def recursive_doc():
+    """A step that uses the theorem being proved (here called `t`) on a smaller value."""
+    source = "theorem t (k : Nat) : P (k + 1) := by\n  exact step_up (t k)\n"
+    proof = source[source.index("by\n"):].rstrip()
+    start = goal("g0", "P (k + 1)", ("k", "Nat", False))
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.exact", "exact step_up (t k)", [start], []),
     ])

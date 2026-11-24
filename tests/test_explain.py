@@ -489,3 +489,88 @@ def test_garbled_relation_is_rejected_and_two_more_slips_of_form_are_put_right()
     assert _fix_latex("$n \\% 3 = 0$ and $50\\%$") == "$n \\bmod 3 = 0$ and $50\\%$"
     assert _fix_latex("$a = 2 * m$ and $x^* y$", "undergraduate") == "$a = 2 \\cdot m$ and $x^* y$"
     assert _fix_latex("$a = 2 * m$", "lean_learner") == "$a = 2 * m$"
+
+
+def test_rounding_division_and_root_may_not_be_written_as_the_ordinary_kind():
+    from handmade import rounding_doc
+
+    doc = rounding_doc()
+    (thm,) = doc.theorems
+
+    def found(text, line, reader="undergraduate"):
+        return " ".join(p for _, p in problems(doc, thm, reader, [item(text, line)]))
+
+    assert "natural-number square root" in found("We know that $\\sqrt{n} \\le n$.", 2)
+    assert "natural-number square root" not in found("We know that $\\lfloor \\sqrt{n} \\rfloor \\le n$.", 2)
+    assert "natural-number square root" not in found("The integer square root of $n$ is at most $n$.", 2)
+    assert "rounds down" in found("We must show $3 \\cdot (n / 3) \\le n$.", 1)
+    assert "rounds down" in found("We must show $3 \\cdot \\frac{n}{3} \\le n$.", 1)
+    assert "rounds down" not in found("We must show $3 \\cdot \\lfloor n / 3 \\rfloor \\le n$.", 1)
+    assert "rounds down" not in found("We must show $3 q \\le n$, where $q$ is $n / 3$ rounded down.", 1)
+    assert "rounds down" not in found("This is routine arithmetic.", 3)  # the line quotes no such formula
+
+
+def test_reader_learning_lean_is_shown_steps_as_they_are_written():
+    doc = load()
+    thm = doc.theorems[0]  # zero_add': 5 is `rw [← Nat.add_assoc, ih]`, 6 and 7 its two rules
+    sh = sheet(thm, thm.root, doc.consts)
+    assert [sh.lines[n - 1]["lean"] for n in (5, 6, 7)] == ["rw [← Nat.add_assoc, ih]", "← Nat.add_assoc", "ih"]
+
+    def found(text, *lines, reader="lean_learner"):
+        return " ".join(p for _, p in problems(doc, thm, reader, [item(text, *lines)]) if "No item" not in p)
+
+    # A rule of the rewrite is a lemma or a fact, not a tactic.
+    assert "calls `ih` a tactic" in found("The tactic `ih` turns the claim into $k + 1 = k + 1$.", 7)
+    assert "calls `← Nat.add_assoc` a tactic" in found("The `← Nat.add_assoc` tactic regroups the sum.", 6)
+    assert "a tactic" not in found("Rewriting with `ih` turns the claim into $k + 1 = k + 1$.", 7)
+    # A step is quoted as it is written, or by the name of its tactic alone.
+    assert "not how the step is written" in found("The tactic `rw [Nat.add_assoc, ih]` rewrites the claim.", 5)
+    assert "`rw [← Nat.add_assoc, ih]`" in found("The tactic `rw []` rewrites the claim.", 5)
+    assert found("The tactic `rw [← Nat.add_assoc, ih]` rewrites the claim.", 5) == ""
+    assert found("The tactic `rw` rewrites the claim with two rules.", 5) == ""
+    # Other readers see no step names at all; that is another rule's business.
+    assert "not how the step" not in found("The tactic `rw []` rewrites the claim.", 5, reader="mathematician")
+
+
+def test_step_that_goes_on_is_not_quoted_as_if_it_ended_there():
+    from handmade import induction_doc
+    from prooflens.explain import _whole_quotes
+
+    doc = induction_doc()
+    (thm,) = doc.theorems
+    sh = sheet(thm, thm.root, doc.consts)
+    assert sh.lines[1]["lean"] == "induction h with …"
+    assert _whole_quotes("The tactic `induction h with` splits the claim.", sh, [2]) == (
+        "The tactic `induction h with …` splits the claim.")
+    assert _whole_quotes("The tactic `induction h with …` splits the claim.", sh, [2]).count("…") == 1
+    # A tactic's name misspelt before the step's own text is given back the name the step has.
+    assert _whole_quotes("The tactic `inducton h with …` splits the claim.", sh, [2]) == (
+        "The tactic `induction h with …` splits the claim.")
+    assert _whole_quotes("The fact `this h with …` is used.", sh, [2]) == "The fact `this h with …` is used."
+
+
+def test_what_the_lines_prove_may_not_be_told_as_what_something_reduces_to():
+    doc = load()
+    swap = doc.theorems[1]  # and_swap: 3 `constructor` splits the claim, 4 `exact h.2` closes `q`
+    add = doc.theorems[0]  # zero_add': 5 is a `rw` block proving its claim, 6 to 8 the steps inside it
+
+    def found(thm, text, *lines):
+        return " ".join(p for _, p in problems(doc, thm, "mathematician", [item(text, *lines)])
+                        if "No item" not in p)
+
+    # A line that closes a goal reduces nothing to anything.
+    assert "None of these lines puts a new claim" in found(swap, "It suffices to prove $q$.", 4)
+    assert found(swap, "It suffices to prove $q$ and $p$ separately.", 3) == ""
+    # A block's own claim is what it proves, even though the steps inside it do reduce it.
+    # (Formulas are compared by their letters and digits, so line 6, which only moves brackets, is left out.)
+    own = found(add, "It suffices to prove $0 + (k + 1) = k + 1$, by the fact for $k$.", 5, 7)
+    assert "That is the claim these lines prove" in own
+    assert found(add, "By the fact for $k$, the claim reduces to $k + 1 = k + 1$.", 5, 7) == ""
+
+
+def test_step_quoted_under_another_tactics_name_is_reported():
+    doc = load()
+    thm = doc.theorems[0]
+    wrong = [p for _, p in problems(doc, thm, "lean_learner", [
+        item("The tactic `rww [← Nat.add_assoc, ih]` rewrites the claim.", 5)]) if "No item" not in p]
+    assert len(wrong) == 1 and "is written with `rw`, not `rww`" in wrong[0]

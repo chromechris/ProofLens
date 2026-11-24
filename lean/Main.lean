@@ -32,6 +32,21 @@ def posJson (fm : FileMap) (stx : Syntax) : Option Json := do
     ("line", toJson sp.line), ("col", toJson sp.column),
     ("endLine", toJson ep.line), ("endCol", toJson ep.column)]
 
+/-- Operations in `e` that are written like ordinary arithmetic and are not: division of
+natural numbers (it rounds down) and their subtraction (it stops at 0), division of
+integers, the natural-number square root and predecessor. Printed, `n / 3` looks the
+same whether `n` is a natural number or a real one; only the term tells them apart. -/
+def traps (e : Expr) : Array String := Id.run do
+  let has (p : Expr → Bool) : Bool := (e.find? p).isSome
+  let op (fn ty : Name) (x : Expr) : Bool := x.isAppOfArity fn 6 && (x.getArg! 0).isConstOf ty
+  let mut found := #[]
+  if has (op ``HDiv.hDiv ``Nat) then found := found.push "natDiv"
+  if has (op ``HSub.hSub ``Nat) then found := found.push "natSub"
+  if has (op ``HDiv.hDiv ``Int) then found := found.push "intDiv"
+  if has (·.isConstOf ``Nat.sqrt) then found := found.push "natSqrt"
+  if has (·.isConstOf ``Nat.pred) then found := found.push "natPred"
+  return found
+
 /-- One goal: its hypotheses and target, pretty-printed by Lean. -/
 def goalJson (g : MVarId) : MetaM Json := do
   let some decl := (← getMCtx).findDecl? g
@@ -47,19 +62,21 @@ def goalJson (g : MVarId) : MetaM Json := do
       let isP ← try isProp ty catch _ => pure false
       let mut fields : List (String × Json) := [
         ("name", toJson ld.userName.toString), ("type", toJson tyStr), ("isProp", toJson isP),
+        ("traps", toJson (traps ty)),
         -- Lean's identity for this hypothesis: two hypotheses may share a name.
         ("fvar", toJson ld.fvarId.name.toString)]
       if let some v := ld.value? then
         let vStr := (← ppExpr (← instantiateMVars v)).pretty
         fields := fields ++ [("value", toJson vStr)]
       hyps := hyps.push (Json.mkObj fields)
-    let target := (← ppExpr (← instantiateMVars decl.type)).pretty
+    let targetExpr ← instantiateMVars decl.type
+    let target := (← ppExpr targetExpr).pretty
     let pretty := (← ppGoal g).pretty
     let tag : Json :=
       if decl.userName.isAnonymous then Json.null else toJson decl.userName.toString
     return Json.mkObj [
       ("id", toJson g.name.toString), ("tag", tag), ("hyps", Json.arr hyps),
-      ("target", toJson target), ("pretty", toJson pretty)]
+      ("target", toJson target), ("traps", toJson (traps targetExpr)), ("pretty", toJson pretty)]
 
 def goalsJson (ctx : ContextInfo) (goals : List MVarId) : IO (Array Json) :=
   ctx.runMetaM {} (goals.toArray.mapM goalJson)

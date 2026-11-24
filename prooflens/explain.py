@@ -26,10 +26,11 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
-from .model import Document, Node, Theorem
+from .model import Document, Node, Theorem, quoted_traps
 
 PROMPT_VERSION = "10"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
@@ -462,6 +463,94 @@ def _leaked_labels(sh: Sheet, text: str, maths: list[str]) -> list[str]:
     return sorted(found)
 
 
+def _spaced(code: str) -> str:
+    return " ".join(code.split())
+
+
+def _skeleton(formula: str) -> str:
+    """The letters and digits of a formula, to tell whether a sentence's LaTeX and a line's
+    Lean are the same formula whatever the notation: `2 ^ (n / 3)` and `2^{\\lfloor n/3 \\rfloor}`."""
+    return re.sub(r"[^A-Za-z0-9]", "", re.sub(r"\\[A-Za-z]+", "", formula))
+
+
+def _ways_to_quote(step: str) -> set[str]:
+    """The texts that count as quoting `step` (as a line shows it): all of it, with or
+    without the "…" for a step that goes on and the `:=`, `with` or `=>` that opens what
+    follows; or, for `have h : P := proof`, the part that names what is proved."""
+    step = _spaced(step)
+    whole = step.removesuffix(" …")
+    bare = re.sub(r"\s*(:=|with|=>)$", "", whole)
+    return {step, whole, bare, bare.split(" := ")[0]}
+
+
+def _misquotes(sh: Sheet, about: list[int], text: str) -> list[str]:
+    """For the reader learning Lean, who is shown the steps by name: a rule of a rewrite
+    called a tactic, and a step quoted otherwise than it is written."""
+    found = []
+    rules, steps = set(), {}
+    for n in about:
+        node, lean = sh.node(n), sh.lines[n - 1]["lean"]
+        if node is not None and node.rule_of_rewrite:
+            if not lean.startswith("rfl"):
+                rules |= {_spaced(lean), _spaced(lean).removeprefix("← ")}
+            continue
+        for shown in (lean, _DAGGER_RE.sub(r"\1'", lean)):  # the model is shown n✝ as n'
+            steps.setdefault(shown.split(" ")[0], set()).update(_ways_to_quote(shown))
+    def tight(code: str) -> str:
+        return "".join(code.split())  # `(a - b)^2` for `(a - b) ^ 2` is the same step
+
+    written = {word: {tight(way) for way in ways} for word, ways in steps.items()}
+    codes = [_spaced(c) for c in re.findall(r"`([^`\n]+)`", text)]
+    for rule in sorted(rules):
+        name = re.escape(rule)
+        if re.search(rf"\btactics?\s+`{name}`|`{name}`\s+tactic\b", text):
+            found.append(f"It calls `{rule}` a tactic. It is a lemma or a known fact, used as one "
+                         f"rule of the rewrite: say \"rewriting with `{rule}`\".")
+    for code in codes:
+        word = code.split(" ")[0]
+        # "`constructor <;> ...`" is the sentence's own way of saying the step goes on.
+        cut = re.sub(r"\s*(\.\.\.|…)$", "", code)
+        goes_on = cut != code and any(way.startswith(tight(cut)) for way in written.get(word, ()))
+        # "`have n2_pos`", "`replace h`": the tactic and the name it gives, to say which step.
+        goes_on = goes_on or (len(code.split()) == 2 and any(
+            way.startswith(code + " ") for way in steps.get(word, ())))
+        # `rscases h with x` for `rcases h with x`: the step's text under another tactic's name.
+        rest = tight(code.partition(" ")[2])
+        renamed = word not in steps and len(rest) > 3 and next(
+            (w for w, ways in steps.items() if SequenceMatcher(None, w, word).ratio() > 0.7
+             and any(tight(way.partition(" ")[2]) == rest for way in ways)), "")
+        if renamed:
+            found.append(f"It quotes a step as `{code}`. The step is written with `{renamed}`, not "
+                         f"`{word}`: quote it exactly as the line gives it.")
+        if " " in code and word in steps and tight(code) not in written[word] and not goes_on:
+            right = next(s for n in about if (s := sh.lines[n - 1]["lean"]).split(" ")[0] == word
+                         or _DAGGER_RE.sub(r"\1'", s).split(" ")[0] == word)
+            found.append(f"It quotes a step as `{code}`, which is not how the step is written. "
+                         f"Quote it exactly as the line gives it: `{right}`.")
+    return found
+
+
+def _whole_quotes(text: str, sh: Sheet, lines: list[int]) -> str:
+    """A step that runs over several lines is shown by its first line and "…". Quoted
+    without the "…" it reads as the whole step, so put the "…" back."""
+    for n in lines:
+        lean = sh.lines[n - 1]["lean"]
+        if lean.endswith(" …"):
+            text = text.replace("`" + lean.removesuffix(" …") + "`", "`" + lean + "`")
+
+    def name_right(quote: re.Match) -> str:
+        """`rsaces h with x | y` for the step `rcases h with x | y`: the tactic's name
+        misspelt before the step's own text. Give it the name the step is written with."""
+        word, _, rest = _spaced(quote.group(1)).partition(" ")
+        for n in lines:
+            right, _, written = _spaced(sh.lines[n - 1]["lean"]).partition(" ")
+            if rest and rest == written and word != right and SequenceMatcher(None, word, right).ratio() >= 0.5:
+                return "`" + right + " " + rest + "`"
+        return quote.group(0)
+
+    return re.sub(r"`([^`\n]+)`", name_right, text)
+
+
 def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     """What fixed rules find wrong with one sentence, given the lines it restates.
     `item` is {"lines": [numbers from 1], "text"}."""
@@ -487,6 +576,29 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
                      "expressions (the left side is the previous link's right side); it does not "
                      "replace the claim. Say what the link relates, for example \"next, A is "
                      "equivalent to B\", and do not say that the claim reduces to or becomes something.")
+    # "It suffices", "the claim reduces to": only where a line does put another claim in the
+    # place of the old one. A block that simply proves its own goal (one of several in a
+    # term proof, say) reduces nothing to anything.
+    changes_claim = ("replaces the claim", "the claim becomes", "splits this into", "takes up",
+                     "remains to be proved", "of the equivalence this leaves", "run ")
+    if about and not any(mark in sh.lines[n - 1]["text"].lower() for n in about for mark in changes_claim) \
+            and re.search(r"\breduc\w*|\bsuffic\w*", text, re.I):
+        found.append("It says that something suffices or that the claim reduces to something. None "
+                     "of these lines puts a new claim in place of the old one: they say what is "
+                     "proved. Say that, for example \"first, A is proved\".")
+    # The same where the formula said to "suffice" is the very claim the lines prove, as
+    # when one block of a term proof is introduced by "it suffices to prove A".
+    proved = {_skeleton(c) for n in about for c in re.findall(
+        r"(?:proves|proof of) `([^`]+)`", sh.lines[n - 1]["text"])}
+    replaced_by = {_skeleton(c) for n in about for c in re.findall(
+        r"(?: by|becomes) `([^`]+)`", sh.lines[n - 1]["text"])}
+    for said in re.findall(r"(?:suffices to (?:prove|show)|reduces to(?: showing| proving)?)(?: that)?\s*"
+                           r"\$([^$]+)\$", text, re.I):
+        if _skeleton(_plain_code(said)) in proved - replaced_by:
+            found.append(f"It says it suffices to prove ${said.strip()}$, or that the claim reduces to "
+                         "it. That is the claim these lines prove, not one that something else was "
+                         "reduced to. Say that it is proved: \"first, A is proved\".")
+            break
     # Only automation that finishes its goal outright: where a step leaves a goal
     # behind, Lean did record what the claim became, and saying so is fine.
     if steps and all(n.automation and n.is_leaf and not n.focus()[1] for n in steps) \
@@ -540,6 +652,26 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
                 and any(bare.search(m) for m in maths) and not any(marked.search(m) for m in maths):
             found.append(f"The lines are about {name}', which is a different variable from {name}. "
                          f"The formulas only use {name}. Write ${name}'$ wherever the lines have {name}'.")
+    # Arithmetic that only looks ordinary: the natural-number root, and division that rounds.
+    kinds = quoted_traps(quoted.replace("'", "✝"), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
+    in_maths = " ".join(maths)
+    says_rounding = "\\lfloor" in in_maths or re.search(
+        r"natural-number|integer (part|quotient|division|square root)|rounded? down|whole-number|"
+        r"\bquotient\b|\bfloor\b", text, re.I)
+    # A sentence that keeps Lean's own `(2 * n).sqrt` beside a `\sqrt` has not merged the two.
+    if "natSqrt" in kinds and "\\sqrt" in in_maths and not says_rounding \
+            and not re.search(r"(?<!\\)sqrt", text):
+        found.append("The lines have k.sqrt, the natural-number square root: the largest natural "
+                     "number whose square is at most k. Write it as $\\lfloor \\sqrt{k} \\rfloor$, and "
+                     "keep a plain $\\sqrt{\\;}$ for the real root only.")
+    # Only where no number is cast to another kind: there every / of the formula rounds.
+    # The reader learning Lean is shown Lean's `n / 3` as it is, with the line's note on it.
+    if "natDiv" in kinds and "↑" not in quoted and re.search(r"/|\\frac|\\div", in_maths) \
+            and not says_rounding and audience != "lean_learner":
+        found.append("The / in these lines is division of natural numbers, which rounds down. "
+                     "Write it as such, $\\lfloor n / 3 \\rfloor$, or say that the division rounds down.")
+    if audience == "lean_learner":
+        found += _misquotes(sh, about, text)
     if audience != "lean_learner":
         prose = _MATH_RE.sub(" ", text)
         words = sorted(set(_LEAN_WORD_RE.findall(prose)) | set(_LEAN_NAME_RE.findall(prose)))
@@ -737,7 +869,7 @@ def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
         if text:
             lines = sorted({n for n in item.get("lines", [])
                             if isinstance(n, int) and 1 <= n <= len(sh.lines)})
-            items.append({"lines": lines, "text": text})
+            items.append({"lines": lines, "text": _whole_quotes(text, sh, lines)})
     return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
 
 
@@ -827,7 +959,8 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                         lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
             except AnswerError:
                 reply = {}
-            again = {"lines": item["lines"], "text": _fix_latex(str(reply.get("text", "")), audience)}
+            again = {"lines": item["lines"], "text": _whole_quotes(
+                _fix_latex(str(reply.get("text", "")), audience), sh, item["lines"])}
             if again["text"] and not check(again)[0]:
                 item, problem = again, ""
         if not problem:

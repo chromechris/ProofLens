@@ -19,15 +19,26 @@ from pathlib import Path
 
 from .backends import BackendError, make_backend
 from .explain import ExplainError, explain_document, sheet, valid_cached
-from .extract import ExtractError, MathlibNeeded, extract, mathlib_dir, setup_mathlib
+from .extract import ExtractError, MathlibNeeded, extract, find_project, mathlib_dir, setup_mathlib
 from .model import build_document
 from .render import render
 
 BUILD = Path(__file__).resolve().parent.parent / "build"
 
 
+def output_name(lean_file: Path) -> str:
+    """What the outputs for `lean_file` are called. A loose file gives its own name. A
+    file of a Lake project gives the project and its place in it (`demo.Demo.Basic`):
+    a project has many files called `Basic.lean`, and they must not share outputs."""
+    project = find_project(lean_file)
+    if project is None:
+        return lean_file.stem
+    inside = lean_file.resolve().relative_to(project.resolve()).with_suffix("")
+    return ".".join([project.name, *(part for part in inside.parts if part != ".lake")])
+
+
 def _paths(lean_file: Path) -> dict[str, Path]:
-    stem = lean_file.stem
+    stem = output_name(lean_file)
     return {
         "trace": BUILD / f"{stem}.trace.json",
         "explanations": BUILD / f"{stem}.explanations.json",

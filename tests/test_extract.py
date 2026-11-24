@@ -144,3 +144,13 @@ def test_failed_import_is_reported_as_such_and_not_as_what_follows_from_it(tmp_p
     file = in_project(tmp_path, monkeypatch, ran)
     with pytest.raises(extract.ExtractError, match="could not load what this file imports.*\n.*My.Other does not exist"):
         extract.extract(file, tmp_path / "out" / "File.trace.json")
+
+
+def test_command_line_keeps_same_named_files_of_a_project_apart(tmp_path):
+    from prooflens.__main__ import output_name
+
+    write(tmp_path / "Proj" / "lakefile.toml", 'name = "proj"\n')
+    one = write(tmp_path / "Proj" / "Algebra" / "Basic.lean", "")
+    two = write(tmp_path / "Proj" / "Order" / "Basic.lean", "")
+    assert (output_name(one), output_name(two)) == ("Proj.Algebra.Basic", "Proj.Order.Basic")
+    assert output_name(write(tmp_path / "Loose" / "Basic.lean", "")) == "Basic"  # as before
