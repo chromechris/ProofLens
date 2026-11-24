@@ -32,7 +32,7 @@ from pathlib import Path
 from .backends import AnswerError, BackendError
 from .model import Document, Node, Theorem, quoted_traps
 
-PROMPT_VERSION = "10"
+PROMPT_VERSION = "11"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
 MAX_ITEM_CHARS = 1500  # a sentence or two, even with long formulas
@@ -57,6 +57,8 @@ only Lean's name for a goal. It does not say that some variable is zero or a suc
 the goal is about is the claim given for it.
 - "(inside the step of line k)": the line is one of the steps written inside the step of \
 line k, for example the proof of a fact that line k adds.
+- "the step names the known fact h : F": the author's step refers to the fact F by the name \
+h, and F is what h says at that point. The line does not say how the step uses F.
 - Text between backticks is Lean notation for a formula or a name.
 - A name with a prime, such as n', is a variable of its own. It is not n.
 """
@@ -463,6 +465,9 @@ def _leaked_labels(sh: Sheet, text: str, maths: list[str]) -> list[str]:
     return sorted(found)
 
 
+_NUMBER_SETS = {"ℕ": "N", "ℤ": "Z", "ℚ": "Q", "ℝ": "R", "ℂ": "C", "Nat": "N", "Int": "Z", "Real": "R"}
+
+
 def _spaced(code: str) -> str:
     return " ".join(code.split())
 
@@ -586,6 +591,28 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
         found.append("It says that something suffices or that the claim reduces to something. None "
                      "of these lines puts a new claim in place of the old one: they say what is "
                      "proved. Say that, for example \"first, A is proved\".")
+    # A step that changes a known fact and leaves the claim alone, told as changing the claim:
+    # the altered fact then reads as what remains to be proved.
+    if about and all("the claim is unchanged" in sh.lines[n - 1]["text"] for n in about) \
+            and not any(mark in sh.lines[n - 1]["text"].lower() for n in about for mark in changes_claim) \
+            and re.search(
+            r"\b(?:simplif\w*|reduc\w*|chang\w*|transform\w*|rewrit\w*|turn\w*)\s+the\s+(?:claim|goal)\b|"
+            r"\b(?:claim|goal)\b[^.$]{0,30}\b(?:becomes?|is now|turns? into|simplifies|reduces)\b", text, re.I):
+        found.append("It says the claim changes. In these lines the claim is unchanged: what changes "
+                     "is a known fact. Say that the known fact now reads as the line gives it.")
+    # A variable given another kind of number than the line gives it: `R : NNReal` told as
+    # a real number, `k : ℤ` as a natural number.
+    declared = {}
+    for code in re.findall(r"`([^`]+)`", " ".join(sh.shown[n - 1] for n in lines)):
+        typed = re.fullmatch(r"((?:[^\s:()]+ )+): (\S+)(?: := .*)?", code)
+        if typed:
+            declared.update({name: typed.group(2) for name in typed.group(1).split()})
+    for name, letter in re.findall(r"(?<![A-Za-z\\])([A-Za-z]\w*'?)\s*(?::|\\in)\s*\\mathbb\{([A-Z])\}", " ".join(maths)):
+        kind = declared.get(name)
+        if kind and _NUMBER_SETS.get(kind, "") != letter:
+            found.append(f"It gives {name} as an element of $\\mathbb{{{letter}}}$. The line has "
+                         f"`{name} : {kind}`: keep that kind of number.")
+            break
     # The same where the formula said to "suffice" is the very claim the lines prove, as
     # when one block of a term proof is introduced by "it suffices to prove A".
     proved = {_skeleton(c) for n in about for c in re.findall(
@@ -849,6 +876,8 @@ def _fix_latex(text: str, audience: str | None = None) -> str:
     text = _MATH_RE.sub(lambda m: _remainders(m.group(0)), text)
     # "\text{in}" for membership displays as the letters "in" run into their neighbours.
     text = _MATH_RE.sub(lambda m: re.sub(r"\\text\{in ?\}", r"\\in ", m.group(0)), text)
+    # "\text{equiv}" for a congruence displays as the word, not the sign.
+    text = _MATH_RE.sub(lambda m: re.sub(r"\\text\{\s*\\?equiv\s*\}", r" \\equiv ", m.group(0)), text)
     text = _MATH_RE.sub(lambda m: _exponents(m.group(0)), text)
     # Lean's `n % 3`, carried over as "n \% 3": write it as a remainder.
     text = _MATH_RE.sub(lambda m: re.sub(r"\\%(?=\s*[\w(\\])", r"\\bmod", m.group(0)), text)

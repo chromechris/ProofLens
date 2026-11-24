@@ -139,8 +139,8 @@ def test_exact_reading_is_assembled_from_the_effects():
         (0, "constructor", "Splits this into 2 goals, each to be proved separately: "
                            "(1) case left: replaces the claim `q ∧ p` by `q`; "
                            "(2) case right: replaces the claim `q ∧ p` by `p`."),
-        (0, "exact h.2", "Case `left`: finishes the proof of `q`."),
-        (0, "exact h.1", "Case `right`: finishes the proof of `p`."),
+        (0, "exact h.2", "Case `left`: finishes the proof of `q`; the step names the known fact `h : p ∧ q`."),
+        (0, "exact h.1", "Case `right`: finishes the proof of `p`; the step names the known fact `h : p ∧ q`."),
     ]
     # Every line cites a real step, and every step of the sub-proof is cited.
     for t in load().theorems + load_mathlib().theorems:
@@ -465,3 +465,76 @@ def test_step_that_uses_the_theorem_itself_is_said_to():
     # A step that does not name the theorem says nothing of the kind.
     (other,) = induction_doc().theorems
     assert not any("recursive" in text for _, _, text in reading(other.root))
+
+
+def test_facts_a_step_names_are_given_as_they_stand_at_that_point():
+    from prooflens.model import named_facts
+
+    known = goal("g", "n = m", ("n", "Nat", False), ("hn", "1 < m", True), ("h", "n ! = m !", True),
+                 ("hnm", "m ! < m !", True), ("old._@.x", "0 < n", True))
+
+    def names(text):
+        return [f["name"] for f in named_facts(text, known)]
+
+    # In the order the text names them, once each; `h.symm` names `h`; a variable is not a fact.
+    assert names("exact absurd (h.symm ▸ hnm) (lt_irrefl n) <| hn.le.trans h.le") == ["h", "hnm", "hn"]
+    assert names("cases lt_irrefl _ hnm") == ["hnm"]
+    # A name the step itself brings in is the new one, even where a fact of that name was known.
+    assert names("intro h hn") == []
+    assert names("refine ⟨fun h => ?_, fun hn => foo hn hnm⟩") == ["hnm"]
+    assert names("obtain ⟨k, hn⟩ := bar h") == ["h"]
+    assert names("have hn : 0 < m := lt_trans zero_lt_one hn") == []  # which `hn` is meant cannot be told
+    assert names("rcases h with hn | hnm") == ["h"]
+    assert names("simp") == []
+
+    # The line gives each fact with what it says at that point of the proof.
+    from handmade import stale_fact_doc
+
+    (thm,) = stale_fact_doc().theorems
+    lines = {lean: text for _, lean, text in reading(thm.root)}
+    assert lines["rw [h] at hnm"] == (
+        "Changes the known fact `hnm` from `n ! < m !` to `m ! < m !`; the claim is unchanged; "
+        "the step names the known fact `h : n ! = m !`.")
+    assert lines["cases lt_irrefl _ hnm"] == (
+        "Finishes the proof of `n = m`; the step names the known fact `hnm : m ! < m !`.")
+    # A rule of a rewrite that is itself a known fact is said to be that fact.
+    even = {lean: text for _, lean, text in reading(load().theorems[2].root)}  # even_add_even
+    assert even["hm"].endswith("; the rule is the known fact `hm : a = 2 * m`.")
+
+
+def test_steps_inside_a_step_are_not_taken_for_the_proof_of_all_it_adds():
+    thm = by_name(load_imo(), "imo1964_q1a")
+    lines = {lean: text for _, lean, text in reading(thm.root)}
+    # `decide` proves the condition `0 < 3` of the lemma, not the fact `t < 3` that the step adds.
+    assert lines["have : t < 3 := Nat.mod_lt _ (by decide)"] == (
+        "Adds the known fact `this : t < 3`; the claim is unchanged. The steps inside it prove only "
+        "`0 < 3`, which the step needs on the way:")
+    assert lines["decide"] == "Proves `0 < 3` outright; Lean records no intermediate steps for it."
+    # The rules of a rewrite work on the step's own goal: nothing to add there.
+    sub = next(n for n in thm.subproofs() if n.head.startswith("_ ↔ 3 ∣ n"))
+    assert reading(sub)[1][2].endswith("The steps inside it:")
+
+
+def test_variable_a_case_brings_in_is_new_even_under_an_old_name():
+    from prooflens.model import case_patterns
+
+    assert case_patterns("induction xs with\n  | nil => simp\n  | cons x xs ih =>\n    simp") == {
+        "nil": set(), "cons": {"x", "xs", "ih"}}
+    assert case_patterns("case succ k _ => omega") == {"succ": {"k"}}
+    # length_append': `| cons x xs ih =>` brings in a new `xs`, the tail of the list.
+    thm = load().theorems[4]
+    cons = thm.nodes()["t4.1.2"]
+    opening = texts(cons, thm.root.opening_goal())[0]
+    assert "`x : Nat`, `xs : List Nat`, `ih : " in opening
+    assert "The `xs` here is a new variable, brought in by this case; it is not the earlier `xs`." in opening
+    assert "No longer available" not in opening  # the old `xs` is not listed a second time as gone
+    # A fact that Lean merely re-creates under its old name is still not announced as new.
+    assert not any("new variable" in text for t in load().theorems[:4] for _, _, text in reading(t.root))
+
+
+def test_facts_named_after_a_nested_block_are_listed_too():
+    thm = by_name(load_imo(), "imo1964_q1b")
+    lines = {lean: text for _, lean, text in reading(thm.root)}
+    # `have H : ... := calc ... := by ...` goes on to `_ ≡ 0 [MOD 7] := h.modEq_zero_nat`.
+    line = next(text for lean, text in lines.items() if lean.startswith("have H :"))
+    assert "; the step names the known fact `h : 7 ∣ 2 ^ n + 1` (its steps are set out separately below)." in line

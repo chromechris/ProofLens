@@ -55,13 +55,13 @@ def induction_doc(on: str = "h"):
 def limit_doc():
     """A proof that a sequence tends to infinity, with a fact about convergence to 0 at hand."""
     source = ("theorem t (r : ℝ) (h : Tendsto (fun n => r ^ n) atTop (𝓝 0)) :\n"
-              "    Tendsto (fun n => |r| ^ n) atTop atTop := by\n  exact foo h\n")
+              "    Tendsto (fun n => |r| ^ n) atTop atTop := by\n  exact grows r\n")
     proof = source[source.index("by\n"):].rstrip()
     start = goal("g0", "Tendsto (fun n => |r| ^ n) atTop atTop", ("r", "ℝ", False),
                  ("h", "Tendsto (fun n => r ^ n) atTop (𝓝 0)", True))
     return _document(source, proof, [
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
-        (0, "Lean.Parser.Tactic.exact", "exact foo h", [start], []),
+        (0, "Lean.Parser.Tactic.exact", "exact grows r", [start], []),
     ])
 
 
@@ -105,4 +105,19 @@ def recursive_doc():
     return _document(source, proof, [
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
         (0, "Lean.Parser.Tactic.exact", "exact step_up (t k)", [start], []),
+    ])
+
+
+def stale_fact_doc():
+    """A fact that is rewritten and then used: `hnm` no longer says what it said at first."""
+    source = ("theorem t (n m : Nat) (h : n ! = m !) (hnm : n ! < m !) : n = m := by\n"
+              "  rw [h] at hnm\n  cases lt_irrefl _ hnm\n")
+    proof = source[source.index("by\n"):].rstrip()
+    context = [("n", "Nat", False), ("m", "Nat", False), ("h", "n ! = m !", True)]
+    start = goal("g0", "n = m", *context, ("hnm", "n ! < m !", True))
+    after = goal("g1", "n = m", *context, ("hnm", "m ! < m !", True))
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.rwSeq", "rw [h] at hnm", [start], [after]),
+        (0, "Lean.Parser.Tactic.cases", "cases lt_irrefl _ hnm", [after], []),
     ])

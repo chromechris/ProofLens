@@ -211,6 +211,38 @@ class Node:
                 return _delta(acted[0], main[0], backward_note=True) + "; " + left
         return self._describe(acted, produced)
 
+    def own_text(self) -> str:
+        """The author's text for this step without the tactic steps nested in it, which
+        have lines of their own. (The rules of a rewrite stay: they are the step.)"""
+        text = self.text
+        for k in self.children:
+            if k.lean_kind != PART_KIND and k.text:
+                text = text.replace(k.text, " ", 1)
+        return text
+
+    def inner_goal_note(self) -> str:
+        """For a step with tactic steps written inside its own text: what those prove, where
+        that is one goal other than the step's own. In `have : t < 3 := Nat.mod_lt _ (by decide)`
+        the `decide` proves `0 < 3`, which the step needs, and not `t < 3`, which it adds."""
+        own = {g["id"] for g in self.goals_before}
+        made = {g["id"] for k in self.children if not k.no_change and k.goals_before for g in k.focus()[1]}
+        starts = {}
+        for k in self.children:
+            first = (k.focus()[0] if k.goals_before else [])[:1]
+            for g in first:
+                if g["id"] not in own and g["id"] not in made:
+                    starts[g["id"]] = g
+        if len(starts) != 1 or self.no_change or not self.goals_before:
+            return ""
+        (inner,) = starts.values()
+        acted, produced, _ = self.focus()
+        added = {_one_line(h["type"]) for g in produced[:1] for h in _compare(acted[0]["hyps"], g["hyps"])[0]
+                 if h.get("isProp")} if acted else set()
+        claim = _one_line(inner["target"])
+        if claim in added:
+            return "prove that fact"
+        return f"prove only `{claim}`, which the step needs on the way"
+
     def side_goals(self) -> list[dict]:
         """Goals this step produced that are side conditions of a rewrite rule. Lean's `rw`
         puts the rewritten goal first and the hypotheses of the rule it used after it."""
@@ -375,17 +407,38 @@ class Node:
             if c.own_use:
                 body += (f"; `{c.own_use}` here is the theorem being proved itself, used on other "
                          "values (a recursive use)")
+            # The facts the author's text refers to by name, as they stand at this point: a
+            # fact may have been rewritten since it was introduced (`hnm : n < m`, by now
+            # `hnm : m ! < m !`), and a reader who does not see that tells the step wrongly.
+            source = outer if c.synthetic else (c.focus()[0] or c.goals_before or [None])[0]
+            facts = [] if source is None or c.kind != "step" else [
+                f for f in named_facts(c.own_text(), source)
+                if f"`{_shown(f['name'])}`" not in body and f"`{_shown(f['name'])} : " not in body]
+            if facts:
+                listed = ", ".join(f"`{_shown(f['name'])} : {_one_line(f['type'])}`"
+                                   for f in facts[:MAX_FACTS_NAMED])
+                more = f" and {len(facts) - MAX_FACTS_NAMED} more" if len(facts) > MAX_FACTS_NAMED else ""
+                if c.rule_of_rewrite and c.text.strip().removeprefix("←").strip(" ,") == facts[0]["name"]:
+                    body += f"; the rule is the known fact {listed}"  # `rw [hm]`: the rule is `hm` itself
+                else:
+                    body += (f"; the {'link' if c.synthetic else 'step'} names the known fact"
+                             f"{'s' if len(facts) > 1 else ''} {listed}{more}")
             if c.is_subproof:
-                body += " (its steps are set out separately below)"
+                body += (" (the steps of every run are set out together, separately below)"
+                         if len(c.runs) > 1 else " (its steps are set out separately below)")
             if not prefix:
                 body = body[:1].upper() + body[1:]
             nested = bool(c.children) and not c.is_subproof
             # Say that the indented lines are inside this step, not further steps after it.
             said = prefix + body + "."
             notes = _notes(said, self.traps, noted)  # last, so that "it" still reads as the step
-            items.append({"lean": lean, "steps": [c.id], "depth": depth,
-                          "text": said + (" The steps inside it" + (" follow." if notes else ":")
-                                          if nested else "") + notes})
+            inside = ""
+            if nested:
+                proves = "" if c.synthetic else c.inner_goal_note()
+                inside = " The steps inside it" + (
+                    f" {proves}{'; they follow.' if notes else ':'}" if proves
+                    else (" follow." if notes else ":"))
+            items.append({"lean": lean, "steps": [c.id], "depth": depth, "text": said + inside + notes})
             if nested:
                 c._exact_steps(items, depth + 1, goal or outer, told, base, noted)
             if not c.synthetic and not c.no_change:
@@ -423,6 +476,45 @@ class Node:
 
 def _one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+MAX_FACTS_NAMED = 6
+# Tactics whose whole text introduces names, and those that introduce names before `:=`
+# or after `with`.
+_ONLY_INTRODUCE = {"intro", "intros", "rintro", "ext", "funext", "by_contra", "by_contra!", "push_neg"}
+_INTRODUCE_BEFORE_ASSIGN = {"have", "replace", "obtain", "set", "let", "suffices", "rsuffices", "choose"}
+_INTRODUCE_AFTER_WITH = {"rcases", "cases", "induction", "by_cases", "match", "generalize"}
+
+
+def _introduced(text: str) -> set[str]:
+    """Names a step's own text brings in. Where such a name is also the name of a fact
+    known before, the text means the new one."""
+    names = set()
+    for binders in re.findall(r"(?:\bfun|λ)\s+([^=↦]*)(?:=>|↦)", text):
+        names.update(_NAME_RE.findall(binders))
+    word = _first_word(text)
+    if word in _ONLY_INTRODUCE:
+        names.update(_NAME_RE.findall(text))
+    elif word in _INTRODUCE_BEFORE_ASSIGN:
+        names.update(_NAME_RE.findall(text.split(":=")[0]))
+    elif word in _INTRODUCE_AFTER_WITH:
+        names.update(_NAME_RE.findall(text.partition(" with")[2]))
+        if word == "by_cases":
+            names.update(_NAME_RE.findall(text.split(":")[0]))
+    return names
+
+
+def named_facts(text: str, goal: dict) -> list[dict]:
+    """The known facts of `goal` that the text of a step refers to by name, in the order
+    it names them. `h.2` and `h.symm` name `h`."""
+    facts = {h["name"]: h for h in goal["hyps"] if h.get("isProp") and "✝" not in h["name"]}
+    introduced = _introduced(text)
+    found: list[dict] = []
+    for token in _NAME_RE.findall(text):
+        name = token.split(".")[0]
+        if name in facts and name not in introduced and facts[name] not in found:
+            found.append(facts[name])
+    return found
 
 
 _INDUCTION_RE = re.compile(r"induction'?\s+([A-Za-z_][\w'!?]*)(?=\s|$)")
@@ -640,9 +732,11 @@ def _hyp_id(h: dict):
     return h.get("fvar") or (h["name"], _one_line(h["type"]))
 
 
-def _compare(before: list[dict], after: list[dict]) -> tuple[list[dict], list[dict], list[tuple[str, str]]]:
+def _compare(before: list[dict], after: list[dict],
+             bound: tuple = ()) -> tuple[list[dict], list[dict], list[tuple[str, str]]]:
     """(hypotheses new in `after`, hypotheses of `before` that are gone or altered,
-    (old name, new name) of those still there but shown under another name)."""
+    (old name, new name) of those still there but shown under another name).
+    `bound`: names that the case `after` belongs to brings in itself (`| cons x xs ih =>`)."""
     def same(a: dict, b: dict) -> bool:
         return _one_line(a["type"]) == _one_line(b["type"])
 
@@ -658,16 +752,36 @@ def _compare(before: list[dict], after: list[dict]) -> tuple[list[dict], list[di
             renamed.append((was["name"], h["name"]))
     # Lean re-creates hypotheses it did not really touch (`rw ... at h` re-introduces
     # everything listed after `h`), under a new identity but the same name and type.
-    # Those are the same hypothesis to a reader. The price: a genuinely new variable
-    # that takes the name and type of one that just went away is not told apart.
+    # Those are the same hypothesis to a reader. Not so a name that the case itself brings
+    # in: the `xs` of `| cons x xs ih =>` is a new list, whatever was called `xs` before.
     new = []
     for h in unmatched:
-        key = next((k for k, o in old.items() if k not in kept and o["name"] == h["name"] and same(o, h)), None)
+        key = None if h["name"] in bound else next(
+            (k for k, o in old.items() if k not in kept and o["name"] == h["name"] and same(o, h)), None)
         if key is None:
             new.append(h)
         else:
             kept.add(key)
     return new, [h for key, h in old.items() if key not in kept], renamed
+
+
+def _new_under_old_name(names: list[str]) -> str:
+    listed = ", ".join(f"`{_shown(n)}`" for n in names)
+    if len(names) == 1:
+        return f"The {listed} here is a new variable, brought in by this case; it is not the earlier {listed}"
+    return f"The {listed} here are new variables, brought in by this case; they are not the earlier ones"
+
+
+_CASE_PATTERN_RE = re.compile(r"(?:\|\s*|\bcase\s+)@?([A-Za-z_][\w.']*)((?:\s+(?:[A-Za-z_][\w']*|_))*)\s*=>")
+
+
+def case_patterns(source: str) -> dict[str, set[str]]:
+    """For each case name written in a proof (`| cons x xs ih =>`, `case succ k ih =>`):
+    the names that case brings in."""
+    found: dict[str, set[str]] = {}
+    for tag, names in _CASE_PATTERN_RE.findall(source):
+        found.setdefault(tag.split(".")[-1], set()).update(n for n in names.split() if n != "_")
+    return found
 
 
 def _renamed(pairs: list[tuple[str, str]]) -> str:
@@ -706,8 +820,12 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ") ->
         given = _context(goal["hyps"])
         text += f"Given {given}. " if given else ""
     else:
-        new, gone, renamed = _compare(outer["hyps"], goal["hyps"])
+        bound = tuple(goal.get("bound", ()))
+        new, gone, renamed = _compare(outer["hyps"], goal["hyps"], bound)
+        again = [h["name"] for h in new if h["name"] in bound and any(g["name"] == h["name"] for g in gone)]
+        gone = [g for g in gone if g["name"] not in again]
         text += f"{new_label}{_context(new)}. " if new else ""
+        text += _new_under_old_name(again) + ". " if again else ""
         text += f"No longer available: {_context(gone)}. " if gone else ""
         text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
     return text + f"To prove: `{_one_line(goal['target'])}`."
@@ -715,12 +833,17 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ") ->
 
 def _delta(before: dict, after: dict, backward_note: bool) -> str:
     """Describe how one goal differs from the goal it came from."""
-    new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"])
+    bound = tuple(after.get("bound", ()))
+    new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"], bound)
     # Facts of the old goal that are absent or altered in the new one, by name.
     gone = {h["name"]: _one_line(h["type"]) for h in lost}
     phrases = []
     fresh = []
+    again = []
     for h in new_hyps:
+        if h["name"] in gone and h["name"] in bound:
+            again.append(h["name"])  # the case's own variable, under the name of one that is gone
+            del gone[h["name"]]
         if h["name"] not in gone:  # also the second of two new hypotheses sharing a name
             fresh.append(h)
             continue
@@ -732,6 +855,8 @@ def _delta(before: dict, after: dict, backward_note: bool) -> str:
     facts = [f"`{_shown(h['name'])} : {_one_line(h['type'])}`" for h in fresh if h.get("isProp")]
     if objects:
         phrases.append("introduces " + ", ".join(f"`{name}`" for name in objects))
+    if again:
+        phrases.append(_new_under_old_name(again)[0].lower() + _new_under_old_name(again)[1:])
     if facts:
         phrases.append("adds the known fact" + ("s " if len(facts) > 1 else " ") + ", ".join(facts))
     if gone:
@@ -1070,8 +1195,12 @@ def build_document(trace: dict, source_text: str) -> Document:
             _drop_redundant_subproofs(root)
             root.label = "proof"
             table = _trap_table(root)
+            patterns = case_patterns(src.slice(start, end))
             for node in root.walk():
                 node.traps = table
+                for g in node.goals_before + node.goals_after:
+                    if g.get("tag"):
+                        g["bound"] = sorted(patterns.get(g["tag"].split(".")[-1], ()))
             statement = _statement(src.slice(start, body or root.start))
         elif status == "verified":
             status = "term"

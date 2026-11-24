@@ -36,8 +36,9 @@ def test_the_model_is_shown_the_exact_reading_line_by_line():
     assert "⊢" not in text  # no raw goals: the lines carry what the goals show
     # Lean's goal labels are presented as labels, not as descriptions of a case.
     assert "(1) the goal labelled left: replaces the claim" in text
-    assert "4. [step: exact h.2] The goal Lean labels `left`: finishes the proof of `q`." in text
-    assert thm.root.exact()[3]["text"] == "Case `left`: finishes the proof of `q`."  # the page's wording
+    assert ("4. [step: exact h.2] The goal Lean labels `left`: finishes the proof of `q`; "
+            "the step names the known fact `h : p ∧ q`.") in text
+    assert thm.root.exact()[3]["text"].startswith("Case `left`: finishes the proof of `q`;")  # the page's wording
 
     doc = load()
     nested = sheet(doc.theorems[4], doc.theorems[4].nodes()["t4.1.2"], doc.consts).text  # the cons case
@@ -315,7 +316,7 @@ def test_sentence_that_fails_twice_is_replaced_by_the_exact_lines():
     # No sentence in doubt reaches the page: Lean's own lines stand in for it.
     assert [(it["exact"], it["lean"], it["lines"]) for it in rest] == [
         (True, "constructor", [2]), (True, "exact h.2", [3]), (True, "exact h.1", [4])]
-    assert rest[1]["text"] == "Case `left`: finishes the proof of `q`."
+    assert rest[1]["text"] == "Case `left`: finishes the proof of `q`; the step names the known fact `h : p ∧ q`."
     assert findings == [{"item": n, "problem": "vague", "source": "model"} for n in (2, 3, 4)]
 
 
@@ -574,3 +575,20 @@ def test_step_quoted_under_another_tactics_name_is_reported():
     wrong = [p for _, p in problems(doc, thm, "lean_learner", [
         item("The tactic `rww [← Nat.add_assoc, ih]` rewrites the claim.", 5)]) if "No item" not in p]
     assert len(wrong) == 1 and "is written with `rw`, not `rww`" in wrong[0]
+
+
+def test_changed_fact_may_not_be_told_as_a_changed_claim_nor_a_number_given_another_kind():
+    from handmade import stale_fact_doc
+
+    doc = stale_fact_doc()  # line 2: `rw [h] at hnm` changes the fact hnm; the claim is unchanged
+    (thm,) = doc.theorems
+
+    def found(text, line=2, reader="lean_learner"):
+        return " ".join(p for _, p in problems(doc, thm, reader, [item(text, line)]) if "No item" not in p)
+
+    assert "the claim is unchanged" in found("Rewriting with `h` simplifies the claim to $m! < m!$.")
+    assert "the claim is unchanged" in found("After this the goal becomes $m! < m!$.")
+    assert found("Rewriting with `h` changes the fact `hnm` to $m! < m!$; the claim stays $n = m$.") == ""
+    # Line 1 gives `n m : Nat`.
+    assert "keep that kind of number" in found("Given $n : \\mathbb{R}$ and $m \\in \\mathbb{N}$, we show $n = m$.", 1)
+    assert "keep that kind of number" not in found("Given $n, m \\in \\mathbb{N}$ we show $n = m$.", 1)

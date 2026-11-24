@@ -43,7 +43,9 @@ ProofLens therefore never explains the source text directly. Instead:
    - by fixed rules, with no model involved: a line that works backwards is
      not told as an established fact; a link of a `calc` chain is not told as
      the claim being reduced, nor is a claim that the lines simply prove said
-     to be what something "reduces to"; a function that tends to infinity is not said
+     to be what something "reduces to", nor a changed fact told as a changed
+     claim; a variable keeps the kind of number the line gives it (`R : NNReal`
+     is not made a real number); a function that tends to infinity is not said
      to converge; an induction on a known fact is not told as an induction on
      a variable; a variable that is fixed in the lines is not given a "for
      all"; no number appears that the sub-proof does not contain; a variable
@@ -118,6 +120,15 @@ Ollama. What it is and is not:
 - A step that names the theorem being proved is said to use the theorem
   itself on other values (a recursive use). Told without that, such a step
   reads as an appeal to some unrelated fact.
+- A line lists the known facts its step refers to by name, each as it stands
+  at that point: "the step names the known fact `hnm : m ! < m !`". A fact
+  may have been rewritten since it was introduced, and a reader (or a model)
+  who goes by its first form tells the step wrongly. The line says only that
+  the step names the fact, since the goals do not show how it is used.
+- Where tactic steps are written inside a step's own text, the line says what
+  they prove when that is not the step's own goal: in
+  `have : t < 3 := Nat.mod_lt _ (by decide)` the `decide` proves `0 < 3`, a
+  condition of the lemma, and not `t < 3`.
 - It does not say why a step works or why the author chose it, and for
   automation (`simp`, `linarith`, …) it says only what was proved.
 - Its rules are deliberately cautious. A hypothesis that disappears is reported
@@ -131,19 +142,26 @@ Ollama. What it is and is not:
   false line, four imprecise ones, three of which led to fixes; see "Tried on
   real proofs"). What was added to it later was audited as it was added: the
   259 lines of the proofs concerned, in three rounds, with no false line and
-  one loose phrase, since tightened. The other real proofs' lines have not
-  been audited again since the first time. A tactic the rules have not met
-  could still be described clumsily or incompletely.
-- One known imprecision remains. Lean quietly re-creates hypotheses it did not
-  really change, so hypotheses are matched by Lean's identity for them first
-  and by name and type second. A genuinely new variable that takes the name
-  and type of one that has just gone away (the `n` of an induction case
-  `| mul m n hm hn` replacing the theorem's `n`) is therefore not announced
-  as new.
-- What it leaves out can still surprise a reader. It does not say that
-  `apply lemma h1 h2` used `h1` and `h2`, that Lean renamed a bound variable,
-  or that `Even n` was unfolded to `n = k + k`; it only shows the goals that
-  resulted.
+  one loose phrase, since tightened. Then, with the facts a step names and
+  the other additions in it, the whole of it was audited once more: all 389
+  lines of the 36 proofs, no false line, three imprecise ones (two were a
+  case's own variable passing for an earlier one of the same name, now
+  announced; one a named fact left out, now listed). The 88 lines of the
+  proofs those fixes changed were audited again: no false line. A tactic
+  the rules have not met could still be described clumsily or incompletely.
+- Lean quietly re-creates hypotheses it did not really change, so hypotheses
+  are matched by Lean's identity for them first and by name and type second.
+  A variable that a case brings in under the name and type of one that has
+  just gone away (the `n` of `| mul m n hm hn`, the `xs` of
+  `| cons x xs ih`) would pass for the old one by that rule. The names a
+  case brings in are therefore read off its pattern in the source, and such
+  a variable is announced: "The `xs` here is a new variable, brought in by
+  this case; it is not the earlier `xs`." A name brought in some other way
+  under an old name and type (by `intro`, say) is still not told apart.
+- What it leaves out can still surprise a reader. It says that
+  `apply lemma h1 h2` names `h1` and `h2`, but not what the lemma made of
+  them; it does not say that Lean renamed a bound variable, or that `Even n`
+  was unfolded to `n = k + k`. It only shows the goals that resulted.
 
 ### Measured accuracy
 
@@ -160,7 +178,8 @@ attached to the wrong step, or Lean jargon shown to a non-Lean reader.
 | `gemma4:12b`, with effect lines | 12 of 12 | 195 | 3 | 0 | 32 |
 | `gemma4:12b`, effect lines plus the automation rule | 12 of 12 | 190 | 3 | 4 | 31 |
 | `gemma4:12b`, restating the Exact reading, every sentence checked | 12 of 12 | 185 | 1 | 20 | not timed separately |
-| `gemma4:12b`, the same with the rules added since (current) | 12 of 12 | 186 | 1 | 16 | 117 (average over all 36 proofs) |
+| `gemma4:12b`, the same with the rules added since | 12 of 12 | 186 | 1 | 16 | 117 (average over all 36 proofs) |
+| `gemma4:12b`, with the Exact reading's later additions (current) | 12 of 12 | 186 | 0 | 7 | 140 (average over all 36 proofs) |
 
 The first four rows are the earlier design, in which the model explained each
 proof from Lean's trace. What they show, and what the last row adds:
@@ -359,10 +378,38 @@ them two or three times as rules were added, and audited after each time.
   counted 15 uses of a Lean definition's name (`mersenne(k + 1)`) as
   imprecise where the others counted none.
 
+**Then the facts a step names.** The wrong sentences that kept coming back
+were about steps such as `cases lt_irrefl _ hnm`, where the line said only
+"finishes the proof" and the model made up how, often from what `hnm` had
+said several steps earlier. The Exact line now lists the facts a step names,
+each as it stands at that point, and says what tactic steps written inside a
+step prove when that is not the step's own goal. That changes most lines, so
+all 36 proofs were explained again (84 minutes) and audited again, the Exact
+reading and the sentences both.
+
+- Sentences on the 24 real proofs in that run: 595, of which 7 wrong and 76
+  imprecise. On the twelve samples: 185, none wrong, 6 imprecise.
+- None of the 7 was of the kind aimed at: no finding in this run has a step
+  explained from an outdated fact, and the side condition that had been told
+  wrongly three times was told rightly. The 7 were other things: a block run
+  on two goals told as proving one here and one elsewhere (twice), a changed
+  fact told as a changed claim, a variable given the wrong kind of number,
+  a goal still open told as secured, and two in one proof about a sum.
+- Four of the 7 (the first three kinds) were then dealt with, two kinds by
+  rules and one by a clearer line ("the steps of every run are set out
+  together"), and the seven proofs concerned were explained and audited
+  again: all four gone.
+  As the readings now stand: 595 sentences, 3 wrong (0.5%), 77 imprecise,
+  and 125 exact lines in place of a sentence. For the third time running
+  the count is 3, and for the third time they are not the same three.
+
 So for real proofs, as things stand: about one model-written sentence in 200
 was found wrong in the latest audits, against one in 27 in the first run, and
-nothing on the page marks which. Take the latest figure as one run of a model
-whose output varies. Each fix so far has removed one kind of misreading that
+nothing on the page marks which. That figure has now stayed where it is
+through three rounds of fixes, each of which did remove the errors it aimed
+at: with this model and this design it looks like the level to expect, not
+one more fix away from zero. Take it as the result of audits by AI models
+that do not always agree, on a model whose output varies. Each fix so far has removed one kind of misreading that
 an audit had found; the kinds not yet met on these 24 proofs are still to be
 expected on others. Read the three
 model-written readings as a guide to what a proof is doing, click a sentence
