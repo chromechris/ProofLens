@@ -552,3 +552,105 @@ def test_division_by_zero_is_said_to_have_a_value_in_lean():
     # Once in a part, like the other notes on arithmetic.
     noted = set()
     assert said in _notes("`2 / ↑0 = 0`", {}, noted) and _notes("`3 / ↑0 = 0`", {}, noted) == ""
+
+
+def test_hypothesis_restated_inside_its_case_is_changed_and_not_new():
+    from handmade import restated_hypothesis_doc
+
+    (thm,) = restated_hypothesis_doc().theorems
+    lines = [text for sub in thm.subproofs() for _, _, text in reading(sub)]
+    restated = next(text for text in lines if "0 ≤ k + 1" in text and "ih" in text)
+    # `dsimp [P] at *` gives `ih` a new identity and statement. The case's pattern names `ih`,
+    # but this step does not enter the case: it is the same hypothesis, changed.
+    assert restated == ("Changes the known fact `ih` from `P k` to `0 ≤ k`; "
+                        "the claim becomes `0 ≤ k + 1`.")
+    assert not any("new variable" in text for text in lines)
+
+
+def test_mathlib_lemma_proved_by_tactics_is_not_taken_for_a_term():
+    from handmade import mathlib_lemma_doc
+
+    (thm,) = mathlib_lemma_doc().theorems
+    assert not thm.pieces and thm.statement == "lemma t (n : Nat) : n + 0 ≤ n"
+    assert thm.root.exact()[0]["text"] == "Given `n : Nat`. To prove: `n + 0 ≤ n`."
+    # A `lemma` that is a term with a tactic block inside it still is one.
+    (thm,) = mathlib_lemma_doc(as_term=True).theorems
+    assert thm.pieces and thm.root.exact()[0]["text"].startswith("This proof is written as a term")
+
+
+def patterns():
+    """tests/fixtures/Patterns.lean: steps met on proofs ProofLens had not been tried on."""
+    trace = json.loads((ROOT / "tests/fixtures/Patterns.trace.json").read_text(encoding="utf-8"))
+    doc = build_document(trace, (ROOT / "tests/fixtures/Patterns.lean").read_text(encoding="utf-8"))
+    def lines(thm):  # each part as the page shows it: stated against the proof's opening goal
+        base = thm.root.opening_goal()
+        return {it["lean"]: it["text"] for sub in thm.subproofs()
+                for it in sub.exact(None if sub is thm.root else base)}
+
+    return {thm.name: lines(thm) for thm in doc.theorems}
+
+
+def test_contraposition_is_not_told_as_a_fact_that_changed():
+    line = patterns()["pos_of_ne_zero'"]["contrapose! h"]
+    assert line == (
+        "Changes the known fact `h` from `x ≠ 0` to `x ≤ 0`; the claim becomes `x = 0`; this is a "
+        "contraposition: the new `h` is the negation of the earlier claim, in simplified form, and the "
+        "new claim is the negation of the earlier `h`, which is no longer known.")
+
+
+def test_rwa_says_which_known_fact_closes_what_its_rewrites_leave():
+    lines = patterns()["eq_of_add"]
+    assert lines["rwa [← hba, Nat.add_comm]"] == (
+        "This block as a whole proves `a = b`; after its rewrites what is left, `a + b = b`, is the known "
+        "fact `hab`, and `rwa` closes it with that; the step names the known fact `hba : b + a = a`. "
+        "The steps inside it:")
+    # The last rewrite alone ends on a claim that "suffices"; the line above says it was proved.
+    assert "it now suffices to prove the new claim" in lines["Nat.add_comm"]
+
+
+def test_variable_a_pattern_brings_in_under_the_name_of_the_one_it_replaces_is_new():
+    lines = patterns()
+    assert lines["two_le_double"]["rcases Nat.exists_eq_add_of_le hn with ⟨n, rfl⟩"] == (
+        "Changes the known fact `hn` from `2 ≤ n` to `2 ≤ 2 + n`; introduces `n : ℕ`; the `n` here is a "
+        "new variable, brought in by this step; it is not the earlier `n`; the claim becomes "
+        "`2 ≤ 2 + n + (2 + n)`.")
+    # `induction k with | succ k ih` after `intro k`: the proof's opening goal had no `k`,
+    # so only the goal the induction acted on shows that this `k` is another one.
+    succ = lines["le_self_add_all"][""]  # the goal-stating lines share the key ""; the last one is the case's
+    assert succ == ("Case `succ`. Besides what the proof started with: `k : ℕ`, `ih : ∀ (n : ℕ), k ≤ k + n`. "
+                    "The `k` here is a new variable, brought in by this case; it is not the earlier `k`. "
+                    "To prove: `∀ (n : ℕ), k + 1 ≤ k + 1 + n`.")
+    assert not any("new variable" in text for text in lines["le_succ_of_le'"].values())
+
+
+def test_term_a_calc_chain_starts_from_is_not_called_a_link():
+    lines = patterns()["le_succ_of_le'"]
+    assert lines["a"] == "The expression the calc chain starts from; there is nothing to prove for it."
+    assert lines["_ ≤ b := h"].startswith("One link of the calc chain, as the author wrote it")
+
+
+def test_calc_link_says_when_its_steps_prove_only_something_it_needs():
+    lines = patterns()["lt_add_pos'"]
+    # The block inside the link proves an argument of the lemma, `0 < b`, and not `a < a + b`.
+    assert lines["_ < a + b := Nat.lt_add_of_pos_right (by omega)"] == (
+        "One link of the calc chain, as the author wrote it; the steps written inside it prove only "
+        "`0 < b`, which the link needs on the way, and not the link itself. The steps inside it:")
+
+
+def test_definition_with_tactic_blocks_is_not_called_a_proof():
+    lines = patterns()["twoPos"]
+    assert lines[""] == "To prove: `0 < 2`."  # the block's own goal; before it, the notice:
+    trace = json.loads((ROOT / "tests/fixtures/Patterns.trace.json").read_text(encoding="utf-8"))
+    doc = build_document(trace, (ROOT / "tests/fixtures/Patterns.lean").read_text(encoding="utf-8"))
+    two_pos = next(thm for thm in doc.theorems if thm.name == "twoPos")
+    assert two_pos.pieces and two_pos.root.exact()[0]["text"].startswith("This is a definition, not a proof.")
+    # A theorem that is a term keeps the other notice.
+    term = next(thm for thm in load_imo().theorems if thm.pieces)
+    assert term.root.exact()[0]["text"].startswith("This proof is written as a term")
+
+
+def test_tactic_proof_after_open_in_keeps_its_name_and_is_not_taken_for_a_term():
+    # `open Nat in theorem succ_pos'' ... := by omega`: the command starts at `open`.
+    lines = patterns()
+    assert "succ_pos''" in lines and "example" not in lines
+    assert lines["succ_pos''"][""] == "Given `n : ℕ`. To prove: `0 < n.succ`."

@@ -21,15 +21,16 @@ def _span(source: str, text: str) -> dict:
     return {"line": l1, "col": c1, "endLine": l2, "endCol": c2}
 
 
-def _document(source: str, proof: str, tactics: list[tuple]) -> object:
-    """`tactics`: (parent index or None, kind, text in the source, goals before, goals after)."""
+def _document(source: str, proof: str, tactics: list[tuple], command: dict | None = None) -> object:
+    """`tactics`: (parent index or None, kind, text in the source, goals before, goals after).
+    `command`: what the extractor reports differently for this declaration, if anything."""
     trace = {"file": "T.lean", "lean": "4", "messages": [], "decls": [], "consts": {}, "tactics": [
         {"id": i, "cmd": 0, "parent": parent, "kind": kind, "pos": _span(source, text),
          "goalsBefore": list(before), "goalsAfter": list(after), "used": []}
         for i, (parent, kind, text, before, after) in enumerate(tactics)
     ], "commands": [{"index": 0, "kind": "Lean.Parser.Command.theorem", "name": "t",
                      "pos": _span(source, source.rstrip()), "body": _span(source, proof),
-                     "bodyKind": "Lean.Parser.Term.byTactic"}]}
+                     "bodyKind": "Lean.Parser.Term.byTactic", **(command or {})}]}
     return build_document(trace, source)
 
 
@@ -133,4 +134,55 @@ def cosine_doc(also_of_a_power: bool = False):
     return _document(source, proof, [
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
         (0, "Lean.Parser.Tactic.rwSeq", "rw [cos_sq]", [start], []),
+    ])
+
+
+def mathlib_lemma_doc(as_term: bool = False):
+    """Mathlib's `lemma` keyword, for which the extractor reports neither name nor body:
+    proved by one `by` block, or (as_term) by a term with a `by` block inside it."""
+    body = "le_of_eq (by simp)" if as_term else "by\n  simp"
+    source = f"lemma t (n : Nat) : n + 0 ≤ n := {body}\n"
+    block = source[source.index("by"):].rstrip().rstrip(")")
+    start = goal("g0", "n + 0 = n" if as_term else "n + 0 ≤ n", ("n", "Nat", False))
+    return _document(source, block, [
+        (None, "Lean.Parser.Term.byTactic", block, [start], []),
+        (0, "Lean.Parser.Tactic.simp", "simp", [start], []),
+    ], command={"kind": "lemma", "name": None, "body": None, "bodyKind": None})
+
+
+def restated_hypothesis_doc():
+    """Inside a case that brings in `ih`, a step restates `ih`: Lean gives it a new identity
+    and another statement, but it is the hypothesis already there."""
+    source = ("theorem t (n : Nat) : P n := by\n  induction n with\n  | zero => simp\n"
+              "  | succ k ih =>\n    dsimp [P] at *\n    omega\n")
+    proof = source[source.index("by\n"):].rstrip()
+    block = proof[proof.index("induction"):]
+    case = block[block.index("| succ"):]
+    start = goal("g0", "P n", ("n", "Nat", False))
+    zero = goal("g1", "P 0", tag="zero")
+
+    def succ(gid, fvar, known, claim):
+        made = goal(gid, claim, ("k", "Nat", False), ("ih", known, True), tag="succ")
+        made["hyps"][1]["fvar"] = fvar
+        return made
+
+    folded, unfolded = succ("g2", "f1", "P k", "P (k + 1)"), succ("g3", "f2", "0 ≤ k", "0 ≤ k + 1")
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.induction", block, [start], []),
+        (1, "Lean.Parser.Tactic.simp", "simp", [zero], []),
+        (1, "Lean.Parser.Tactic.inductionAlt", case, [folded], []),
+        (3, "Lean.Parser.Tactic.dsimp", "dsimp [P] at *", [folded], [unfolded]),
+        (3, "Lean.Parser.Tactic.omega", "omega", [unfolded], []),
+    ])
+
+
+def embedding_doc():
+    """A count of injective maps, with a long number: `↪` is not `→`, and every digit counts."""
+    source = "theorem t : ‖Fin 23 ↪ Fin 365‖ = 42200819302092359872395663 := by\n  decide\n"
+    proof = source[source.index("by\n"):].rstrip()
+    start = goal("g0", "‖Fin 23 ↪ Fin 365‖ = 42200819302092359872395663")
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.decide", "decide", [start], []),
     ])

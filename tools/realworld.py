@@ -11,6 +11,9 @@ Lean, the tree builder and the Exact reading make of them:
                                            #   --samples: the two sample files as well
                                            #   --share-gpu: wait while another program uses the card
     python tools/realworld.py --bundle     # write audit bundles for SELECTION
+    python tools/realworld.py --fresh ...  # the same stages for the second set of files, FRESH_FILES,
+                                           #   kept apart in build/fresh/ (see FRESH below)
+    python tools/realworld.py --fresh --pick   # which proof of each fresh file the rule selects
                                            # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
                                            #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
@@ -79,6 +82,44 @@ SELECTION = {
     "SpecificLimits_Basic": ["tendsto_pow_atTop_nhds_zero_iff", "sum_geometric_two_le"],
 }
 
+# A second set, chosen after every rule of the Exact reading and of the checks had been
+# written against the proofs above, to see what holds on proofs nobody tuned for. The
+# files were picked by subject before any of them was read by ProofLens: five from the
+# Archive, eight from the library, in areas the first set does not have. From each file
+# one proof is taken by a fixed rule (`pick`): the first one Lean accepts, in the order
+# of the file, that has between PICK_MIN and PICK_MAX tactic steps.
+FRESH_FILES = [
+    "Archive/Imo/Imo1977Q6.lean",
+    "Archive/Imo/Imo2020Q2.lean",
+    "Archive/Imo/Imo1975Q1.lean",
+    "Archive/Wiedijk100Theorems/BirthdayProblem.lean",
+    "Archive/MiuLanguage/Basic.lean",
+    "Mathlib/Order/Lattice.lean",
+    "Mathlib/Data/Int/GCD.lean",
+    "Mathlib/Combinatorics/Pigeonhole.lean",
+    "Mathlib/Data/Nat/Choose/Basic.lean",
+    "Mathlib/Data/Nat/Fib/Basic.lean",
+    "Mathlib/LinearAlgebra/Matrix/Trace.lean",
+    "Mathlib/Data/Rat/Floor.lean",
+    "Mathlib/Analysis/SpecialFunctions/Log/Basic.lean",
+]
+PICK_MIN, PICK_MAX = 6, 30
+FRESH: dict[str, list[str]] = {  # as `--fresh --pick` printed it; nothing was left out or swapped
+    "Imo1977Q6": ["Imo1977Q6.imo1977_q6_nat"],  # 8 steps; 2 of 2 proofs fit the rule
+    "Imo2020Q2": ["imo2020_q2"],  # 12 steps; 1 of 1 proofs fit the rule
+    "Imo1975Q1": ["imo1975_q1"],  # 9 steps; 1 of 1 proofs fit the rule
+    "BirthdayProblem": ["Theorems100.birthday_measure"],  # 19 steps; 1 of 3 proofs fit the rule
+    "MiuLanguage_Basic": ["example@189"],  # 6 steps; 1 of 7 proofs fit the rule
+    "Lattice": ["SemilatticeSup.mk'"],  # 15 steps; 12 of 37 proofs fit the rule
+    "GCD": ["Nat.xgcdAux_P"],  # 21 steps; 8 of 25 proofs fit the rule
+    "Pigeonhole": ["Finset.exists_mem_exists_mem_inf'_card_lt"],  # 11 steps; 1 of 9 proofs fit the rule
+    "Choose_Basic": ["Nat.choose_eq_zero_of_lt"],  # 6 steps; 16 of 44 proofs fit the rule
+    "Fib_Basic": ["Nat.fib_lt_fib_succ"],  # 8 steps; 8 of 24 proofs fit the rule
+    "Trace": ["Matrix.trace_one"],  # 6 steps; 2 of 21 proofs fit the rule
+    "Floor": ["Rat.floor_intCast_div_natCast"],  # 11 steps; 10 of 26 proofs fit the rule
+    "Log_Basic": ["Real.le_exp_log"],  # 8 steps; 22 of 74 proofs fit the rule
+}
+
 OUT = ROOT / "build" / "realworld"
 VAGUE = ("Lean records no goals for this step", "neither closes a goal", "goals at once",
          "no visible change", "runs are not listed here")
@@ -101,6 +142,36 @@ def exact_dump(doc) -> str:
                 lean = f"[{it['lean']}] " if it["lean"] else ""
                 lines.append(f"  {'    ' * it['depth']}{lean}{it['text']}")
     return "\n".join(lines) + "\n"
+
+
+def names_of(files: list[str]) -> dict[str, str]:
+    """The name each file goes by here: its stem, with its folder where stems repeat."""
+    stems = Counter(Path(rel).stem for rel in files)
+    return {rel: (Path(rel).stem if stems[Path(rel).stem] == 1 else f"{Path(rel).parent.name}_{Path(rel).stem}")
+            for rel in files}
+
+
+def chosen(doc, wanted: list[str]) -> list[str]:
+    """Ids of the proofs a selection names: by name, or as `name@line` where a file has
+    several proofs of one name (its unnamed `example`s)."""
+    return [t.id for t in doc.theorems if t.name in wanted or f"{t.name}@{t.start[0]}" in wanted]
+
+
+def pick() -> None:
+    """Print, for each file of the set, the proof the rule selects (traces must exist)."""
+    for rel, name in names_of(FILES).items():
+        if not (OUT / f"{name}.trace.json").exists():
+            print(f"    # {name}: no trace")
+            continue
+        theorems = load(name).theorems
+        shared = {n for n, k in Counter(t.name for t in theorems).items() if k > 1}
+        sized = [(f"{t.name}@{t.start[0]}" if t.name in shared else t.name, len(t.root.leaves()))
+                 for t in theorems if t.root is not None and t.status == "verified"]
+        fits = [(n, k) for n, k in sized if PICK_MIN <= k <= PICK_MAX]
+        if fits:
+            print(f'    "{name}": ["{fits[0][0]}"],  # {fits[0][1]} steps; {len(fits)} of {len(sized)} proofs fit the rule')
+        else:
+            print(f"    # {name}: none of its {len(sized)} accepted tactic proofs has {PICK_MIN} to {PICK_MAX} steps")
 
 
 def load(name: str):
@@ -206,12 +277,12 @@ def explain_selection() -> None:
         if not wanted:
             continue
         doc = load(name)
-        missing = set(wanted) - {t.name for t in doc.theorems}
-        if missing:
-            print(f"{name}: no such proofs: {sorted(missing)}")
+        ids = chosen(doc, wanted)
+        if len(ids) != len(wanted):
+            print(f"{name}: {len(wanted)} proofs named, {len(ids)} found: {wanted}")
         out = OUT / f"{name}{tag()}.explanations.json"
         print(f"== {name}", flush=True)
-        result = explain_document(doc, out, backend, only=wanted)
+        result = explain_document(doc, out, backend, only=ids)
         for tid, error in result["failed"].items():
             print(f"  FAILED {doc.theorem(tid).name}: {error}", flush=True)
         render(doc, result, OUT / f"{name}{tag()}.html")
@@ -228,7 +299,7 @@ def audit_bundles(per_bundle: int = 5) -> None:
 
     sources = [(name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
                for name, wanted in SELECTION.items()]
-    for stem in ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
+    for stem in () if FRESH_RUN else ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
         trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
         doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
         sources.append((stem, None, doc, ROOT / "build" / f"{stem}{tag()}.explanations.json"))
@@ -237,8 +308,9 @@ def audit_bundles(per_bundle: int = 5) -> None:
         saved = {}
         if saved_path.exists():
             saved = json.loads(saved_path.read_text(encoding="utf-8"))["theorems"]
+        ids = chosen(doc, wanted) if wanted is not None else None
         for thm in doc.theorems:
-            if (thm.name not in wanted) if wanted is not None else (thm.id not in saved):
+            if (thm.id not in ids) if ids is not None else (thm.id not in saved):
                 continue
             out = ["=" * 100, f"THEOREM {thm.name}   (file {name}.lean)", "LEAN SOURCE:",
                    doc.source.slice(thm.start, thm.end), ""]
@@ -288,32 +360,39 @@ def audit_bundles(per_bundle: int = 5) -> None:
     folder.mkdir(exist_ok=True)
     for old in folder.glob("*.txt"):
         old.unlink()
-    path = folder / "samples.txt"
-    path.write_text("\n".join(sample_blocks), encoding="utf-8")
-    print(path, f"{path.stat().st_size // 1024} KB, {len(sample_blocks)} proofs")
+    if not FRESH_RUN:
+        path = folder / "samples.txt"
+        path.write_text("\n".join(sample_blocks), encoding="utf-8")
+        print(path, f"{path.stat().st_size // 1024} KB, {len(sample_blocks)} proofs")
     for i in range(0, len(blocks), per_bundle):
         path = folder / f"bundle_{i // per_bundle + 1}.txt"
         path.write_text("\n".join(blocks[i:i + per_bundle]), encoding="utf-8")
         print(path, f"{path.stat().st_size // 1024} KB, {len(blocks[i:i + per_bundle])} proofs")
 
 
+FRESH_RUN = False
+
+
 def main() -> None:
+    global FILES, SELECTION, OUT, FRESH_RUN
+    if "--fresh" in sys.argv:
+        FILES, SELECTION, OUT, FRESH_RUN = FRESH_FILES, FRESH, ROOT / "build" / "fresh", True
+    if "--pick" in sys.argv:
+        return pick()
     if "--explain" in sys.argv:
         return explain_selection()
     if "--bundle" in sys.argv:
         return audit_bundles()
     reuse = "--reuse" in sys.argv  # keep the traces already there; only rebuild the readings
     wanted = [a for a in sys.argv[1:] if not a.startswith("--")]
-    stems = Counter(Path(rel).stem for rel in FILES)
+    names = names_of(FILES)
     source_root = mathlib_dir() / ".lake" / "packages" / "mathlib"
     OUT.mkdir(parents=True, exist_ok=True)
     kinds: Counter = Counter()
     totals: Counter = Counter()
     print(f"{'file':<28}{'sec':>5}{'proofs':>8}{'ok':>5}{'term':>6}{'error':>7}{'sorry':>7}{'steps':>7}{'parts':>7}")
     for rel in FILES:
-        name = Path(rel).stem
-        if stems[name] > 1:  # several files are called Basic.lean
-            name = f"{Path(rel).parent.name}_{name}"
+        name = names[rel]  # several files are called Basic.lean
         if wanted and not any(w.lower() in name.lower() for w in wanted):
             continue
         copy = OUT / f"{name}.lean"

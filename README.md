@@ -164,8 +164,12 @@ Ollama. What it is and is not:
   proofs those fixes changed were audited again: no false line. Last, with
   the types of what a step introduces and the note on division by zero in
   it, the whole of it was audited again: all 389 lines of the 36 proofs, no
-  false line and no imprecise one. A tactic
-  the rules have not met could still be described clumsily or incompletely.
+  false line and no imprecise one. All of that was on proofs the rules had
+  been written against. On 13 proofs taken afterwards from files ProofLens
+  had never read, the same audit found 2 false lines and 7 imprecise ones in
+  244; after fixes, none false and 2 imprecise in 243 (see "Tried on proofs
+  it was not tuned for"). So expect about one line in a hundred to be wrong
+  on a kind of proof the rules have not met, until it is reported and fixed.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
   are matched by Lean's identity for them first and by name and type second.
   A variable that a case brings in under the name and type of one that has
@@ -486,16 +490,94 @@ On the 24 real proofs:
   wrote the sentences but possibly sharing its blind spots. By that measure
   and on these proofs, two wrong in 816 is about one in 400.
 
-So for real proofs with the local model, as things stand: about one
-model-written sentence in 150
-to 200 was found wrong in the latest audits, against one in 27 in the first
-run, and nothing on the page marks which. That figure has now stayed where
-it is through four runs and three rounds of fixes, each of which did remove
-the errors it aimed at: with this model and this design it looks like the
-level to expect, not one more fix away from zero. Take it as the result of audits by AI models
-that do not always agree, on a model whose output varies. Each fix so far has removed one kind of misreading that
-an audit had found; the kinds not yet met on these 24 proofs are still to be
-expected on others. Read the three
+### Tried on proofs it was not tuned for
+
+Every figure above comes from the same 36 proofs, and every rule was written
+after an audit of those proofs. To see what holds elsewhere, a second set
+was taken (`python tools/realworld.py --fresh`): 13 files chosen by subject
+before ProofLens had read any of them (three more IMO problems, the birthday
+problem, the MIU language, lattices, Bézout's identity, the pigeonhole
+principle, binomial coefficients, Fibonacci numbers, the trace of a matrix,
+floors of rationals, the real logarithm), and from each file the first proof
+Lean accepts that has 6 to 30 tactic steps. Lean accepted all 13 files (274
+tactic proofs), and nothing was left out or swapped.
+
+**The Exact reading** of those 13 proofs, audited as before:
+
+| | Lines | False | Imprecise |
+|---|---|---|---|
+| As it was when the first set had none | 244 | 2 | 7 |
+| After the fixes below | 243 | 0 | 2 |
+
+- The two false lines. Mathlib's `lemma` is `theorem` under another keyword,
+  and the extractor reports no body for it (nor for a declaration after
+  `open X in`): such a tactic proof was announced as "written as a term ...
+  not the whole argument". And a step that restates a hypothesis the case's
+  pattern had named (`dsimp at *`, `specialize ih ...`) was told as bringing
+  in a new one, "not the earlier `IH`". Both were general: the 13 files have
+  46 `lemma`s. Both are fixed.
+- The imprecise ones that were fixed: a contraposition told as a fact that
+  "changes"; `rwa`, whose lines ended on a claim that "suffices" with nothing
+  saying which known fact then closes it; a variable that a pattern
+  (`rcases h with ⟨n, rfl⟩`) or a case (`| succ k ih`, after `intro k`)
+  brings in under the name of the one it replaces; the first term of a calc
+  chain called a link; a calc link whose inner steps prove only something it
+  needs; a definition with tactic blocks inside it called "this proof"; and
+  `suffices`, which now says that its inner steps prove the earlier claim
+  from the new one.
+- The two that remain need something the extractor does not record yet: a
+  goal that asks for an object (a bijection) and not a statement is still
+  called a "claim" to "prove", and the note on natural-number subtraction is
+  missing where the subtraction stands only in a calc link Lean records no
+  goal for. A third was filed once as imprecise and once as a remark: the
+  note "a `/` between integers rounds" does not say which `/` it means in a
+  formula that also divides rationals.
+- None of the fixes changed a line of the first 36 proofs.
+
+**The local model's sentences** (`gemma4:12b`) on the same 13 proofs:
+
+| | Sentences | Wrong | Imprecise | Exact lines in place of a sentence |
+|---|---|---|---|---|
+| First run, on the corrected Exact lines | 388 | 6 | 91 | 177 |
+| After the changes below, explained again | 389 | 9 | 69 | 162 |
+| As they now stand: one proof explained once more with two further checks | 387 | 6 | 74 | 170 |
+
+- Three of the six were of kinds a rule can catch, and now does: an integer
+  division written as an ordinary fraction, a recursive use of the theorem
+  told as "the theorem's hypothesis", and a `suffices` told backwards (the
+  clearer Exact line above). None of the three came back.
+- The other three were plain model errors (a wrong quantity in a formula),
+  and the second run made new ones of that sort: nine in all, among them a
+  59-digit number copied with six digits doubled and an embedding arrow `↪`
+  written as a plain arrow (twice), all three in one proof. Two more checks
+  were added for those, and that proof explained and audited again: 39
+  sentences, none wrong. The six that stand are in four other proofs and are
+  not of a kind a rule would catch.
+- Slips of form went down (names with underscores inside a formula, an
+  unescaped `#`, LaTeX inside quoted code are now put right by code, also in
+  explanations already saved); Lean notation shown to readers who do not
+  know Lean (`↑`, `Fin 23`, `Icc 1 n`) is most of what is left.
+- Nearly a third of the lines fell back to the exact line, against a fifth
+  on the first set. One cause was a sentence for a dozen lines at once (a
+  `rw` with many rules), which no rewrite of that one sentence can put
+  right; such a sentence is now asked for again in pieces of three lines,
+  each checked like any other. That brought the lines lost this way from 54
+  to 18.
+
+So the honest figures are these. The Exact reading had a false line in
+about 120 on proofs of kinds its rules had not met, and none after those
+kinds were fixed; the next unfamiliar proof may show another. The local
+model was wrong in about one sentence in 50 on proofs it had not been tuned
+for, three times its rate on the first set, and rules did not bring that
+down: each run trades the errors a rule removes for new ones elsewhere.
+
+So for real proofs with the local model, as things stand: on the proofs the
+rules were written against, about one model-written sentence in 150 to 200
+was found wrong in the latest audits, against one in 27 in the first run; on
+other proofs, about one in 50. Nothing on the page marks which. With this
+model and this design that looks like the level to expect, not one more fix
+away from zero. Take it as the result of audits by AI models that do not
+always agree, on a model whose output varies. Read the three
 model-written readings as a guide to what a proof is doing, click a sentence
 to see the exact lines it stands for, and rely on the Exact reading (and the
 goals under each step) for what the proof actually does.
@@ -664,7 +746,9 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 ```
 
 They run without Lean or a model: the tree builder is checked against saved
-real traces (the two sample files and one proof from Mathlib's Archive) and
+real traces (the two sample files, one proof from Mathlib's Archive, and
+`tests/fixtures/Patterns.lean`, ten small proofs with the steps that were
+read wrongly or loosely on the second set of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
 stand-ins. The Claude backend is tested against a stand-in for the API, so no
@@ -673,7 +757,9 @@ is not installed.
 
 `python tools/realworld.py` runs the model-free stages over eighteen files
 from Mathlib and its Archive (it needs the downloaded Mathlib) and reports
-what Lean, the tree builder and the Exact reading make of them.
+what Lean, the tree builder and the Exact reading make of them. With
+`--fresh` it does the same for the second set of thirteen files, kept apart
+in `build/fresh/`.
 
 ## Limits
 

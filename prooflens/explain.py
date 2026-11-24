@@ -35,6 +35,7 @@ from .model import Document, Node, Theorem, quoted_traps
 PROMPT_VERSION = "12"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
+LINES_PER_PIECE = 3  # a sentence for more lines than that is asked for again in pieces of this size
 MAX_ITEM_CHARS = 1500  # a sentence or two, even with long formulas
 
 
@@ -507,6 +508,10 @@ def _misquotes(sh: Sheet, about: list[int], text: str) -> list[str]:
 
     written = {word: {tight(way) for way in ways} for word, ways in steps.items()}
     codes = [_spaced(c) for c in re.findall(r"`([^`\n]+)`", text)]
+    if any(sh.node(n) is not None and sh.node(n).synthetic for n in about) \
+            and re.search(r"\btactics?\s+`_ [^`]*`|`_ [^`]*`\s+tactic\b", text):
+        found.append("It calls a link of the calc chain a tactic. A link states a relation between "
+                     "two expressions: say \"the link `_ ≤ b`\" or \"the next link\".")
     for rule in sorted(rules):
         name = re.escape(rule)
         if re.search(rf"\btactics?\s+`{name}`|`{name}`\s+tactic\b", text):
@@ -600,6 +605,50 @@ def _function_powers(text: str, sh: Sheet) -> str:
     return _MATH_RE.sub(lambda maths: _FUNCTION_POWER_RE.sub(fix, maths.group(0)), text)
 
 
+_UPRIGHT_RE = re.compile(r"(\\(?:text|textit|textrm|mathrm|mathit|operatorname)\{)([^{}]*)\}")
+
+
+def _names_in_maths(text: str, sh: Sheet) -> str:
+    """Inside a formula an underscore makes a subscript, so Lean's name `h_zero` displays as
+    h with a small z and then "ero", and `#` is not a sign LaTeX will print. Write the names
+    of this part upright with their underscores, and the signs so that they display."""
+    # Not `x_1` or `a_n`, which read well as a letter with a subscript.
+    named = sorted({n for n in (*sh.facts, *sh.labels, *sh.objects, *sh.lemmas)
+                    if any(len(part) > 1 and not part.isdigit() for part in n.split("_")[1:])},
+                   key=len, reverse=True)
+
+    def fix(found: re.Match) -> str:
+        maths = found.group(0)
+        # An unescaped `#` (Lean's count of a finite set), and the braces of the set after it.
+        maths = re.sub(r"(?<!\\)#", r"\\#", maths)
+        out, at = [], 0
+        while (start := maths.find("\\#{", at)) >= 0:
+            depth, end = 0, -1
+            for i in range(start + 2, len(maths)):
+                depth += (maths[i] == "{") - (maths[i] == "}")
+                if depth == 0:
+                    end = i
+                    break
+            if end < 0:
+                break
+            out.append(maths[at:start] + "\\#\\{" + maths[start + 3:end] + "\\}")
+            at = end + 1
+        maths = "".join(out) + maths[at:]
+        for name in named:
+            maths = re.sub(r"(?<![\\A-Za-z0-9_{.])" + re.escape(name) + r"(?![A-Za-z0-9_'])",
+                           lambda _: "\\text{" + name + "}", maths)
+        # Upright text takes an underscore only when it is escaped.
+        return _UPRIGHT_RE.sub(lambda m: m.group(1) + re.sub(r"(?<!\\)_", r"\\_", m.group(2)) + "}", maths)
+
+    return _MATH_RE.sub(fix, text)
+
+
+def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> str:
+    """Everything fixed code does to a sentence a model wrote, given the lines it restates
+    (numbered from 1). Doing it twice changes nothing."""
+    return _names_in_maths(_function_powers(_whole_quotes(_fix_latex(text, audience), sh, lines), sh), sh)
+
+
 def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     """What fixed rules find wrong with one sentence, given the lines it restates.
     `item` is {"lines": [numbers from 1], "text"}."""
@@ -679,12 +728,21 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
                      "the line and say only that it follows by simplification or arithmetic.")
     # 0, 1 and 2 come in with ordinary notation (the length of the empty list,
     # $2k$ for `k + k`), so only other numbers count as invented.
-    invented = sorted({n for m in maths for n in _NUMBER_RE.findall(_SUBSCRIPT_RE.sub("", m))}
+    # Quoted Lean code is checked too: a long number copied with digits doubled is another number.
+    in_code = {n for code in re.findall(r"`([^`\n]+)`", text)
+               for n in re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?![\w])", code)}
+    invented = sorted(({n for m in maths for n in _NUMBER_RE.findall(_SUBSCRIPT_RE.sub("", m))} | in_code)
                       - sh.numbers - {"0", "1", "2"}, key=float)
     if invented:
         found.append("The formulas contain " + ", ".join(invented) + ", a number that occurs "
                      "nowhere in this part of the proof. Keep every formula exactly as the lines give it.")
     quoted = " ".join(sh.shown[n - 1] for n in lines)
+    # `A ↪ B` is the injective maps from A to B; `A → B` is all of them, and far more.
+    if "↪" in quoted and "→" not in quoted and re.search(r"\\to(?![A-Za-z])|\\rightarrow|→", text) \
+            and not re.search(r"\\hookrightarrow|↪", text):
+        found.append("The lines have `↪`: the injective maps (embeddings) from one to the other. The "
+                     "sentence writes a plain arrow, which stands for all maps. Write $\\hookrightarrow$, "
+                     "or say \"injective maps\".")
     # The line's own note says which kind of limit its formulas state.
     if "means that `f` tends to" in quoted and "means that `f` converges to" not in quoted \
             and re.search(r"\bconverg", text, re.I):
@@ -741,6 +799,23 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
             and not says_rounding and audience != "lean_learner":
         found.append("The / in these lines is division of natural numbers, which rounds down. "
                      "Write it as such, $\\lfloor n / 3 \\rfloor$, or say that the division rounds down.")
+    # The reader learning Lean sees `↑b / ↑a` as Lean writes it; a fraction is another matter.
+    if "intDiv" in kinds and "\\frac" in in_maths and not says_rounding:
+        found.append("A / in these lines is division of integers, which gives an integer (it rounds). "
+                     "A fraction says exact division. Write $\\lfloor b / a \\rfloor$ where the line "
+                     "divides integers, or say that the division rounds.")
+    if any("is the theorem being proved itself" in sh.lines[n - 1]["text"] for n in lines) \
+            and not re.search(r"recurs|itself|induct|smaller|same (theorem|statement)", text, re.I):
+        found.append("A line says the step uses the theorem being proved itself, on other values (a "
+                     "recursive use). Say so: \"by the theorem itself, applied to n and k\". It is not "
+                     "a hypothesis of the theorem.")
+    prose_only = re.sub(r"`[^`\n]*`", " ", _MATH_RE.sub(" ", text))
+    numbered = sorted(set(re.findall(r"\blines? \d+\b", prose_only, re.I)))
+    if numbered:
+        found.append("It refers to the lines by number (" + ", ".join(numbered) + "). The reader does "
+                     "not see numbered lines: say what the step does instead.")
+    if re.match(r"\s*(is|are) run\b", text, re.I):
+        found.append("The sentence has no subject. Say what is run: name the step, or say what it does.")
     if audience == "lean_learner":
         found += _misquotes(sh, about, text)
     if audience != "lean_learner":
@@ -831,8 +906,12 @@ _CODE_SYMBOLS = {
     "subseteq": "⊆", "subset": "⊂", "cap": "∩", "cup": "∪", "emptyset": "∅", "varnothing": "∅",
     "mid": "∣", "cdot": "*", "times": "*", "circ": "∘", "sum": "∑", "prod": "∏", "uparrow": "↑",
     "lambda": "λ", "equiv": "≡", "infty": "∞", "top": "⊤", "bot": "⊥", "vdash": "⊢",
+    "simeq": "≃", "hookrightarrow": "↪", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+    "sqcup": "⊔", "sqcap": "⊓", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+    "epsilon": "ε", "varepsilon": "ε", "theta": "θ", "mu": "μ", "nu": "ν", "pi": "π", "rho": "ρ",
+    "sigma": "σ", "tau": "τ", "phi": "φ", "varphi": "φ", "psi": "ψ", "omega": "ω",
 }
-_CODE_SETS = {"N": "ℕ", "Z": "ℤ", "Q": "ℚ", "R": "ℝ", "C": "ℂ"}
+_CODE_SETS = {"N": "ℕ", "Z": "ℤ", "Q": "ℚ", "R": "ℝ", "C": "ℂ", "P": "ℙ"}
 
 
 def _plain_code(code: str) -> str:
@@ -840,7 +919,8 @@ def _plain_code(code: str) -> str:
     if "\\" not in code:
         return code
     code = re.sub(r"\\(?=[^\x00-\x7f])", "", code)  # `\𝕜`: a backslash before one of Lean's own symbols
-    code = re.sub(r"\\mathbb\{([NZQRC])\}", lambda m: _CODE_SETS[m.group(1)], code)
+    code = re.sub(r"\\mathbb\{([NZQRCP])\}", lambda m: _CODE_SETS[m.group(1)], code)
+    code = code.replace("\\{", "{").replace("\\}", "}")  # Lean's own braces, escaped as for LaTeX
     code = re.sub(r"\\(?:text|mathrm|operatorname)\{([^{}]*)\}", r"\1", code)
     code = re.sub(r"\\([A-Za-z]+) ?", lambda m: _CODE_SYMBOLS[m.group(1)] + " " if m.group(1) in _CODE_SYMBOLS
                   else m.group(0), code)
@@ -945,11 +1025,11 @@ def _fix_latex(text: str, audience: str | None = None) -> str:
 def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
     items = []
     for item in answer.get("items", []):
-        text = _fix_latex(str(item.get("text", "")), audience)
+        lines = sorted({n for n in item.get("lines", [])
+                        if isinstance(n, int) and 1 <= n <= len(sh.lines)})
+        text = _settled(str(item.get("text", "")), sh, lines, audience)
         if text:
-            lines = sorted({n for n in item.get("lines", [])
-                            if isinstance(n, int) and 1 <= n <= len(sh.lines)})
-            items.append({"lines": lines, "text": _function_powers(_whole_quotes(text, sh, lines), sh)})
+            items.append({"lines": lines, "text": text})
     return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
 
 
@@ -1025,12 +1105,29 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
             return f"This sentence could not be checked ({e}).", "rule"
         return (doubt, "model") if doubt else ("", "")
 
+    # A sentence for more lines than the rules allow (a `rw` with a dozen rules, told in one
+    # breath) cannot be put right by writing that one sentence again. It is asked for in
+    # pieces instead, each checked like any other sentence, so that only the pieces that
+    # fail are shown as exact lines and not the whole dozen.
+    pieces: list[dict] = []
+    for item in answer["items"]:
+        lines = item["lines"]
+        if len(lines) > MAX_LINES_PER_ITEM:
+            pieces += [dict(item, lines=lines[i:i + LINES_PER_PIECE], whole=len(lines))
+                       for i in range(0, len(lines), LINES_PER_PIECE)]
+        else:
+            pieces.append(item)
+
     kept: list[tuple[int, dict]] = []  # (first line, item), sentences and exact lines alike
     failed: list[tuple[int, str, str]] = []  # (line, problem, source) of each replacement
-    for item in answer["items"]:
+    for item in pieces:
         if should_stop():
             raise Cancelled("stopped")
-        problem, source = check(item)
+        if item.get("whole"):
+            problem, source = (f"It restated {item['whole']} lines at once. Write one or two sentences "
+                               "for these lines only, so that each step is said clearly."), "rule"
+        else:
+            problem, source = check(item)
         if problem and item["lines"]:
             # One rewrite of just this sentence, told what was wrong with it.
             try:
@@ -1040,8 +1137,8 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                         lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
             except AnswerError:
                 reply = {}
-            again = {"lines": item["lines"], "text": _function_powers(_whole_quotes(
-                _fix_latex(str(reply.get("text", "")), audience), sh, item["lines"]), sh)}
+            again = {"lines": item["lines"],
+                     "text": _settled(str(reply.get("text", "")), sh, item["lines"], audience)}
             if again["text"] and not check(again)[0]:
                 item, problem = again, ""
         if not problem:
@@ -1146,7 +1243,7 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
                 continue
             for item in items:
                 if not item.get("exact"):
-                    item["text"] = _function_powers(item["text"], sh)
+                    item["text"] = _settled(item["text"], sh, [n + 1 for n in item["lines"]], audience)
             covered = {n for item in items for n in item["lines"]}  # from 0, as the page stores them
             missing = [n for n in range(len(sh.lines)) if n not in covered]
             if not missing:
@@ -1216,8 +1313,8 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
     for index, thm in enumerate(todo, 1):
         digest = _hash(_key(backend), thm, doc.consts)
         cached = previous.get(thm.id)
-        # `only`: one theorem's name, or several.
-        skip = only is not None and thm.name not in ({only} if isinstance(only, str) else set(only))
+        # `only`: one theorem's name, or several; an id (`t3`) names one of several of a name.
+        skip = only is not None and not ({thm.name, thm.id} & ({only} if isinstance(only, str) else set(only)))
         if cached and (skip or (cached.get("hash") == digest and not force)):
             if cached.get("hash") == _hash(cached.get("key", ""), thm, doc.consts):
                 cached = brought_up_to_date(cached, thm, doc.consts)  # not one kept for a proof since changed

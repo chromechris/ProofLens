@@ -129,6 +129,8 @@ class Node:
     is_subproof: bool = False
     rule_of_rewrite: bool = False  # one rule of a `rw [...]`, or the `rfl` that `rw` tries last
     own_use: str = ""  # the theorem's own name, where this step uses the theorem being proved
+    came_from: dict | None = None  # the one goal the enclosing step acted on, if it is one
+    defines: bool = False  # on the root: the declaration is a definition or an instance, not a theorem
     # For every formula of this proof (as Lean prints it): the operations in it that look
     # like ordinary arithmetic and are not. One table, shared by the nodes of a proof.
     traps: dict = field(default_factory=dict)
@@ -241,7 +243,61 @@ class Node:
         claim = _one_line(inner["target"])
         if claim in added:
             return "prove that fact"
+        if acted and len(produced) == 1 and claim == _one_line(acted[0]["target"]) != _one_line(
+                produced[0]["target"]) and any(_one_line(h["type"]) == _one_line(produced[0]["target"])
+                                               for h in inner["hyps"]):
+            # `suffices B by tac`: the block derives the old claim from the new one. Told as
+            # "prove only A, which the step needs" it reads as if A were a fact already had.
+            return f"prove the earlier claim `{claim}` from the new one, which is why the new one is enough"
         return f"prove only `{claim}`, which the step needs on the way"
+
+    def side_proof_note(self) -> str:
+        """For a link of a calc chain justified by a term with tactic steps inside it: what
+        those steps prove, which is not the link."""
+        made = {g["id"] for k in self.children if not k.no_change and k.goals_before for g in k.focus()[1]}
+        starts = {}
+        for k in self.children:
+            for g in (k.focus()[0] if k.goals_before and not k.no_change else [])[:1]:
+                if g["id"] not in made:
+                    starts[g["id"]] = g
+        if len(starts) == 1:
+            (inner,) = starts.values()
+            return (f"the steps written inside it prove only `{_one_line(inner['target'])}`, which the "
+                    "link needs on the way, and not the link itself")
+        return "the steps written inside it prove only what the link needs on the way, and not the link itself"
+
+    def contraposition_note(self, said: str) -> str:
+        """`contrapose! h` swaps a fact and the claim for each other's negations. Told as
+        "changes the fact `h` from A to B" it reads as if B followed from A."""
+        words = self.head.split()
+        if len(words) < 2 or words[0] not in ("contrapose", "contrapose!"):
+            return ""
+        name = words[1]
+        if f"changes the known fact `{_shown(name)}` from" not in said:
+            return ""
+        simplified = ", in simplified form," if words[0].endswith("!") else ""
+        return (f"; this is a contraposition: the new `{_shown(name)}` is the negation of the earlier "
+                f"claim{simplified} and the new claim is the negation of the earlier `{_shown(name)}`, "
+                "which is no longer known")
+
+    def closing_fact_note(self) -> str:
+        """`rwa [...]` rewrites and then closes what is left with a known fact. The lines
+        of its rewrites end on a claim that "suffices", and nothing says it was proved."""
+        if _first_word(self.head) != "rwa" or not self.children or self.no_change or not self.goals_before:
+            return ""
+        acted, produced, _ = self.focus()
+        last = self.children[-1]
+        if len(acted) != 1 or produced or last.no_change or not last.goals_before:
+            return ""
+        left = last.focus()[1]
+        if len(left) != 1:
+            return ""
+        claim = _one_line(left[0]["target"])
+        fact = next((h for h in left[0]["hyps"] if h.get("isProp") and _one_line(h["type"]) == claim), None)
+        if fact is None:
+            return f"; after its rewrites `rwa` closes what is left, `{claim}`, with a fact already known"
+        return (f"; after its rewrites what is left, `{claim}`, is the known fact "
+                f"`{_shown(fact['name'])}`, and `rwa` closes it with that")
 
     def side_goals(self) -> list[dict]:
         """Goals this step produced that are side conditions of a rewrite rule. Lean's `rw`
@@ -261,6 +317,7 @@ class Node:
     def _describe(self, acted: list[dict], produced: list[dict], in_list: bool = False) -> str:
         """The effect of one run: the goals it took up and the goals it left in their place."""
         claim = _one_line(acted[0]["target"])
+        named = tuple(sorted(_introduced(self.own_text()))) if self.kind == "step" else ()
         if len(acted) > 1:
             if not produced:
                 return f"finishes {len(acted)} goals at once: {_claims(acted)}"
@@ -273,13 +330,13 @@ class Node:
                 return f"proves `{claim}` outright; Lean records no intermediate steps for it"
             return f"finishes the proof of `{claim}`"
         if len(produced) == 1:
-            said = _delta(acted[0], produced[0], backward_note=not in_list)
+            said = _delta(acted[0], produced[0], backward_note=not in_list, named=named)
             direction = _iff_direction(acted[0], produced[0])
             return said + ("; " + direction if direction else "")
         parts = []
         for i, goal in enumerate(produced, 1):
             tag = f"case {goal['tag']}: " if goal.get("tag") else ""
-            parts.append(f"({i}) {tag}{_delta(acted[0], goal, backward_note=False)}")
+            parts.append(f"({i}) {tag}{_delta(acted[0], goal, backward_note=False, named=named)}")
         return f"splits this into {len(produced)} goals, each to be proved separately: " + "; ".join(parts)
 
     def opening_goal(self) -> dict | None:
@@ -342,12 +399,18 @@ class Node:
             # `base` is the goal the whole proof opened with, stated above this part.
             fact = self.induction_fact()
             note = _induction_note(fact) if fact else ""
-            say(_goal_line(opening, base, "Besides what the proof started with: ")
+            say(_goal_line(opening, base, "Besides what the proof started with: ", self.came_from)
                 + (" T" + note[1:] + "." if note else ""))
         elif self.kind == "proof":
-            say("This proof is written as a term, not as a sequence of tactic steps. Lean records "
-                "goals only for the tactic blocks inside the term. They are read out below, each "
-                "with its own goal, and are not the whole argument.")
+            if self.defines:
+                say("This is a definition, not a proof. Lean records goals only for the tactic "
+                    "blocks inside it. They are read out below, each with its own goal: each proves "
+                    "one thing the definition needs at that place, and they are not parts of one "
+                    "argument.")
+            else:
+                say("This proof is written as a term, not as a sequence of tactic steps. Lean records "
+                    "goals only for the tactic blocks inside the term. They are read out below, each "
+                    "with its own goal, and are not the whole argument.")
         elif len(own) == 1:
             # E.g. `have h : P := ...`: the step changes one goal, and the steps written
             # inside it prove something else, which need not be all of `P`.
@@ -372,7 +435,11 @@ class Node:
             if "\n" in c.head or sum((ch in _OPENING) - (ch in _CLOSING) for ch in lean) > 0:
                 lean += " …"
             goal = None
-            if c.synthetic:
+            if c.synthetic and ":=" not in c.text:
+                # `calc a` before `_ ≤ b := ...`: only the term the chain sets out from.
+                body = "the expression the calc chain starts from; there is nothing to prove for it"
+                prefix = ""
+            elif c.synthetic:
                 body = "one link of the calc chain, as the author wrote it"
                 link = c.link_goal()
                 if link:
@@ -380,6 +447,10 @@ class Node:
                     body += f"; the steps written for it prove `{_one_line(link['target'])}`"
                 elif not c.children:
                     body += "; Lean records no goals for it"
+                else:
+                    # `_ < b := lt_add_of_pos_right _ (by positivity)`: the steps prove an
+                    # argument of the lemma, not the relation the link states.
+                    body += "; " + c.side_proof_note()
                 prefix = ""
             else:
                 acted, produced, _ = c.focus()
@@ -404,6 +475,8 @@ class Node:
                         items.append({"lean": "", "steps": [c.id], "depth": depth,
                                       "text": line + _notes(line, self.traps, noted)})
                     told.add(goal["id"])
+            if not c.synthetic:
+                body += c.contraposition_note(body) + c.closing_fact_note()
             if c.own_use:
                 body += (f"; `{c.own_use}` here is the theorem being proved itself, used on other "
                          "values (a recursive use)")
@@ -771,11 +844,20 @@ def _compare(before: list[dict], after: list[dict],
     return new, [h for key, h in old.items() if key not in kept], renamed
 
 
-def _new_under_old_name(names: list[str]) -> str:
+def _brought_in(before: dict | None, after: dict) -> tuple:
+    """The names the case of `after` brings in itself, where `after` is a goal of that case
+    reached from a goal outside it. Further on in the same case a hypothesis of one of
+    those names is the one already there: `dsimp at *` restating `IH` makes no new `IH`."""
+    if before is not None and before.get("tag") == after.get("tag"):
+        return ()
+    return tuple(after.get("bound", ()))
+
+
+def _new_under_old_name(names: list[str], by: str = "this case") -> str:
     listed = ", ".join(f"`{_shown(n)}`" for n in names)
     if len(names) == 1:
-        return f"The {listed} here is a new variable, brought in by this case; it is not the earlier {listed}"
-    return f"The {listed} here are new variables, brought in by this case; they are not the earlier ones"
+        return f"The {listed} here is a new variable, brought in by {by}; it is not the earlier {listed}"
+    return f"The {listed} here are new variables, brought in by {by}; they are not the earlier ones"
 
 
 _CASE_PATTERN_RE = re.compile(r"(?:\|\s*|\bcase\s+)@?([A-Za-z_][\w.']*)((?:\s+(?:[A-Za-z_][\w']*|_))*)\s*=>")
@@ -818,18 +900,28 @@ def _case(goal: dict, end: str) -> str:
     return f"Case `{goal['tag']}`{end}" if goal.get("tag") else ""
 
 
-def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ") -> str:
+def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ",
+               earlier: dict | None = None) -> str:
     """State a goal: in full, or, where the reading has already stated the goal `outer`
-    that it grew out of, by what differs from that one."""
+    that it grew out of, by what differs from that one. `earlier`: the goal the step that
+    made this one acted on, which may have had a variable of a name this case now brings
+    in anew (`induction k with | succ k ih`, after an `intro k` that `outer` never saw)."""
     text = _case(goal, ". ")
     if outer is None:
         given = _context(goal["hyps"])
         text += f"Given {given}. " if given else ""
     else:
-        bound = tuple(goal.get("bound", ()))
+        bound = _brought_in(outer, goal)
         new, gone, renamed = _compare(outer["hyps"], goal["hyps"], bound)
         again = [h["name"] for h in new if h["name"] in bound and any(g["name"] == h["name"] for g in gone)]
         gone = [g for g in gone if g["name"] not in again]
+        if earlier is not None and earlier["id"] != goal["id"]:
+            had = {h["name"]: h for h in earlier["hyps"]}
+            still = {h.get("fvar") for h in goal["hyps"]}  # an earlier one kept as `n✝` is said to be renamed
+            again += [h["name"] for h in goal["hyps"]
+                      if h["name"] in bound and h["name"] not in again and h["name"] in had
+                      and h.get("fvar") and had[h["name"]].get("fvar") and h["fvar"] != had[h["name"]]["fvar"]
+                      and had[h["name"]]["fvar"] not in still]
         text += f"{new_label}{_context(new)}. " if new else ""
         text += _new_under_old_name(again) + ". " if again else ""
         text += f"No longer available: {_context(gone)}. " if gone else ""
@@ -837,18 +929,27 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ") ->
     return text + f"To prove: `{_one_line(goal['target'])}`."
 
 
-def _delta(before: dict, after: dict, backward_note: bool) -> str:
-    """Describe how one goal differs from the goal it came from."""
-    bound = tuple(after.get("bound", ()))
-    new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"], bound)
+def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) -> str:
+    """Describe how one goal differs from the goal it came from. `named`: the names the
+    step's own text brings in (the pattern of `rcases h with ⟨n, rfl⟩`)."""
+    bound = _brought_in(before, after)
+    # A variable the step's pattern names is a new one even under the name and type of one
+    # that is gone: after `rcases exists_add_of_le hn with ⟨n, rfl⟩` the old `n` is `2 + n`.
+    variables = {h["name"] for h in after["hyps"] if not h.get("isProp")}
+    by_step = tuple(n for n in named if n in variables and n not in bound)
+    new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"], bound + by_step)
     # Facts of the old goal that are absent or altered in the new one, by name.
     gone = {h["name"]: _one_line(h["type"]) for h in lost}
     phrases = []
     fresh = []
     again = []
+    again_by_step = []
     for h in new_hyps:
         if h["name"] in gone and h["name"] in bound:
             again.append(h["name"])  # the case's own variable, under the name of one that is gone
+            del gone[h["name"]]
+        elif h["name"] in gone and h["name"] in by_step:
+            again_by_step.append(h["name"])
             del gone[h["name"]]
         if h["name"] not in gone:  # also the second of two new hypotheses sharing a name
             fresh.append(h)
@@ -862,8 +963,9 @@ def _delta(before: dict, after: dict, backward_note: bool) -> str:
     facts = [f"`{_shown(h['name'])} : {_one_line(h['type'])}`" for h in fresh if h.get("isProp")]
     if objects:
         phrases.append("introduces " + _context(objects))
-    if again:
-        phrases.append(_new_under_old_name(again)[0].lower() + _new_under_old_name(again)[1:])
+    for names, by in ((again, "this case"), (again_by_step, "this step")):
+        if names:
+            phrases.append(_new_under_old_name(names, by)[0].lower() + _new_under_old_name(names, by)[1:])
     if facts:
         phrases.append("adds the known fact" + ("s " if len(facts) > 1 else " ") + ", ".join(facts))
     if gone:
@@ -1165,6 +1267,12 @@ def build_document(trace: dict, source_text: str) -> Document:
             continue
 
         decl = decls_by_start.get(start)
+        if decl is None and not cmd.get("name") and kind.split(".")[-1] != "example":
+            # `open Nat in theorem t ...`: the command starts at `open`, the declaration
+            # after it. Take the first declaration that starts inside the command.
+            inside = sorted((pos, len(d["name"]), d["name"]) for pos, d in decls_by_start.items()
+                            if start < pos < end)
+            decl = decls_by_start[inside[0][0]] if inside else None
         name = (decl or {}).get("name") or cmd.get("name") or "example"
         tid = f"t{len(theorems)}"
 
@@ -1189,6 +1297,16 @@ def build_document(trace: dict, source_text: str) -> Document:
         whole = cmd.get("bodyKind") == "Lean.Parser.Term.byTactic" if "body" in cmd else True
         if tactics:
             tops = _tree(tactics, src)
+            if "body" in cmd and not cmd.get("body"):
+                # The extractor reports no body for Mathlib's `lemma` (`theorem` under another
+                # keyword) nor for a declaration after `open X in`. Read it off the source:
+                # one `by` block that follows the `:=` and runs to the end of the declaration
+                # is the proof. (A proof by cases, `| 0 => by ...`, has no such block.)
+                block = tops[0]
+                whole = (len(tops) == 1 and block.lean_kind == "Lean.Parser.Term.byTactic"
+                         and src.slice(start, block.start).rstrip().endswith(":=")
+                         and not src.slice(block.end, end).strip())
+                body = block.start if whole else None
             root = Node(
                 lean_kind="proof", kind="proof",
                 start=min(t.start for t in tops), end=max(t.end for t in tops),
@@ -1200,7 +1318,13 @@ def build_document(trace: dict, source_text: str) -> Document:
             _finish(root, tid, src, consts, name)
             _mark_subproofs(root)
             _drop_redundant_subproofs(root)
+            for node in root.walk():
+                if node.kind != "proof" and not node.no_change and node.goals_before:
+                    acted = node.focus()[0]
+                    for inner in node.children if len(acted) == 1 else ():
+                        inner.came_from = acted[0]
             root.label = "proof"
+            root.defines = kind.split(".")[-1] in ("definition", "abbrev", "instance")
             table = _trap_table(root)
             patterns = case_patterns(src.slice(start, end))
             for node in root.walk():
