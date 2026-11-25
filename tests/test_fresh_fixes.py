@@ -220,10 +220,10 @@ def test_inside_conv_what_is_in_focus_is_not_a_claim_to_prove():
     # The block as a whole does replace the claim; its inner steps only rewrite a part of it.
     assert lines["conv_lhs =>"] == (
         "Replaces the claim `a + 0 = b` by `a = b` (a backward step: nothing new is known yet, it now "
-        "suffices to prove the new claim). The steps inside it rewrite a part of the claim and prove "
-        "nothing by themselves:")
+        "suffices to prove the new claim). The steps inside it rewrite a part of the claim: what they "
+        "work on is an expression in focus, not a claim:")
     assert lines[""] == ("In focus, inside `conv`: `a + 0`. The steps below work on this expression: "
-                         "they rewrite it, or move to a part of it. Nothing is proved here.")
+                         "they rewrite it, or move to a part of it. It is not a claim to prove.")
     assert lines["rw [Nat.add_zero]"] == "Changes what is in focus from `a + 0` to `a`."
     # Moving the focus is told the same way, and a fact the rewrite names is still listed.
     lines = lines_of("conv_enter_example")
@@ -231,3 +231,42 @@ def test_inside_conv_what_is_in_focus_is_not_a_claim_to_prove():
     assert lines["rw [h]"] == "Changes what is in focus from `b` to `c`; the step names the known fact `h : b = c`."
     assert not any("suffices to prove" in text or "To prove" in text
                    for lean, text in lines.items() if lean not in ("conv =>",) and "Given" not in text)
+
+
+def test_fact_printed_as_before_is_not_told_as_changed_when_a_variable_is_shadowed():
+    # `intro x` shadows the theorem's `x`. `hf : ∀ x, 0 ≤ x` binds an `x` of its own and is
+    # printed as before; `h : 0 < x` is now printed `0 < x✝`, which is no change either.
+    line = lines_of("shadow_example")["intro x"]
+    assert line == "Introduces `x : ℕ`; the earlier `x` is now shown as `x✝`; the claim becomes `0 ≤ x`."
+
+
+def test_repeated_step_whose_last_run_changes_nothing_does_not_finish_anything():
+    line = lines_of("repeat_example")["rw [Nat.add_zero]"]
+    assert line.startswith("Is run 2 times, each time on the goal the run before left (the last one changes "
+                           "nothing); taken together it replaces the claim `a + 0 + 0 = b` by `a = b`")
+
+
+def test_steps_inside_a_refine_that_leaves_one_direction_prove_the_other():
+    line = lines_of("iff_example")["refine ⟨fun h ↦ ?_, fun h ↦ by exact hqp h⟩"]
+    # The `h : p` the step adds is the assumption of the direction left open; the inner steps
+    # prove `p` too, but from `q`: the other direction, not "that fact".
+    assert line.endswith("the other direction, from `q` to `p`, is proved by this step itself. "
+                         "The steps inside it prove the other direction:")
+
+
+def test_intro_with_several_names_is_one_step_and_case_gives_a_fact_its_name():
+    lines = lines_of("case_rename")
+    assert lines["intro hpq hp"] == "Adds the known facts `hpq : p ∨ q`, `hp : p → q`; the claim becomes `q`."
+    # `case inl h =>` names the fact Lean had shown as `h✝`; the step below uses that name.
+    doc, thm = pattern("case_rename")
+    texts = [it["text"] for it in thm.root.exact()]
+    at = next(i for i, text in enumerate(texts) if text.startswith("Case `inl`: this block"))
+    assert texts[at + 1] == "The earlier `h✝` is now shown as `h`. To prove: `q`."
+    assert texts[at + 2].endswith("the step names the known facts `hp : p → q`, `h : p`.")
+
+
+def test_block_around_a_repeated_step_does_not_call_a_stage_of_the_claim_a_side_goal():
+    # `repeat rw [Nat.add_zero]`: the runs work on one claim, stage by stage. The line of the
+    # `repeat` must not say its inner steps "prove only" the stage in between.
+    line = lines_of("repeat_example")["repeat"]
+    assert line.endswith("it now suffices to prove the new claim). The steps inside it:")

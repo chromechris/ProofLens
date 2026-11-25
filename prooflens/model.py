@@ -209,9 +209,21 @@ class Node:
                 any(g["id"] in {a["id"] for a in after} for g in later_before)
                 for (_, after), (later_before, _) in zip(self.runs, self.runs[1:])):
             # `iterate 6 apply Or.inr`: each run works on the goal the run before left. Told as
-            # one change it reads as if a single `apply Or.inr` did all of it.
-            return (f"is run {len(self.runs)} times, each time on the goal the run before left; "
-                    "taken together it " + self._describe(acted, produced))
+            # one change it reads as if a single `apply Or.inr` did all of it. `repeat` ends on
+            # a run that changes nothing; what the runs did is what the last one before it left.
+            def changed(run) -> bool:
+                return [g["id"] for g in run[0]] != [g["id"] for g in run[1]]
+
+            done = [run for run in self.runs if changed(run)]
+            idle = len(self.runs) - len(done)
+            times = f"is run {len(self.runs)} times, each time on the goal the run before left"
+            if idle:
+                times += f" (the last {'one changes' if idle == 1 else str(idle) + ' change'} nothing)"
+            if not done:
+                return times + "; it neither closes a goal nor creates one"
+            start = {g["id"] for g in done[0][0]}
+            left = [g for g in done[-1][1] if g["id"] not in start]
+            return times + "; taken together it " + self._describe(acted, left)
         side = self.side_goals() if len(acted) == 1 else []
         if side:
             # A rewrite with a lemma that has hypotheses leaves them as goals of their own.
@@ -234,6 +246,25 @@ class Node:
                 text = text.replace(k.text, " ", 1)
         return text
 
+    def _inner_starts(self) -> dict:
+        """The goals, other than this step's own, that the tactic steps written inside it start from."""
+        own = {g["id"] for g in self.goals_before}
+        made = {g["id"] for k in self.children if not k.no_change and k.goals_before for g in k.focus()[1]}
+        starts = {}
+        for k in self.children:
+            first = (k.focus()[0] if k.goals_before and not k.no_change else [])[:1]
+            if len(k.runs) > 1:
+                # Each run's goal, unless an earlier run of the same step left it: `repeat rw [h]`
+                # works on its own results, which are stages of one claim and not side goals.
+                left = {a["id"] for before, after in k.runs for a in after
+                        if a["id"] not in {b["id"] for b in before}}
+                first = [g for before, after in k.runs for g in before
+                         if g["id"] not in {a["id"] for a in after} and g["id"] not in left]
+            for g in first:
+                if g["id"] not in own and g["id"] not in made:
+                    starts[g["id"]] = g
+        return starts
+
     def inner_goal_note(self) -> str:
         """For a step with tactic steps written inside its own text: what those prove, where
         that is one goal other than the step's own. In `have : t < 3 := Nat.mod_lt _ (by decide)`
@@ -243,18 +274,35 @@ class Node:
         starts = {}
         for k in self.children:
             first = (k.focus()[0] if k.goals_before else [])[:1]
+            if len(k.runs) > 1:
+                # `rw [f (by aesop)] at ⊢ h` runs its `aesop` twice, on two side goals: the
+                # steps then do not "prove only" the first of them. (Not the goals a run of
+                # the same step left for the next: those are stages of one claim.)
+                left = {a["id"] for before, after in k.runs for a in after
+                        if a["id"] not in {b["id"] for b in before}}
+                first = [g for before, after in k.runs for g in before
+                         if g["id"] not in {a["id"] for a in after} and g["id"] not in left]
             for g in first:
                 if g["id"] not in own and g["id"] not in made:
                     starts[g["id"]] = g
         if len(starts) != 1 or self.no_change or not self.goals_before:
             return ""
         (inner,) = starts.values()
+        if _first_word(self.head) == "match":
+            # `match k with | k + 1 => ...`: the one arm proves the claim in the form its
+            # pattern gives it, and the names in that form are the pattern's own.
+            return (f"prove the claim in the case of the one pattern written, `{_one_line(inner['target'])}` "
+                    "(a name in the pattern is a new variable, even where it repeats an earlier one)")
         acted, produced, _ = self.focus()
         added = {_one_line(h["type"]) for g in produced[:1] for h in _compare(acted[0]["hyps"], g["hyps"])[0]
                  if h.get("isProp")} if acted else set()
         claim = _one_line(inner["target"])
         if _in_conv(inner):
-            return "rewrite a part of the claim and prove nothing by themselves"
+            return "rewrite a part of the claim: what they work on is an expression in focus, not a claim"
+        if claim in added and acted and len(produced) == 1 and _iff_direction(acted[0], produced[0]):
+            # `refine ⟨fun h ↦ ?_, fun h ↦ by grind⟩`: the fact added is the assumption of the
+            # direction left open, and happens to be what the other direction concludes.
+            return "prove the other direction"
         if claim in added:
             return "prove that fact"
         if acted and not produced and claim == _one_line(acted[0]["target"]):
@@ -341,6 +389,10 @@ class Node:
                     f"{len(produced)} in their place ({_claims(produced)})")
         if not produced:
             if _in_conv(acted[0]):
+                if _first_word(self.head) == "equals":
+                    # `equals 2 ^ 9 => norm_num`: the new expression is in the step's text, and
+                    # the steps inside prove that it equals the old one.
+                    return f"puts the expression it names in the place of what was in focus, `{claim}`"
                 return (("this block as a whole" if self.children else "this step")
                         + f" ends the rewriting of what was in focus, `{claim}`")
             if _asks_for_object(acted[0]):
@@ -426,6 +478,11 @@ class Node:
             # `exact ⟨_, d.adj, by ext <;> rfl⟩` as a part of its own: the step closes the
             # goal stated here, and the steps written inside it prove one piece of it.
             piece = self.inner_goal_note() if self.kind == "step" else ""
+            if not piece and self.kind == "step" and len(self._inner_starts()) > 1                     and _first_word(self.head) in ("exact", "refine", "apply", "use", "exists"):
+                # `refine f ?_ (by norm_num) (by norm_num)`: the step closes the goal stated,
+                # and the steps set out below it prove several other things on the way.
+                piece = ("prove other things, which the step needs on the way; each is stated "
+                         "where it is proved")
             say(_goal_line(opening, base, "Besides what the proof started with: ", self.came_from)
                 + (" T" + note[1:] + "." if note else "")
                 + (f" The steps written inside this step {piece}." if piece else ""))
@@ -511,8 +568,11 @@ class Node:
                             _goal_line(goal, base, "Besides what the proof started with: "))
                     # (A `have` set out as a part of its own opens with what it adds, not
                     # with this goal: only a part that proves its own goal restates it.)
+                    # (Nor does a line that gives a hypothesis its new name, as after
+                    # `case inl h =>`: the step below will use that name.)
                     restates = (c.is_subproof and c.opening_goal() is not None) or (
-                        not produced and outer is not None and "New here" not in line)
+                        not produced and outer is not None and "New here" not in line
+                        and "is now shown as" not in line)
                     if goal["id"] in told or restates:
                         prefix = _case(goal, ": ")
                     else:
@@ -530,7 +590,10 @@ class Node:
             # A step may act on several goals (run once on each, or `exacts [...]` closing
             # four), and a fact of one name need not say the same in all of them.
             if c.synthetic:
-                sources, each = [outer], "goal"
+                # A link of a calc chain: what is known is what the calc step itself has before
+                # it, which may be more, or stated otherwise, than where the block began.
+                own = [] if self.no_change or not self.goals_before else self.focus()[0]
+                sources, each = [own[0] if len(own) == 1 else outer], "goal"
             elif len(c.runs) > 1:
                 sources, each = [next((g for g in before if g["id"] not in {a["id"] for a in after}),
                                       (before or [None])[0]) for before, after in c.runs], "run"
@@ -778,6 +841,9 @@ TRAP_NOTES = {
     "natDiv": "A `/` between natural numbers, here and below, rounds down (`7 / 2 = 3`).",
     "natSub": "A `-` between natural numbers, here and below, stops at 0 (`2 - 5 = 0`).",
     "intDiv": "A `/` between integers, here and below, gives an integer (it rounds).",
+    # A formula with a `-`, none of it between natural numbers, in a part that has the note above.
+    "otherSub": ("Not every `-` in this part is of that kind: in a formula of this line it stands "
+                 "between numbers of another kind (after `↑`, say), where the note above does not apply."),
     # Where one formula has a `/` that rounds and one that divides exactly (see `quoted_traps`).
     "mixedDiv": ("Not every `/` here is of that kind: a formula has one that rounds and one that "
                  "divides exactly (between rationals or reals). An `↑` marks a number carried over "
@@ -831,6 +897,14 @@ def _notes(text: str, table: dict[str, set[str]], noted: set[str]) -> str:
     limit formulas, and the arithmetic in `table`. To follow `text`; "" if nothing applies.
     Each kind of arithmetic is explained once in a part: `noted` holds those already done."""
     found = quoted_traps(text, table)
+    if "natSub" in noted | found and "otherSub" not in noted:
+        # The note on natural-number `-` holds "here and below", and a later formula may
+        # subtract numbers of another kind (after `zify`, say): the note is not about that one.
+        for code in re.findall(r"`([^`]+)`", text):
+            formula = re.sub(r"^[^:()]+ : ", "", code)
+            kinds = table.get(formula, table.get(code))
+            if kinds is not None and "natSub" not in kinds and re.search(r"\S - \S", formula):
+                found.add("otherSub")
     arithmetic = " ".join(note for kind, note in TRAP_NOTES.items() if kind in found - noted)
     noted |= found
     limits = _limit_notes(text)
@@ -967,7 +1041,10 @@ def _compare(before: list[dict], after: list[dict],
                 if _hyp_id(h) in old and old[_hyp_id(h)]["name"] != h["name"]}
 
     def same(a: dict, b: dict) -> bool:
-        return _with_names(_one_line(a["type"]), shown_as) == _one_line(b["type"])
+        # Printed as before (it may bind an `x` of its own while the free `x` became `x✝`),
+        # or printed as before but for the hypotheses Lean now shows under another name.
+        was, now = _one_line(a["type"]), _one_line(b["type"])
+        return was == now or _with_names(was, shown_as) == now
 
     kept, unmatched, renamed = set(), [], []
     for h in after:
@@ -1093,7 +1170,7 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ",
         text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
     if _in_conv(goal):
         return text + (f"In focus, inside `conv`: `{_one_line(goal['target'])}`. The steps below work on "
-                       "this expression: they rewrite it, or move to a part of it. Nothing is proved here.")
+                       "this expression: they rewrite it, or move to a part of it. It is not a claim to prove.")
     if _asks_for_object(goal):
         return text + (f"To give: an element of `{_one_line(goal['target'])}` (this goal asks for an "
                        "object, not for the proof of a statement).")
@@ -1157,6 +1234,18 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     if old_claim != new_claim and _with_names(old_claim, dict(renamed)) == new_claim:
         # Only the names in it are shown differently.
         phrases.append(f"the claim is the same, now shown as `{new_claim}`")
+        return "; ".join(phrases)
+    # After `wlog h : m ≤ n generalizing m n` the claim has the same words, but its `m` and
+    # `n` are the new variables; the earlier ones are `m✝` and `n✝`. (Not where the claim
+    # binds the name itself, `∀ x, ...`: that `x` was never the earlier one.)
+    brought = {h["name"] for h in new_hyps}
+    again_in_claim = [a for a, b in renamed if a != b and a in brought and re.search(
+        rf"(?<![\w.✝]){re.escape(a)}(?![\w'✝{_NAME_END}])", new_claim) and not re.search(
+        rf"(?:∀|∃|∃!|fun|λ|∑|∏|⨆|⨅|⋃|⋂)[^,=↦]*(?<![\w.✝]){re.escape(a)}(?![\w'✝{_NAME_END}])[^,=↦]*(?:,|=>|↦)",
+        new_claim)]
+    if old_claim == new_claim and again_in_claim:
+        names = ", ".join(f"`{_shown(a)}`" for a in again_in_claim)
+        phrases.append(f"the claim reads the same, `{new_claim}`, but is now about the new {names}")
         return "; ".join(phrases)
     if _asks_for_object(before) or _asks_for_object(after):
         # One of the two is not a statement: say what is asked for, not that a "claim" changed.
@@ -1333,16 +1422,20 @@ def _merge_runs(nodes: list[Node]) -> list[Node]:
     return out
 
 
-def _set_head_ends(n: Node) -> None:
+def _set_head_ends(n: Node, src: "Source | None" = None) -> None:
     """Work out where a block's opening text stops, before grouping nodes are removed."""
     if n.children:
         first = n.children[0]
         if first.start == n.start and first.end < n.end and first.is_wrapper:
-            n.head_end = first.end  # e.g. the `induction n with` marker
+            # The `induction n with` marker, or the `rw` before its rules. Not the `intro k`
+            # of `intro k _ hnk ⟨u, hu⟩`, which Lean also records as a first part: the names
+            # and patterns after it are the step itself.
+            if n.lean_kind != "Lean.Parser.Tactic.intro":
+                n.head_end = first.end
         elif n.start < first.start < n.end:
             n.head_end = first.start  # e.g. `have h : a ≤ b :=` before its `by`
     for c in n.children:
-        _set_head_ends(c)
+        _set_head_ends(c, src)
 
 
 def _simplify(n: Node) -> list[Node]:
@@ -1513,7 +1606,7 @@ def build_document(trace: dict, source_text: str) -> Document:
                 goals_before=list(tops[0].goals_before) if whole else [], goals_after=[], used=[],
                 children=tops,
             )
-            _set_head_ends(root)
+            _set_head_ends(root, src)
             (root,) = _simplify(root)
             _finish(root, tid, src, consts, name)
             _mark_subproofs(root)

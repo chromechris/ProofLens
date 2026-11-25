@@ -17,6 +17,8 @@ Lean, the tree builder and the Exact reading make of them:
     python tools/realworld.py --fresh2 ...     # a third set, FRESH2_FILES, in build/fresh2/
     python tools/realworld.py --sample         # audit bundles for a random sample of all the proofs
                                                #   Lean accepted in the three sets (build/sample/)
+    python tools/realworld.py --cover          # ... and for one proof with each kind of tactic step
+                                               #   that no audited proof has (build/cover/)
                                            # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
                                            #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
@@ -349,31 +351,84 @@ def explain_selection() -> None:
 SAMPLE_SEED, SAMPLE_SIZE = 20261124, 60
 
 
-def sample_sources() -> list[tuple]:
-    """The sample, as `audit_bundles` takes its proofs: (file, [name@line], document, no saved file)."""
-    import random
-
+def _accepted() -> tuple[list[tuple], dict, set]:
+    """Every tactic proof Lean accepted in the three sets of files, as (folder, file, name@line);
+    the documents by (folder, file); and the proofs the three sets took, which an auditor has read."""
     global OUT
-    pool, docs = [], {}
+    every, docs, taken = [], {}, set()
     for folder, files, picked in (("realworld", FILES_FIRST, SELECTION_FIRST), ("fresh", FRESH_FILES, FRESH),
                                   ("fresh2", FRESH2_FILES, FRESH2)):
         OUT = ROOT / "build" / folder
         for rel, name in names_of(files).items():
             doc = docs[folder, name] = load(name)
-            done = set(chosen(doc, picked.get(name, [])))  # read by an auditor already
-            pool += [(folder, name, f"{t.name}@{t.start[0]}") for t in doc.theorems
-                     if t.root is not None and t.status == "verified" and t.id not in done]
-    drawn = sorted(random.Random(SAMPLE_SEED).sample(sorted(pool), SAMPLE_SIZE))
-    OUT = ROOT / "build" / "sample"
+            done = set(chosen(doc, picked.get(name, [])))
+            for t in doc.theorems:
+                if t.root is not None and t.status == "verified":
+                    every.append((folder, name, f"{t.name}@{t.start[0]}"))
+                    if t.id in done:
+                        taken.add(every[-1])
+    return every, docs, taken
+
+
+def _drawn(every: list[tuple], taken: set) -> list[tuple]:
+    import random
+
+    return sorted(random.Random(SAMPLE_SEED).sample(sorted(p for p in every if p not in taken), SAMPLE_SIZE))
+
+
+def _as_sources(folder: str, proofs: list[tuple], docs: dict, listing: str) -> list[tuple]:
+    """Proofs from all three sets, as `audit_bundles` takes them: (file, [name@line], document, no saved file)."""
+    global OUT
+    OUT = ROOT / "build" / folder
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "sample.txt").write_text(
-        f"{SAMPLE_SIZE} of {len(pool)} proofs, seed {SAMPLE_SEED}\n"
-        + "\n".join("  ".join(entry) for entry in drawn) + "\n", encoding="utf-8")
-    print(f"{SAMPLE_SIZE} of {len(pool)} proofs drawn with seed {SAMPLE_SEED}; listed in {OUT / 'sample.txt'}")
+    (OUT / f"{folder}.txt").write_text(listing + "\n" + "\n".join("  ".join(p) for p in proofs) + "\n",
+                                      encoding="utf-8")
+    print(f"{listing}; listed in {OUT / (folder + '.txt')}")
     by_file: dict[tuple, list[str]] = {}
-    for folder, name, proof in drawn:
-        by_file.setdefault((folder, name), []).append(proof)
-    return [(name, proofs, docs[folder, name], OUT / "none.json") for (folder, name), proofs in by_file.items()]
+    for where, name, proof in proofs:
+        by_file.setdefault((where, name), []).append(proof)
+    return [(name, names, docs[where, name], OUT / "none.json") for (where, name), names in by_file.items()]
+
+
+def sample_sources() -> list[tuple]:
+    every, docs, taken = _accepted()
+    drawn = _drawn(every, taken)
+    return _as_sources("sample", drawn, docs,
+                       f"{SAMPLE_SIZE} of {len(every) - len(taken)} proofs, seed {SAMPLE_SEED}")
+
+
+def _kinds(thm) -> set[str]:
+    """The kinds of tactic step in a proof, as Lean names them."""
+    return {n.lean_kind for n in thm.root.walk() if n.kind == "step" and not n.synthetic}
+
+
+def cover_sources() -> list[tuple]:
+    """Every round on unseen proofs found its false lines in a kind of step the reading had
+    not been checked on. So: for each kind of step that no audited proof has, the shortest
+    proof that has it (rarest kinds first; a proof taken for one kind counts for all it has)."""
+    every, docs, taken = _accepted()
+    read = taken | set(_drawn(every, taken))
+    kinds, size = {}, {}
+    for folder, name, proof in every:
+        thm = docs[folder, name].theorems[chosen_index(docs[folder, name], proof)]
+        kinds[folder, name, proof] = _kinds(thm)
+        size[folder, name, proof] = len(thm.root.leaves())
+    seen = set().union(*(kinds[p] for p in read))
+    having: dict[str, list[tuple]] = {}
+    for p in every:
+        for k in kinds[p] - seen:
+            having.setdefault(k, []).append(p)
+    picked: list[tuple] = []
+    for kind in sorted(having, key=lambda k: (len(having[k]), k)):
+        if any(kind in kinds[p] for p in picked):
+            continue
+        picked.append(min(having[kind], key=lambda p: (size[p], p)))
+    return _as_sources("cover", sorted(picked), docs,
+                       f"{len(picked)} proofs for the {len(having)} kinds of step no audited proof has")
+
+
+def chosen_index(doc, proof: str) -> int:
+    return next(i for i, t in enumerate(doc.theorems) if f"{t.name}@{t.start[0]}" == proof)
 
 
 def audit_bundles(per_bundle: int = 5) -> None:
@@ -381,7 +436,7 @@ def audit_bundles(per_bundle: int = 5) -> None:
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    sources = sample_sources() if SAMPLE_RUN else [
+    sources = cover_sources() if SAMPLE_RUN == "cover" else sample_sources() if SAMPLE_RUN else [
         (name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
         for name, wanted in SELECTION.items()]
     for stem in () if FRESH_RUN else ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
@@ -419,7 +474,7 @@ def audit_bundles(per_bundle: int = 5) -> None:
                     if r - 1 not in shown:
                         continue
                     if len(runs) > 1:
-                        out.append(f"    RUN {r} of {len(runs)} (Lean ran this step once per goal):")
+                        out.append(f"    RUN {r} of {len(runs)} (Lean ran this step several times: once per goal, or again on what the run before left):")
                     for label, goals in (("ALL PENDING GOALS BEFORE", before), ("ALL PENDING GOALS AFTER", after)):
                         out.append(f"    {label}:" + ("" if goals else " none"))
                         for g in goals:
@@ -471,9 +526,10 @@ FILES_FIRST, SELECTION_FIRST = FILES, SELECTION  # the first set, whatever set a
 
 def main() -> None:
     global FILES, SELECTION, OUT, FRESH_RUN, SAMPLE_RUN
-    if "--sample" in sys.argv:
-        FRESH_RUN = SAMPLE_RUN = True  # no sample files; proofs from all three sets
-        return audit_bundles(per_bundle=15)
+    if "--sample" in sys.argv or "--cover" in sys.argv:
+        FRESH_RUN = True  # no sample files; proofs from all three sets
+        SAMPLE_RUN = "cover" if "--cover" in sys.argv else True
+        return audit_bundles(per_bundle=12 if SAMPLE_RUN == "cover" else 15)
     if "--fresh" in sys.argv:
         FILES, SELECTION, OUT, FRESH_RUN = FRESH_FILES, FRESH, ROOT / "build" / "fresh", True
     if "--fresh2" in sys.argv:

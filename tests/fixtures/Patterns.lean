@@ -120,3 +120,25 @@ theorem conv_enter_example (a b c : ℕ) (h : b = c) : a + b = a + c := by
   conv =>
     enter [1, 2]
     rw [h]
+
+/-- A fact that binds an `x` of its own is not changed when the free `x` is shadowed. -/
+theorem shadow_example (x : ℕ) (hf : ∀ x : ℕ, 0 ≤ x) (h : 0 < x) : ∀ y : ℕ, 0 ≤ y := by
+  intro x
+  exact hf x
+
+/-- A step run again until it fails: the last run changes nothing. -/
+theorem repeat_example (a b : ℕ) (h : a = b) : a + 0 + 0 = b := by
+  repeat rw [Nat.add_zero]
+  exact h
+
+/-- One direction left open, the other proved inside the step. -/
+theorem iff_example (p q : Prop) (hpq : p → q) (hqp : q → p) : p ↔ q := by
+  refine ⟨fun h ↦ ?_, fun h ↦ by exact hqp h⟩
+  exact hpq h
+
+/-- `intro` with several names is one step, and `case inl h =>` gives a fact its name. -/
+theorem case_rename (p q : Prop) : p ∨ q → (p → q) → q := by
+  intro hpq hp
+  rcases hpq with _ | _
+  case inl h => exact hp h
+  case inr h => exact h

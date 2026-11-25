@@ -174,7 +174,10 @@ Ollama. What it is and is not:
   244; after fixes, none of either in 243. On 18 further proofs it found 3
   false lines and 13 imprecise ones in 373, and on 60 proofs drawn at random
   18 false lines (all inside `conv` blocks) and 4 imprecise ones in 502;
-  after fixes none in either (see "Tried on proofs it was not tuned for").
+  after fixes none in either. On 44 proofs chosen to cover every kind of
+  step not yet read, 5 false lines and 13 imprecise ones in 683; after
+  fixes none false and 5 imprecise (see "Tried on proofs it was not tuned
+  for").
   So expect about one line in a hundred to be wrong
   on a kind of proof the rules have not met, until it is reported and fixed.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
@@ -649,12 +652,58 @@ length (from 2 lines of the reading to 63).
   contraposition in the second set, and a goal now stated at the start of a
   part in the third (audited again: nothing found).
 
-So the honest figures are these. Three times now the Exact reading has had
+**One proof for every kind of step not yet read** (`--cover`). Each round had
+found its false lines in a kind of step the reading had not been checked on.
+The 1,691 proofs Lean accepted in the 51 files have 140 kinds of tactic step
+between them (as Lean names its syntax); the proofs auditors had read so far
+had 86. For each of the other 54 the shortest proof that has it was taken:
+44 proofs, with `by_contra!`, `intros`, `nth_rw`, `convert!`, `subst`,
+`wlog`, `match`, `case`, `injection`, `repeat`, `choose`, `fun_induction`,
+`grind =>` blocks and the rest.
+
+| | Lines | False | Imprecise |
+|---|---|---|---|
+| As the reading stood after the random sample | 683 | 5 | 13 |
+| After the fixes below (the fifteen proofs they changed audited again) | 685 | 0 | 5 |
+
+- Two of the five false lines were made by a fix of the round before: once a
+  hypothesis shown under a new name (`x` as `x✝`) stopped counting as a
+  change to the facts about it, a fact that binds an `x` of its own was told
+  as changed "from" a statement "to" the very same one. A fact printed as
+  before is now never told as changed.
+- The other three: steps inside a step said to "prove only `X`" where the
+  inner step ran on two goals and proved two things; `repeat`, whose last run
+  fails and changes nothing, said to have finished the proof; and "the steps
+  inside it prove that fact" said of the fact a `refine` adds, where they
+  prove the other direction of the equivalence.
+- A first fix for the first of those made a line of its own false (a stage
+  of the claim that `repeat` works through was named as a side goal); the
+  second audit caught it, and a third found nothing.
+- Imprecise ones that were fixed: `intro k _ hnk ⟨u, hu⟩` labelled `intro k`;
+  `case inl h =>` giving a fact its name without a line saying so; a `match`
+  arm whose variable repeats the name of the one matched on; a note on
+  natural-number `-` left standing over a formula that `zify` had moved to
+  the integers; `wlog`, after which the claim reads the same and is about
+  new variables; an `equals` inside `conv`, which does prove something; a
+  calc link that names a fact, taken from the goal the block began with and
+  not the calc step's own.
+- The five left, each a kind that the printed goals do not show: a variable
+  replaced under its old name earlier in the proof is listed in a later goal
+  line as one "the proof started with"; `obtain rfl := Subsingleton.elim i
+  j` changes an instance hidden in the claim, which prints the same (twice);
+  `rintro (rfl | ⟨c, rfl⟩) <;> ...` splits off a case and closes it inside
+  the one step, and the line reads as one change; and a `filter_upwards ...
+  with x hx using ...` label is cut after `x`.
+- No line of the proofs read in earlier rounds changed, except three `conv`
+  lines of the sample, reworded and audited again.
+
+So the honest figures are these. Four times now the Exact reading has had
 false lines on proofs of kinds its rules had not met: 2 in 244, then 3 in
-373, then 18 in 502, each time from one or two general faults (a keyword, a
-step on several goals, a whole mode of Lean), and none after those were
-fixed. Outside the fault of the round, the lines held. The next unfamiliar
-kind of proof may show another. The local
+373, 18 in 502 and 5 in 683, each time from a few general faults (a keyword,
+a step on several goals, a whole mode of Lean, a fix that overreached), and
+none after those were fixed. Every kind of tactic step in these 51 files
+has now been read by an auditor in at least one proof. Other files will
+have other kinds. The local
 model was wrong in about one sentence in 50 on proofs it had not been tuned
 for, three times its rate on the first set, and rules did not bring that
 down: each run trades the errors a rule removes for new ones elsewhere.
@@ -835,7 +884,7 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files, one proof from Mathlib's Archive, and
-`tests/fixtures/Patterns.lean`, twenty-one small proofs with the steps that
+`tests/fixtures/Patterns.lean`, twenty-five small proofs with the steps that
 were read wrongly or loosely on the later sets of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
@@ -847,8 +896,9 @@ is not installed.
 from Mathlib and its Archive (it needs the downloaded Mathlib) and reports
 what Lean, the tree builder and the Exact reading make of them. With
 `--fresh` it does the same for the second set of thirteen files (and with
-`--fresh2` for the third, of twenty; `--sample` writes the audit bundles for
-the random sample of all three), kept apart
+`--fresh2` for the third, of twenty; `--sample` and `--cover` write the
+audit bundles for the random sample and for one proof per kind of step),
+kept apart
 in `build/fresh/`.
 
 ## Limits
