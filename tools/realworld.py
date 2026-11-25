@@ -14,6 +14,7 @@ Lean, the tree builder and the Exact reading make of them:
     python tools/realworld.py --fresh ...  # the same stages for the second set of files, FRESH_FILES,
                                            #   kept apart in build/fresh/ (see FRESH below)
     python tools/realworld.py --fresh --pick   # which proof of each fresh file the rule selects
+    python tools/realworld.py --fresh2 ...     # a third set, FRESH2_FILES, in build/fresh2/
                                            # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
                                            #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
@@ -118,6 +119,54 @@ FRESH: dict[str, list[str]] = {  # as `--fresh --pick` printed it; nothing was l
     "Trace": ["Matrix.trace_one"],  # 6 steps; 2 of 21 proofs fit the rule
     "Floor": ["Rat.floor_intCast_div_natCast"],  # 11 steps; 10 of 26 proofs fit the rule
     "Log_Basic": ["Real.le_exp_log"],  # 8 steps; 22 of 74 proofs fit the rule
+}
+
+# A third set, taken the same way once the second had been dealt with: twenty files in
+# areas neither earlier set has, picked by subject before any was read, and from each the
+# first proof Lean accepts that has PICK_MIN to PICK_MAX tactic steps.
+FRESH2_FILES = [
+    "Archive/Imo/Imo1959Q2.lean",
+    "Archive/Imo/Imo2005Q3.lean",
+    "Archive/Imo/Imo2011Q3.lean",
+    "Archive/Imo/Imo1987Q1.lean",
+    "Archive/Wiedijk100Theorems/Konigsberg.lean",
+    "Archive/Wiedijk100Theorems/AscendingDescendingSequences.lean",
+    "Mathlib/Data/Set/Function.lean",
+    "Mathlib/Algebra/Group/Basic.lean",
+    "Mathlib/GroupTheory/OrderOfElement.lean",
+    "Mathlib/Topology/Order/IntermediateValue.lean",
+    "Mathlib/Algebra/Polynomial/Roots.lean",
+    "Mathlib/Probability/UniformOn.lean",
+    "Mathlib/Data/Finset/Card.lean",
+    "Mathlib/Combinatorics/SimpleGraph/DegreeSum.lean",
+    "Mathlib/Analysis/MeanInequalities.lean",
+    "Mathlib/NumberTheory/Divisors.lean",
+    "Mathlib/LinearAlgebra/Matrix/Determinant/Basic.lean",
+    "Mathlib/Data/Nat/Digits/Lemmas.lean",
+    "Mathlib/Data/List/Basic.lean",
+    "Mathlib/SetTheory/Cardinal/Finite.lean",
+]
+FRESH2: dict[str, list[str]] = {  # as `--fresh2 --pick` printed it; two files have no proof that fits
+    "Imo1959Q2": ["Imo1959Q2.isGood_iff"],  # 16 steps; 4 of 9 proofs fit the rule
+    # Imo2005Q3: none of its 2 accepted tactic proofs has 6 to 30 steps
+    "Imo2011Q3": ["imo2011_q3"],  # 25 steps; 1 of 1 proofs fit the rule
+    "Imo1987Q1": ["Imo1987Q1.card_fixed_points"],  # 8 steps; 1 of 6 proofs fit the rule
+    # Konigsberg: none of its 5 accepted tactic proofs has 6 to 30 steps
+    "AscendingDescendingSequences": ["Theorems100.maxIncSequencesTo_lt"],  # 21 steps; 2 of 4 proofs fit the rule
+    "Function": ["Set.injOn_union"],  # 7 steps; 10 of 93 proofs fit the rule
+    "Group_Basic": ["pow_mul_pow_eq_one"],  # 6 steps; 16 of 179 proofs fit the rule
+    "OrderOfElement": ["isOfFinOrder_iff_zpow_eq_one"],  # 9 steps; 42 of 139 proofs fit the rule
+    "IntermediateValue": ["IsPreconnected.mem_intervals"],  # 17 steps; 9 of 33 proofs fit the rule
+    "Roots": ["Polynomial.roots_mul"],  # 6 steps; 29 of 121 proofs fit the rule
+    "UniformOn": ["ProbabilityTheory.uniformOn_apply_finset'"],  # 10 steps; 6 of 22 proofs fit the rule
+    "Card": ["Finset.injOn_of_card_image_eq"],  # 9 steps; 14 of 93 proofs fit the rule
+    "DegreeSum": ["SimpleGraph.dart_fst_fiber"],  # 8 steps; 7 of 11 proofs fit the rule
+    "MeanInequalities": ["Real.geom_mean_le_arith_mean_weighted"],  # 19 steps; 29 of 70 proofs fit the rule
+    "Divisors": ["Nat.insert_self_properDivisors"],  # 6 steps; 16 of 94 proofs fit the rule
+    "Determinant_Basic": ["Matrix.det_eq_detp_sub_detp"],  # 13 steps; 18 of 59 proofs fit the rule
+    "Lemmas": ["Nat.ofDigits_eq_sum_mapIdx"],  # 7 steps; 22 of 51 proofs fit the rule
+    "List_Basic": ["List.length_injective_iff"],  # 16 steps; 7 of 140 proofs fit the rule
+    "Finite": ["Nat.bijective_iff_injective_and_card"],  # 12 steps; 5 of 52 proofs fit the rule
 }
 
 OUT = ROOT / "build" / "realworld"
@@ -327,7 +376,12 @@ def audit_bundles(per_bundle: int = 5) -> None:
                         out.append(f"    Lean elaborated the relation this link states as: {n.states}")
                     continue
                 runs = n.runs if len(n.runs) > 1 else [(n.goals_before, n.goals_after)]
-                for r, (before, after) in enumerate(runs[:6], 1):
+                # Every run where there are few; of many, the first six and the last, so that
+                # a line about "the last run's result" can be checked against the record.
+                shown = set(range(len(runs))) if len(runs) <= 10 else {*range(6), len(runs) - 1}
+                for r, (before, after) in enumerate(runs, 1):
+                    if r - 1 not in shown:
+                        continue
                     if len(runs) > 1:
                         out.append(f"    RUN {r} of {len(runs)} (Lean ran this step once per goal):")
                     for label, goals in (("ALL PENDING GOALS BEFORE", before), ("ALL PENDING GOALS AFTER", after)):
@@ -381,6 +435,8 @@ def main() -> None:
     global FILES, SELECTION, OUT, FRESH_RUN
     if "--fresh" in sys.argv:
         FILES, SELECTION, OUT, FRESH_RUN = FRESH_FILES, FRESH, ROOT / "build" / "fresh", True
+    if "--fresh2" in sys.argv:
+        FILES, SELECTION, OUT, FRESH_RUN = FRESH2_FILES, FRESH2, ROOT / "build" / "fresh2", True
     if "--pick" in sys.argv:
         return pick()
     if "--explain" in sys.argv:

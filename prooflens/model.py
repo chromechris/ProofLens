@@ -202,6 +202,13 @@ class Node:
             if rest:
                 said.append(f"the other {rest} runs are not listed here")
             return f"is run {len(self.runs)} times, on different goals: " + "; ".join(said)
+        if len(self.runs) > 1 and len(acted) == 1 and all(
+                any(g["id"] in {a["id"] for a in after} for g in later_before)
+                for (_, after), (later_before, _) in zip(self.runs, self.runs[1:])):
+            # `iterate 6 apply Or.inr`: each run works on the goal the run before left. Told as
+            # one change it reads as if a single `apply Or.inr` did all of it.
+            return (f"is run {len(self.runs)} times, each time on the goal the run before left; "
+                    "taken together it " + self._describe(acted, produced))
         side = self.side_goals() if len(acted) == 1 else []
         if side:
             # A rewrite with a lemma that has hypotheses leaves them as goals of their own.
@@ -245,6 +252,8 @@ class Node:
         claim = _one_line(inner["target"])
         if claim in added:
             return "prove that fact"
+        if acted and not produced and claim == _one_line(acted[0]["target"]):
+            return ""  # the step's own claim again (`next ih _ _ =>` only renames what is known)
         if acted and len(produced) == 1 and claim == _one_line(acted[0]["target"]) != _one_line(
                 produced[0]["target"]) and any(_one_line(h["type"]) == _one_line(produced[0]["target"])
                                                for h in inner["hyps"]):
@@ -406,8 +415,12 @@ class Node:
             # `base` is the goal the whole proof opened with, stated above this part.
             fact = self.induction_fact()
             note = _induction_note(fact) if fact else ""
+            # `exact ⟨_, d.adj, by ext <;> rfl⟩` as a part of its own: the step closes the
+            # goal stated here, and the steps written inside it prove one piece of it.
+            piece = self.inner_goal_note() if self.kind == "step" else ""
             say(_goal_line(opening, base, "Besides what the proof started with: ", self.came_from)
-                + (" T" + note[1:] + "." if note else ""))
+                + (" T" + note[1:] + "." if note else "")
+                + (f" The steps written inside this step {piece}." if piece else ""))
         elif self.kind == "proof":
             if self.defines:
                 say("This is a definition, not a proof. Lean records goals only for the tactic "
@@ -495,12 +508,30 @@ class Node:
             # The facts the author's text refers to by name, as they stand at this point: a
             # fact may have been rewritten since it was introduced (`hnm : n < m`, by now
             # `hnm : m ! < m !`), and a reader who does not see that tells the step wrongly.
-            source = outer if c.synthetic else (c.focus()[0] or c.goals_before or [None])[0]
+            # A step may act on several goals (run once on each, or `exacts [...]` closing
+            # four), and a fact of one name need not say the same in all of them.
+            if c.synthetic:
+                sources, each = [outer], "goal"
+            elif len(c.runs) > 1:
+                sources, each = [next((g for g in before if g["id"] not in {a["id"] for a in after}),
+                                      (before or [None])[0]) for before, after in c.runs], "run"
+            else:
+                sources, each = (c.focus()[0] or c.goals_before[:1] or [None]), "goal"
+            sources = [g for g in sources if g is not None]
+            source = sources[0] if sources else None
+
+            def described(name: str) -> bool:
+                # "changes the known fact `h` from A to B" has said what `h` is. Not so "adds
+                # `hz : ...`; the earlier `hz` is now shown as `hz✝`": the `hz` the text uses
+                # is the earlier one, and its statement is not on the line.
+                shown = _shown(name)
+                return (f"`{shown}`" in body or f"`{shown} : " in body) \
+                    and f"the earlier `{shown}` is now shown as" not in body
+
             facts = [] if source is None or c.kind != "step" else [
-                f for f in named_facts(c.own_text(), source)
-                if f"`{_shown(f['name'])}`" not in body and f"`{_shown(f['name'])} : " not in body]
+                f for f in named_facts(c.own_text(), source) if not described(f["name"])]
             if facts:
-                listed = ", ".join(f"`{_shown(f['name'])} : {_one_line(f['type'])}`"
+                listed = ", ".join(_as_it_stands(f, sources, c.own_text(), each)
                                    for f in facts[:MAX_FACTS_NAMED])
                 more = f" and {len(facts) - MAX_FACTS_NAMED} more" if len(facts) > MAX_FACTS_NAMED else ""
                 if c.rule_of_rewrite and c.text.strip().removeprefix("←").strip(" ,") == facts[0]["name"]:
@@ -564,6 +595,27 @@ def _one_line(text: str) -> str:
 
 
 MAX_FACTS_NAMED = 6
+
+
+def _numbers(found: list[int]) -> str:
+    return str(found[0]) if len(found) == 1 else ", ".join(map(str, found[:-1])) + f" and {found[-1]}"
+
+
+def _as_it_stands(fact: dict, goals: list[dict], text: str, each: str) -> str:
+    """A fact a step names, with its statement: one statement, or, where the step acts on
+    several goals in which the fact of that name says different things, each with the
+    goals (or runs) it holds in."""
+    says: dict[str, list[int]] = {}
+    for i, goal in enumerate(goals, 1):
+        there = next((f for f in named_facts(text, goal) if f["name"] == fact["name"]), None)
+        if there is not None:
+            says.setdefault(_one_line(there["type"]), []).append(i)
+    name = _shown(fact["name"])
+    if len(says) <= 1:
+        return f"`{name} : {_one_line(fact['type'])}`"
+    return f"`{name}` (" + ", ".join(
+        f"`{statement}` in {each}{'s' if len(found) > 1 else ''} {_numbers(found)}"
+        for statement, found in says.items()) + ")"
 # Tactics whose whole text introduces names, and those that introduce names before `:=`
 # or after `with`.
 _ONLY_INTRODUCE = {"intro", "intros", "rintro", "ext", "funext", "by_contra", "by_contra!", "push_neg"}
@@ -589,11 +641,51 @@ def _introduced(text: str) -> set[str]:
     return names
 
 
+def _binders(text: str) -> set[str]:
+    """The names bound by `fun x y =>` inside a text."""
+    names: set[str] = set()
+    for binders in re.findall(r"(?:\bfun|λ)\s+([^=↦]*)(?:=>|↦)", text):
+        names.update(_NAME_RE.findall(binders))
+    return names
+
+
+def _used_part(text: str) -> str | None:
+    """Where a step's text has one part that brings names in and another that uses what is
+    known, the part that uses it: in `rcases f hs with hs | hs` the `hs` before `with` is
+    the fact known already, whatever the pattern after it is called; likewise the body of
+    `have : P := f this` and the term of `suffices P from f h`. None if there is no such split."""
+    word = _first_word(text)
+    if word in _INTRODUCE_AFTER_WITH and " with" in text and word != "by_cases":
+        return text.partition(" with")[0]
+    if word in _INTRODUCE_BEFORE_ASSIGN:
+        # `have h : T := body`: only what stands before the colon is brought in; the statement
+        # `T` and the body use what is known. Without a statement, what follows `:=`.
+        depth, colon = 0, -1
+        for i, ch in enumerate(text):
+            depth += (ch in "([{⟨") - (ch in ")]}⟩")
+            if ch == ":" and depth == 0 and text[i + 1:i + 2] != "=":
+                colon = i
+                break
+        assign = text.find(":=")
+        if colon >= 0 and (assign < 0 or colon < assign):
+            used = text[colon + 1:]
+        elif assign >= 0:
+            used = text[assign + 2:]
+        elif word in ("suffices", "rsuffices"):
+            used = text.partition(" ")[2]  # `suffices P from f h`: nothing is named but `this`
+        else:
+            return None
+        return used.partition(" with")[0] if word == "set" else used  # `set x := e with hx`
+    return None
+
+
 def named_facts(text: str, goal: dict) -> list[dict]:
     """The known facts of `goal` that the text of a step refers to by name, in the order
     it names them. `h.2` and `h.symm` name `h`."""
     facts = {h["name"]: h for h in goal["hyps"] if h.get("isProp") and "✝" not in h["name"]}
-    introduced = _introduced(text)
+    used = _used_part(text)
+    introduced = _introduced(text) if used is None else _binders(used)
+    text = text if used is None else used
     found: list[dict] = []
     for token in _NAME_RE.findall(text):
         name = token.split(".")[0]
@@ -832,15 +924,32 @@ def _hyp_id(h: dict):
     return h.get("fvar") or (h["name"], _one_line(h["type"]))
 
 
+_NAME_END = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+
+
+def _with_names(text: str, shown_as: dict[str, str]) -> str:
+    """`text` with each hypothesis named as Lean now shows it."""
+    if not shown_as:
+        return text
+    names = "|".join(re.escape(n) for n in sorted(shown_as, key=len, reverse=True))
+    return re.sub(rf"(?<![\w.✝])({names})(?![\w'✝{_NAME_END}])", lambda m: shown_as[m.group(1)], text)
+
+
 def _compare(before: list[dict], after: list[dict],
              bound: tuple = ()) -> tuple[list[dict], list[dict], list[tuple[str, str]]]:
     """(hypotheses new in `after`, hypotheses of `before` that are gone or altered,
     (old name, new name) of those still there but shown under another name).
     `bound`: names that the case `after` belongs to brings in itself (`| cons x xs ih =>`)."""
-    def same(a: dict, b: dict) -> bool:
-        return _one_line(a["type"]) == _one_line(b["type"])
-
     old = {_hyp_id(h): h for h in before}
+    # Lean shows a hypothesis it kept under another name when a new one takes its name
+    # (`head✝` becomes `head✝¹`), and so prints every fact about it differently. That is
+    # no change to those facts.
+    shown_as = {old[_hyp_id(h)]["name"]: h["name"] for h in after
+                if _hyp_id(h) in old and old[_hyp_id(h)]["name"] != h["name"]}
+
+    def same(a: dict, b: dict) -> bool:
+        return _with_names(_one_line(a["type"]), shown_as) == _one_line(b["type"])
+
     kept, unmatched, renamed = set(), [], []
     for h in after:
         was = old.get(_hyp_id(h))
@@ -848,7 +957,7 @@ def _compare(before: list[dict], after: list[dict],
             unmatched.append(h)
             continue
         kept.add(_hyp_id(h))
-        if was["name"] != h["name"] and "✝" not in was["name"]:
+        if was["name"] != h["name"]:
             renamed.append((was["name"], h["name"]))
     # Lean re-creates hypotheses it did not really touch (`rw ... at h` re-introduces
     # everything listed after `h`), under a new identity but the same name and type.
@@ -894,7 +1003,7 @@ def case_patterns(source: str) -> dict[str, set[str]]:
 
 
 def _renamed(pairs: list[tuple[str, str]]) -> str:
-    return ", ".join(f"the earlier `{a}` is now shown as `{b}`" for a, b in pairs)
+    return ", ".join(f"the earlier `{_shown(a)}` is now shown as `{_shown(b)}`" for a, b in pairs)
 
 
 def _asks_for_object(goal: dict) -> bool:
@@ -1005,6 +1114,10 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     if renamed:
         phrases.append(_renamed(renamed))
     old_claim, new_claim = _one_line(before["target"]), _one_line(after["target"])
+    if old_claim != new_claim and _with_names(old_claim, dict(renamed)) == new_claim:
+        # Only the names in it are shown differently.
+        phrases.append(f"the claim is the same, now shown as `{new_claim}`")
+        return "; ".join(phrases)
     if _asks_for_object(before) or _asks_for_object(after):
         # One of the two is not a statement: say what is asked for, not that a "claim" changed.
         was = (f"what is to be given, an element of `{old_claim}`," if _asks_for_object(before)

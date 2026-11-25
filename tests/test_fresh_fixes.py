@@ -179,3 +179,37 @@ def test_note_on_rounding_division_says_when_another_division_is_exact():
            "is of that kind: a formula has one that rounds and one that divides exactly" in goal
     # Where every `/` rounds, the note stays as it was.
     assert lines_of("int_div_le")[""].endswith("gives an integer (it rounds).")
+
+
+def test_fact_named_on_several_goals_is_given_as_it_stands_in_each():
+    # After `rcases h with h | h` the two goals each have an `h`, and they say different things.
+    line = lines_of("or_swap'")["exacts [Or.inr h, Or.inl h]"]
+    assert line == ("Finishes 2 goals at once: `q ∨ p`; `q ∨ p`; the step names the known fact `h` "
+                    "(`p` in goal 1, `q` in goal 2).")
+    # One goal, one statement: as before.
+    assert lines_of("eq_zero_of_bounds")["exact hpos 0"].endswith(
+        "the step names the known fact `hpos : ∀ (x : ℕ), 0 ≤ f x`.")
+
+
+def test_term_after_from_names_what_is_known():
+    line = lines_of("eq_zero_of_bounds")["suffices 0 ≤ f 0 from le_antisymm (hnp 0) this"]
+    assert line.endswith("the step names the known fact `hnp : ∀ (x : ℕ), f x ≤ 0`.")
+
+
+def test_step_run_again_on_what_it_left_says_how_often():
+    lines = lines_of("mem_last")
+    assert lines["apply Or.inr"].startswith(
+        "Is run 3 times, each time on the goal the run before left; taken together it replaces the "
+        "claim `x ∈ {1, 2, 3, x}` by `x ∈ {x}`")
+    assert lines["iterate 3"].startswith("Replaces the claim `x ∈ {1, 2, 3, x}` by `x ∈ {x}`")
+
+
+def test_name_lean_now_shows_differently_is_a_renaming_and_changes_no_fact():
+    line = lines_of("ne_nil_of_length_eq")["cases l2"]
+    cons = line.split("(2) case cons.cons: ")[1]
+    # The new `head✝`, `tail✝` push the earlier ones to `head✝¹`, `tail✝¹`. `hl` is about the
+    # earlier ones and has not changed; only `h`, which mentioned `l2`, has.
+    assert "the earlier `head✝` is now shown as `head✝¹`, the earlier `tail✝` is now shown as `tail✝¹`" in cons
+    assert "`hl`" not in cons
+    assert cons.startswith("changes the known fact `h` from `(head✝ :: tail✝).length = l2.length` to "
+                           "`(head✝¹ :: tail✝¹).length = (head✝ :: tail✝).length`")

@@ -483,8 +483,13 @@ def test_facts_a_step_names_are_given_as_they_stand_at_that_point():
     assert names("intro h hn") == []
     assert names("refine ⟨fun h => ?_, fun hn => foo hn hnm⟩") == ["hnm"]
     assert names("obtain ⟨k, hn⟩ := bar h") == ["h"]
-    assert names("have hn : 0 < m := lt_trans zero_lt_one hn") == []  # which `hn` is meant cannot be told
+    # What follows `:=` (or `from`), and what stands before `with`, uses what is known already,
+    # whatever the step goes on to call by the same name.
+    assert names("have hn : 0 < m := lt_trans zero_lt_one hn") == ["hn"]
     assert names("rcases h with hn | hnm") == ["h"]
+    assert names("rcases foo (hn.le.trans h.le) with hn | hn") == ["hn", "h"]
+    assert names("suffices 0 ≤ n from le_antisymm (h.le) this") == ["h"]
+    assert names("obtain ⟨k, hn⟩ := bar fun h => baz h hnm") == ["hnm"]
     assert names("simp") == []
 
     # The line gives each fact with what it says at that point of the proof.

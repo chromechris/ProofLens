@@ -79,3 +79,33 @@ theorem lt_succ_via_pred (n k : ℕ) (h : k < n) : k < n + 1 := by
 /-- One formula with a division that rounds and one that does not. -/
 theorem floor_half (n : ℤ) (h : ⌊(n : ℚ) / 2⌋ = n / 2) : ⌊(n : ℚ) / 2⌋ = n / 2 := by
   exact h
+
+/-- One step on two goals, in which the fact of one name says different things. -/
+theorem or_swap' (p q : Prop) (h : p ∨ q) : q ∨ p := by
+  rcases h with h | h
+  exacts [Or.inr h, Or.inl h]
+
+/-- A step repeated on the goal it left. -/
+theorem mem_last (x : ℕ) : x ∈ ({1, 2, 3, x} : Set ℕ) := by
+  iterate 3 apply Or.inr
+  exact rfl
+
+/-- Lean renumbers its own names when a new variable takes an old one's place. -/
+theorem ne_nil_of_length_eq (l1 l2 : List ℕ) (h : l1.length = l2.length) (hl : l1 ≠ []) :
+    l2 ≠ [] := by
+  cases l1
+  · exact absurd rfl hl
+  · cases l2
+    · simp at h
+    · simp
+
+/-- A step whose inner steps prove one piece of its goal. -/
+theorem exists_pair (n : ℕ) (h : 0 < n) : ∃ m k : ℕ, m < n ∧ k = m + 0 := by
+  exact ⟨0, 0, h, by
+    show 0 = 0 + 0
+    rfl⟩
+
+/-- `suffices ... from`: the term after `from` names what is known. -/
+theorem eq_zero_of_bounds (f : ℕ → ℕ) (hpos : ∀ x, 0 ≤ f x) (hnp : ∀ x, f x ≤ 0) : f 0 = 0 := by
+  suffices 0 ≤ f 0 from le_antisymm (hnp 0) this
+  exact hpos 0
