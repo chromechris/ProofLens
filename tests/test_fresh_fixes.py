@@ -270,3 +270,22 @@ def test_block_around_a_repeated_step_does_not_call_a_stage_of_the_claim_a_side_
     # `repeat` must not say its inner steps "prove only" the stage in between.
     line = lines_of("repeat_example")["repeat"]
     assert line.endswith("it now suffices to prove the new claim). The steps inside it:")
+
+
+def test_do_block_put_on_one_line_keeps_its_statements_apart():
+    from prooflens.model import _one_line
+
+    printed = ("foldlM f b l =\n  foldl\n    (fun mb a => do\n      let b ← mb\n      f b a)\n    (pure b) l")
+    # Joined by spaces, `do let b ← mb f b a` would bind `b` to `mb f b a`.
+    assert _one_line(printed) == "foldlM f b l = foldl (fun mb a => do let b ← mb; f b a) (pure b) l"
+    nested = "do\n  let x ← a\n  if c then do\n    g x\n    h x\n  pure x"
+    assert _one_line(nested) == "do let x ← a; if c then do g x; h x; pure x"
+    assert _one_line("a +\n    b = c") == "a + b = c"
+
+
+def test_do_block_after_an_opening_bracket_is_kept_apart_too():
+    from prooflens.model import _one_line
+
+    printed = "∀ (mb : m β),\n  (do\n      let b ← mb\n      foldlM f b l) =\n    foldl g mb l"
+    assert _one_line(printed) == "∀ (mb : m β), (do let b ← mb; foldlM f b l) = foldl g mb l"
+    assert _one_line("undo\n  x\n  y") == "undo x y"  # a name that ends in "do" opens no block

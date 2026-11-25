@@ -176,8 +176,9 @@ Ollama. What it is and is not:
   18 false lines (all inside `conv` blocks) and 4 imprecise ones in 502;
   after fixes none in either. On 44 proofs chosen to cover every kind of
   step not yet read, 5 false lines and 13 imprecise ones in 683; after
-  fixes none false and 5 imprecise (see "Tried on proofs it was not tuned
-  for").
+  fixes none false and 5 imprecise. On a second random sample of 60, drawn
+  after all those fixes, no step was told wrongly in 411 lines; one proof's
+  formulas were misquoted (see "Tried on proofs it was not tuned for").
   So expect about one line in a hundred to be wrong
   on a kind of proof the rules have not met, until it is reported and fixed.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
@@ -697,13 +698,33 @@ had 86. For each of the other 54 the shortest proof that has it was taken:
 - No line of the proofs read in earlier rounds changed, except three `conv`
   lines of the sample, reworded and audited again.
 
-So the honest figures are these. Four times now the Exact reading has had
-false lines on proofs of kinds its rules had not met: 2 in 244, then 3 in
-373, 18 in 502 and 5 in 683, each time from a few general faults (a keyword,
-a step on several goals, a whole mode of Lean, a fix that overreached), and
-none after those were fixed. Every kind of tactic step in these 51 files
-has now been read by an auditor in at least one proof. Other files will
-have other kinds. The local
+**A second random sample** (`--sample2`), drawn after all of the above to see
+whether a round would come back with nothing: 60 more proofs with a new
+seed, from the 1,532 that none of the rounds had taken.
+
+| | Lines | Steps told wrongly | Other findings |
+|---|---|---|---|
+| As the reading stood after the round before | 411 | 0 | 1 |
+| That one proof after the fix, audited again | 11 | 0 | 0 |
+
+- No line said anything false or imprecise about what a step did, about a
+  goal, about the facts a step names or about the arithmetic: in 59 of the
+  60 proofs the four auditors had no finding at all.
+- The one finding was a formula, in the eleven lines of one proof. Lean
+  prints a `do` block over several lines; put on one line with spaces, `do
+  let b ← mb` and `f b a` read as one statement, which is another term. The
+  first auditor called it imprecise, a later one false. The breaks between
+  the statements of a `do` block are now kept as `;`, and an auditor who
+  compared all 26 blocks of that proof with Lean's print found nothing.
+
+So the honest figures are these. Four times the Exact reading had false
+lines on proofs of kinds its rules had not met: 2 in 244, then 3 in 373, 18
+in 502 and 5 in 683, each time from a few general faults (a keyword, a step
+on several goals, a whole mode of Lean, a fix that overreached), and none
+after those were fixed. The fifth time, on proofs drawn at random, no step
+was told wrongly in 411 lines and one proof had its formulas misquoted.
+Every kind of tactic step in these 51 files has been read by an auditor in
+at least one proof. Other files will have other kinds. The local
 model was wrong in about one sentence in 50 on proofs it had not been tuned
 for, three times its rate on the first set, and rules did not bring that
 down: each run trades the errors a rule removes for new ones elsewhere.
@@ -896,9 +917,9 @@ is not installed.
 from Mathlib and its Archive (it needs the downloaded Mathlib) and reports
 what Lean, the tree builder and the Exact reading make of them. With
 `--fresh` it does the same for the second set of thirteen files (and with
-`--fresh2` for the third, of twenty; `--sample` and `--cover` write the
-audit bundles for the random sample and for one proof per kind of step),
-kept apart
+`--fresh2` for the third, of twenty; `--sample`, `--cover` and `--sample2`
+write the audit bundles for the two random samples and for one proof per
+kind of step), kept apart
 in `build/fresh/`.
 
 ## Limits

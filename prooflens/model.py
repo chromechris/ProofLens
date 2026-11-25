@@ -673,7 +673,29 @@ class Node:
 
 
 def _one_line(text: str) -> str:
-    return " ".join(text.split())
+    """A formula Lean printed over several lines, on one. In a `do` block the line breaks
+    separate the statements: joined by spaces, `do let b ← mb` and `f b a` would read as
+    one statement, so those breaks become `;`."""
+    if "do\n" not in text:
+        return " ".join(text.split())
+    out: list[str] = []
+    blocks: list[list] = []  # for each `do` block we are in: [indent of its statements, one seen]
+    opens = False  # the line before ended in `do`
+    for raw in text.split("\n"):
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if opens:
+            blocks.append([indent, False])
+        while blocks and indent < blocks[-1][0]:
+            blocks.pop()
+        another = bool(blocks) and indent == blocks[-1][0] and blocks[-1][1]
+        if blocks and indent == blocks[-1][0]:
+            blocks[-1][1] = True
+        out.append(("; " if another else " " if out else "") + line)
+        opens = bool(re.search(r"(?<![\w.'])do$", line))  # `=> do`, and `(do` on a line of its own
+    return "".join(out)
 
 
 MAX_FACTS_NAMED = 6

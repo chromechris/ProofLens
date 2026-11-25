@@ -19,6 +19,8 @@ Lean, the tree builder and the Exact reading make of them:
                                                #   Lean accepted in the three sets (build/sample/)
     python tools/realworld.py --cover          # ... and for one proof with each kind of tactic step
                                                #   that no audited proof has (build/cover/)
+    python tools/realworld.py --sample2        # ... and for a second random sample, of the proofs
+                                               #   none of the above took (build/sample2/)
                                            # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
                                            #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
@@ -402,12 +404,9 @@ def _kinds(thm) -> set[str]:
     return {n.lean_kind for n in thm.root.walk() if n.kind == "step" and not n.synthetic}
 
 
-def cover_sources() -> list[tuple]:
-    """Every round on unseen proofs found its false lines in a kind of step the reading had
-    not been checked on. So: for each kind of step that no audited proof has, the shortest
-    proof that has it (rarest kinds first; a proof taken for one kind counts for all it has)."""
-    every, docs, taken = _accepted()
-    read = taken | set(_drawn(every, taken))
+def _covering(every: list[tuple], docs: dict, read: set) -> tuple[list[tuple], int]:
+    """For each kind of step that no proof in `read` has, the shortest proof that has it
+    (rarest kinds first; a proof taken for one kind counts for all it has); and how many kinds."""
     kinds, size = {}, {}
     for folder, name, proof in every:
         thm = docs[folder, name].theorems[chosen_index(docs[folder, name], proof)]
@@ -423,8 +422,34 @@ def cover_sources() -> list[tuple]:
         if any(kind in kinds[p] for p in picked):
             continue
         picked.append(min(having[kind], key=lambda p: (size[p], p)))
-    return _as_sources("cover", sorted(picked), docs,
-                       f"{len(picked)} proofs for the {len(having)} kinds of step no audited proof has")
+    return sorted(picked), len(having)
+
+
+def cover_sources() -> list[tuple]:
+    """Every round on unseen proofs found its false lines in a kind of step the reading had
+    not been checked on. So: one proof for every kind of step that no audited proof has."""
+    every, docs, taken = _accepted()
+    picked, kinds = _covering(every, docs, taken | set(_drawn(every, taken)))
+    return _as_sources("cover", picked, docs,
+                       f"{len(picked)} proofs for the {kinds} kinds of step no audited proof has")
+
+
+SAMPLE2_SEED = 20261125
+
+
+def sample2_sources() -> list[tuple]:
+    """A second random sample, drawn after every fix so far, from the proofs that neither the
+    three sets, nor the first sample, nor the proofs taken for their kinds of step have used:
+    to see whether a round on unseen proofs comes back with nothing false."""
+    import random
+
+    every, docs, taken = _accepted()
+    first = set(_drawn(every, taken))
+    read = taken | first | set(_covering(every, docs, taken | first)[0])
+    pool = sorted(p for p in every if p not in read)
+    drawn = sorted(random.Random(SAMPLE2_SEED).sample(pool, SAMPLE_SIZE))
+    return _as_sources("sample2", drawn, docs,
+                       f"{SAMPLE_SIZE} of {len(pool)} proofs, seed {SAMPLE2_SEED}")
 
 
 def chosen_index(doc, proof: str) -> int:
@@ -436,7 +461,8 @@ def audit_bundles(per_bundle: int = 5) -> None:
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    sources = cover_sources() if SAMPLE_RUN == "cover" else sample_sources() if SAMPLE_RUN else [
+    sources = cover_sources() if SAMPLE_RUN == "cover" else sample2_sources() if SAMPLE_RUN == "second" \
+        else sample_sources() if SAMPLE_RUN else [
         (name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
         for name, wanted in SELECTION.items()]
     for stem in () if FRESH_RUN else ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
@@ -526,9 +552,9 @@ FILES_FIRST, SELECTION_FIRST = FILES, SELECTION  # the first set, whatever set a
 
 def main() -> None:
     global FILES, SELECTION, OUT, FRESH_RUN, SAMPLE_RUN
-    if "--sample" in sys.argv or "--cover" in sys.argv:
+    if "--sample" in sys.argv or "--cover" in sys.argv or "--sample2" in sys.argv:
         FRESH_RUN = True  # no sample files; proofs from all three sets
-        SAMPLE_RUN = "cover" if "--cover" in sys.argv else True
+        SAMPLE_RUN = "cover" if "--cover" in sys.argv else "second" if "--sample2" in sys.argv else True
         return audit_bundles(per_bundle=12 if SAMPLE_RUN == "cover" else 15)
     if "--fresh" in sys.argv:
         FILES, SELECTION, OUT, FRESH_RUN = FRESH_FILES, FRESH, ROOT / "build" / "fresh", True
