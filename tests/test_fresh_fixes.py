@@ -213,3 +213,21 @@ def test_name_lean_now_shows_differently_is_a_renaming_and_changes_no_fact():
     assert "`hl`" not in cons
     assert cons.startswith("changes the known fact `h` from `(head✝ :: tail✝).length = l2.length` to "
                            "`(head✝¹ :: tail✝¹).length = (head✝ :: tail✝).length`")
+
+
+def test_inside_conv_what_is_in_focus_is_not_a_claim_to_prove():
+    lines = lines_of("conv_lhs_example")
+    # The block as a whole does replace the claim; its inner steps only rewrite a part of it.
+    assert lines["conv_lhs =>"] == (
+        "Replaces the claim `a + 0 = b` by `a = b` (a backward step: nothing new is known yet, it now "
+        "suffices to prove the new claim). The steps inside it rewrite a part of the claim and prove "
+        "nothing by themselves:")
+    assert lines[""] == ("In focus, inside `conv`: `a + 0`. The steps below work on this expression: "
+                         "they rewrite it, or move to a part of it. Nothing is proved here.")
+    assert lines["rw [Nat.add_zero]"] == "Changes what is in focus from `a + 0` to `a`."
+    # Moving the focus is told the same way, and a fact the rewrite names is still listed.
+    lines = lines_of("conv_enter_example")
+    assert lines["enter [1, 2]"].startswith("Changes what is in focus from `a + b = a + c` to `b`.")
+    assert lines["rw [h]"] == "Changes what is in focus from `b` to `c`; the step names the known fact `h : b = c`."
+    assert not any("suffices to prove" in text or "To prove" in text
+                   for lean, text in lines.items() if lean not in ("conv =>",) and "Given" not in text)

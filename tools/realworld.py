@@ -15,6 +15,8 @@ Lean, the tree builder and the Exact reading make of them:
                                            #   kept apart in build/fresh/ (see FRESH below)
     python tools/realworld.py --fresh --pick   # which proof of each fresh file the rule selects
     python tools/realworld.py --fresh2 ...     # a third set, FRESH2_FILES, in build/fresh2/
+    python tools/realworld.py --sample         # audit bundles for a random sample of all the proofs
+                                               #   Lean accepted in the three sets (build/sample/)
                                            # (PROOFLENS_BACKEND / PROOFLENS_CHECKER choose the model;
                                            #  PROOFLENS_RUN_TAG keeps its readings in files of their own)
                                            #   (what an auditor is told: tools/audit_instructions.txt)
@@ -341,13 +343,47 @@ def explain_selection() -> None:
         print(f"used: {used}")
 
 
+# The three sets each take proofs by a rule that favours the first, simple lemmas of a
+# file. A random sample of everything else Lean accepted in those files, of any length,
+# drawn with a fixed seed so that it can be drawn again.
+SAMPLE_SEED, SAMPLE_SIZE = 20261124, 60
+
+
+def sample_sources() -> list[tuple]:
+    """The sample, as `audit_bundles` takes its proofs: (file, [name@line], document, no saved file)."""
+    import random
+
+    global OUT
+    pool, docs = [], {}
+    for folder, files, picked in (("realworld", FILES_FIRST, SELECTION_FIRST), ("fresh", FRESH_FILES, FRESH),
+                                  ("fresh2", FRESH2_FILES, FRESH2)):
+        OUT = ROOT / "build" / folder
+        for rel, name in names_of(files).items():
+            doc = docs[folder, name] = load(name)
+            done = set(chosen(doc, picked.get(name, [])))  # read by an auditor already
+            pool += [(folder, name, f"{t.name}@{t.start[0]}") for t in doc.theorems
+                     if t.root is not None and t.status == "verified" and t.id not in done]
+    drawn = sorted(random.Random(SAMPLE_SEED).sample(sorted(pool), SAMPLE_SIZE))
+    OUT = ROOT / "build" / "sample"
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "sample.txt").write_text(
+        f"{SAMPLE_SIZE} of {len(pool)} proofs, seed {SAMPLE_SEED}\n"
+        + "\n".join("  ".join(entry) for entry in drawn) + "\n", encoding="utf-8")
+    print(f"{SAMPLE_SIZE} of {len(pool)} proofs drawn with seed {SAMPLE_SEED}; listed in {OUT / 'sample.txt'}")
+    by_file: dict[tuple, list[str]] = {}
+    for folder, name, proof in drawn:
+        by_file.setdefault((folder, name), []).append(proof)
+    return [(name, proofs, docs[folder, name], OUT / "none.json") for (folder, name), proofs in by_file.items()]
+
+
 def audit_bundles(per_bundle: int = 5) -> None:
     """Write what an auditor needs for the proofs in SELECTION: Lean's raw goals around
     every step (no computed effect lines), then the texts to check against them."""
     from prooflens.explain import AUDIENCES
 
-    sources = [(name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
-               for name, wanted in SELECTION.items()]
+    sources = sample_sources() if SAMPLE_RUN else [
+        (name, wanted, load(name), OUT / f"{name}{tag()}.explanations.json")
+        for name, wanted in SELECTION.items()]
     for stem in () if FRESH_RUN else ("Basics", "MathlibBasics"):  # the sample files: every proof explained in them
         trace = json.loads((ROOT / "build" / f"{stem}.trace.json").read_text(encoding="utf-8"))
         doc = build_document(trace, (ROOT / "examples" / f"{stem}.lean").read_text(encoding="utf-8"))
@@ -429,10 +465,15 @@ def audit_bundles(per_bundle: int = 5) -> None:
 
 
 FRESH_RUN = False
+SAMPLE_RUN = False
+FILES_FIRST, SELECTION_FIRST = FILES, SELECTION  # the first set, whatever set a run is about
 
 
 def main() -> None:
-    global FILES, SELECTION, OUT, FRESH_RUN
+    global FILES, SELECTION, OUT, FRESH_RUN, SAMPLE_RUN
+    if "--sample" in sys.argv:
+        FRESH_RUN = SAMPLE_RUN = True  # no sample files; proofs from all three sets
+        return audit_bundles(per_bundle=15)
     if "--fresh" in sys.argv:
         FILES, SELECTION, OUT, FRESH_RUN = FRESH_FILES, FRESH, ROOT / "build" / "fresh", True
     if "--fresh2" in sys.argv:

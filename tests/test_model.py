@@ -599,8 +599,8 @@ def test_contraposition_is_not_told_as_a_fact_that_changed():
     line = patterns()["pos_of_ne_zero'"]["contrapose! h"]
     assert line == (
         "Changes the known fact `h` from `x ≠ 0` to `x ≤ 0`; the claim becomes `x = 0`; this is a "
-        "contraposition: the new `h` is the negation of the earlier claim, in simplified form, and the "
-        "new claim is the negation of the earlier `h`, which is no longer known.")
+        "contraposition: the new `h` is the negation of the earlier claim and the new claim is the "
+        "negation of the earlier `h` (both in simplified form); the earlier `h` is no longer known.")
 
 
 def test_rwa_says_which_known_fact_closes_what_its_rewrites_leave():

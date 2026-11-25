@@ -109,3 +109,14 @@ theorem exists_pair (n : ℕ) (h : 0 < n) : ∃ m k : ℕ, m < n ∧ k = m + 0 :
 theorem eq_zero_of_bounds (f : ℕ → ℕ) (hpos : ∀ x, 0 ≤ f x) (hnp : ∀ x, f x ≤ 0) : f 0 = 0 := by
   suffices 0 ≤ f 0 from le_antisymm (hnp 0) this
   exact hpos 0
+
+/-- `conv`: the steps inside rewrite a part of the claim and prove nothing by themselves. -/
+theorem conv_lhs_example (a b : ℕ) (h : b = a) : a + 0 = b := by
+  conv_lhs => rw [Nat.add_zero]
+  exact h.symm
+
+/-- `conv` with a move of the focus before the rewrite. -/
+theorem conv_enter_example (a b c : ℕ) (h : b = c) : a + b = a + c := by
+  conv =>
+    enter [1, 2]
+    rw [h]

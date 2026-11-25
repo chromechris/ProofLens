@@ -172,8 +172,10 @@ Ollama. What it is and is not:
   been written against. On 13 proofs taken afterwards from files ProofLens
   had never read, the same audit found 2 false lines and 7 imprecise ones in
   244; after fixes, none of either in 243. On 18 further proofs it found 3
-  false lines and 13 imprecise ones in 373, and after fixes none (see "Tried
-  on proofs it was not tuned for"). So expect about one line in a hundred to be wrong
+  false lines and 13 imprecise ones in 373, and on 60 proofs drawn at random
+  18 false lines (all inside `conv` blocks) and 4 imprecise ones in 502;
+  after fixes none in either (see "Tried on proofs it was not tuned for").
+  So expect about one line in a hundred to be wrong
   on a kind of proof the rules have not met, until it is reported and fixed.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
   are matched by Lean's identity for them first and by name and type second.
@@ -618,10 +620,41 @@ cardinals). Lean accepted all 20 (1,184 tactic proofs); two have no proof of
   its goal.
 - Again none of the fixes changed a line of the 49 proofs read before.
 
-So the honest figures are these. Twice now the Exact reading has had a false
-line in about 120 on proofs of kinds its rules had not met (2 in 244, then 3
-in 373), each time from one or two general faults, and none after those were
-fixed; the next unfamiliar proof may show another. The local
+**A random sample** (`--sample`). The three sets each take from a file the
+first proof of a middling length, which favours the early, simple lemmas. So
+60 proofs were drawn at random, with a fixed seed, from the 1,636 tactic
+proofs Lean accepted in those 51 files and no auditor had read, of any
+length (from 2 lines of the reading to 63).
+
+| | Lines | False | Imprecise |
+|---|---|---|---|
+| As the reading stood after the third set | 502 | 18 | 4 |
+| After the fixes below (the seven proofs they changed audited again) | 498 | 0 | 0 |
+
+- All 18 false lines were in three proofs and had one cause: `conv`. Inside a
+  `conv` block Lean's goal is not a statement but the part of the claim in
+  focus, which the steps rewrite; Lean prints it with `|` where a goal has
+  `⊢`. The reading called it a claim "to prove" and told each rewrite of it
+  as a backward step after which "it now suffices to prove" a number. It now
+  says "In focus, inside `conv`: `e`", tells a step as "changes what is in
+  focus from `A` to `B`", and says on the block's own line that the steps
+  inside it rewrite a part of the claim and prove nothing by themselves. The
+  layers of syntax Lean records for the body of a `conv` block are no longer
+  shown as steps within steps.
+- The other 57 proofs (464 lines) had no false line. The
+  imprecise ones: a contraposition said to simplify the new fact and not the
+  new claim, which it also does; and a `suffices` set out as a part of its
+  own, whose first inner step worked on a goal the part had not stated.
+- Two of the earlier proofs changed by a line each: the wording of a
+  contraposition in the second set, and a goal now stated at the start of a
+  part in the third (audited again: nothing found).
+
+So the honest figures are these. Three times now the Exact reading has had
+false lines on proofs of kinds its rules had not met: 2 in 244, then 3 in
+373, then 18 in 502, each time from one or two general faults (a keyword, a
+step on several goals, a whole mode of Lean), and none after those were
+fixed. Outside the fault of the round, the lines held. The next unfamiliar
+kind of proof may show another. The local
 model was wrong in about one sentence in 50 on proofs it had not been tuned
 for, three times its rate on the first set, and rules did not bring that
 down: each run trades the errors a rule removes for new ones elsewhere.
@@ -802,8 +835,8 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files, one proof from Mathlib's Archive, and
-`tests/fixtures/Patterns.lean`, nineteen small proofs with the steps that
-were read wrongly or loosely on the second and third sets of proofs) and
+`tests/fixtures/Patterns.lean`, twenty-one small proofs with the steps that
+were read wrongly or loosely on the later sets of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
 stand-ins. The Claude backend is tested against a stand-in for the API, so no
@@ -814,7 +847,8 @@ is not installed.
 from Mathlib and its Archive (it needs the downloaded Mathlib) and reports
 what Lean, the tree builder and the Exact reading make of them. With
 `--fresh` it does the same for the second set of thirteen files (and with
-`--fresh2` for the third, of twenty), kept apart
+`--fresh2` for the third, of twenty; `--sample` writes the audit bundles for
+the random sample of all three), kept apart
 in `build/fresh/`.
 
 ## Limits

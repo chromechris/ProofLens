@@ -22,6 +22,9 @@ WRAPPER_KINDS = {
     "Lean.Parser.Tactic.tacticSeqBracketed",
     "Lean.Parser.Tactic.paren",
     "Lean.calcSteps",  # the body of a `calc`; its steps are recorded separately
+    # The body of a `conv` block, which Lean records once per layer of its syntax.
+    "Lean.Parser.Tactic.Conv.convSeq", "Lean.Parser.Tactic.Conv.convSeq1Indented",
+    "Lean.Parser.Tactic.Conv.convSeqBracketed",
     # Names inside a tactic, such as the `y` of `intro x y`. Not steps.
     "ident", "Lean.binderIdent", "Lean.Parser.Term.hole", "Lean.Parser.Term.syntheticHole",
 }
@@ -250,6 +253,8 @@ class Node:
         added = {_one_line(h["type"]) for g in produced[:1] for h in _compare(acted[0]["hyps"], g["hyps"])[0]
                  if h.get("isProp")} if acted else set()
         claim = _one_line(inner["target"])
+        if _in_conv(inner):
+            return "rewrite a part of the claim and prove nothing by themselves"
         if claim in added:
             return "prove that fact"
         if acted and not produced and claim == _one_line(acted[0]["target"]):
@@ -286,10 +291,10 @@ class Node:
         name = words[1]
         if f"changes the known fact `{_shown(name)}` from" not in said:
             return ""
-        simplified = ", in simplified form," if words[0].endswith("!") else ""
+        simplified = " (both in simplified form)" if words[0].endswith("!") else ""
         return (f"; this is a contraposition: the new `{_shown(name)}` is the negation of the earlier "
-                f"claim{simplified} and the new claim is the negation of the earlier `{_shown(name)}`, "
-                "which is no longer known")
+                f"claim and the new claim is the negation of the earlier `{_shown(name)}`{simplified}; "
+                f"the earlier `{_shown(name)}` is no longer known")
 
     def closing_fact_note(self) -> str:
         """`rwa [...]` rewrites and then closes what is left with a known fact. The lines
@@ -335,6 +340,9 @@ class Node:
             return (f"takes up {len(acted)} goals at once ({_claims(acted)}) and leaves "
                     f"{len(produced)} in their place ({_claims(produced)})")
         if not produced:
+            if _in_conv(acted[0]):
+                return (("this block as a whole" if self.children else "this step")
+                        + f" ends the rewriting of what was in focus, `{claim}`")
             if _asks_for_object(acted[0]):
                 if self.children:
                     return f"this block as a whole gives the element of `{claim}` that is asked for"
@@ -434,8 +442,17 @@ class Node:
         elif len(own) == 1:
             # E.g. `have h : P := ...`: the step changes one goal, and the steps written
             # inside it prove something else, which need not be all of `P`.
-            say(f"This step as a whole {self.effect()}. Below are the tactic steps written inside "
-                "it, each block with the goal Lean records for it.")
+            # Where the inner steps rewrite inside `conv`, or derive the old claim from the new
+            # one (`suffices P by ...`), say so here too: set out apart, they read like more
+            # steps towards the goal.
+            inner = self.inner_goal_note()
+            if inner.startswith("rewrite a part of the claim"):
+                say(f"This step as a whole {self.effect()}. Below are the steps written inside it. "
+                    f"They {inner}.")
+            else:
+                say(f"This step as a whole {self.effect()}. Below are the tactic steps written inside "
+                    "it, each block with the goal Lean records for it."
+                    + (f" They {inner}." if inner.startswith("prove the earlier claim") else ""))
         elif own:
             say(f"This block {self.effect()}.")  # e.g. a bullet after `<;>`, run on each goal
         # Otherwise (a link of a calc chain) the goal of the steps is stated when they start.
@@ -492,8 +509,10 @@ class Node:
                     # and a step that closes a goal names the claim it closes.
                     line = (_goal_line(goal, outer) if outer else
                             _goal_line(goal, base, "Besides what the proof started with: "))
-                    restates = c.is_subproof or (not produced and outer is not None
-                                                 and "New here" not in line)
+                    # (A `have` set out as a part of its own opens with what it adds, not
+                    # with this goal: only a part that proves its own goal restates it.)
+                    restates = (c.is_subproof and c.opening_goal() is not None) or (
+                        not produced and outer is not None and "New here" not in line)
                     if goal["id"] in told or restates:
                         prefix = _case(goal, ": ")
                     else:
@@ -1006,6 +1025,16 @@ def _renamed(pairs: list[tuple[str, str]]) -> str:
     return ", ".join(f"the earlier `{_shown(a)}` is now shown as `{_shown(b)}`" for a, b in pairs)
 
 
+def _in_conv(goal: dict) -> bool:
+    """A goal inside a `conv` block. Lean prints it with `|` where a goal has `⊢`: it is the
+    part of the claim that the steps of the block rewrite, an expression in focus, and
+    nothing is proved about it. To call it a claim that a step "replaces", so that "it now
+    suffices to prove" a number, is false."""
+    last = goal.get("pretty", "").rstrip().splitlines()[-1:] or [""]
+    return "⊢" not in goal.get("pretty", "") and any(
+        line.startswith("| ") for line in goal.get("pretty", "").splitlines()) and bool(last)
+
+
 def _asks_for_object(goal: dict) -> bool:
     """A goal that is not a statement to prove: `A ≃ B` asks for a bijection to be given.
     (Traces from before the extractor recorded this take every goal for a statement.)"""
@@ -1062,6 +1091,9 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ",
         text += _new_under_old_name(again) + ". " if again else ""
         text += f"No longer available: {_context(gone)}. " if gone else ""
         text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
+    if _in_conv(goal):
+        return text + (f"In focus, inside `conv`: `{_one_line(goal['target'])}`. The steps below work on "
+                       "this expression: they rewrite it, or move to a part of it. Nothing is proved here.")
     if _asks_for_object(goal):
         return text + (f"To give: an element of `{_one_line(goal['target'])}` (this goal asks for an "
                        "object, not for the proof of a statement).")
@@ -1114,6 +1146,14 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     if renamed:
         phrases.append(_renamed(renamed))
     old_claim, new_claim = _one_line(before["target"]), _one_line(after["target"])
+    if _in_conv(before) and _in_conv(after):
+        # Moving the focus to a part (`enter [2]`) and rewriting what is in focus look alike
+        # in Lean's record: the expression in focus is another one afterwards.
+        if old_claim == new_claim:
+            phrases.append("what is in focus is unchanged" if phrases else "no visible change to what is in focus")
+        else:
+            phrases.append(f"changes what is in focus from `{old_claim}` to `{new_claim}`")
+        return "; ".join(phrases)
     if old_claim != new_claim and _with_names(old_claim, dict(renamed)) == new_claim:
         # Only the names in it are shown differently.
         phrases.append(f"the claim is the same, now shown as `{new_claim}`")
