@@ -323,6 +323,8 @@ def audit_bundles(per_bundle: int = 5) -> None:
                 out.append(f"--- step [{n.id}]: {n.head}")
                 if n.synthetic:
                     out.append("    (a link of a calc chain; Lean recorded no goals for the link itself)")
+                    if n.states:
+                        out.append(f"    Lean elaborated the relation this link states as: {n.states}")
                     continue
                 runs = n.runs if len(n.runs) > 1 else [(n.goals_before, n.goals_after)]
                 for r, (before, after) in enumerate(runs[:6], 1):
@@ -331,7 +333,9 @@ def audit_bundles(per_bundle: int = 5) -> None:
                     for label, goals in (("ALL PENDING GOALS BEFORE", before), ("ALL PENDING GOALS AFTER", after)):
                         out.append(f"    {label}:" + ("" if goals else " none"))
                         for g in goals:
-                            out.append("      goal " + g["id"] + (f" (case {g['tag']})" if g.get("tag") else ""))
+                            out.append("      goal " + g["id"] + (f" (case {g['tag']})" if g.get("tag") else "")
+                                       + ("  [Lean: the target is not a proposition; an object is asked for]"
+                                          if g.get("isProp") is False else ""))
                             out.extend("        " + line for line in g["pretty"].splitlines())
             base = thm.root.opening_goal()
             out += ["", "EXACT READING TO AUDIT (built by fixed rules; [..] is the Lean step a line is about):"]

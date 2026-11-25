@@ -43,6 +43,11 @@ def traps (e : Expr) : Array String := Id.run do
   if has (op ``HDiv.hDiv ``Nat) then found := found.push "natDiv"
   if has (op ``HSub.hSub ``Nat) then found := found.push "natSub"
   if has (op ``HDiv.hDiv ``Int) then found := found.push "intDiv"
+  -- A `/` that divides exactly (rationals, reals) beside one that rounds: the note on the
+  -- rounding one then has to say that not every `/` of the formula is of that kind.
+  if has (fun x => x.isAppOfArity ``HDiv.hDiv 6
+      && !(x.getArg! 0).isConstOf ``Nat && !(x.getArg! 0).isConstOf ``Int) then
+    found := found.push "otherDiv"
   if has (·.isConstOf ``Nat.sqrt) then found := found.push "natSqrt"
   if has (·.isConstOf ``Nat.pred) then found := found.push "natPred"
   return found
@@ -74,9 +79,13 @@ def goalJson (g : MVarId) : MetaM Json := do
     let pretty := (← ppGoal g).pretty
     let tag : Json :=
       if decl.userName.isAnonymous then Json.null else toJson decl.userName.toString
+    -- Most goals are statements to prove. Some ask for an object instead (`A ≃ B`: give a
+    -- bijection), and calling that a claim that is proved misdescribes it.
+    let isP ← try isProp targetExpr catch _ => pure true
     return Json.mkObj [
       ("id", toJson g.name.toString), ("tag", tag), ("hyps", Json.arr hyps),
-      ("target", toJson target), ("traps", toJson (traps targetExpr)), ("pretty", toJson pretty)]
+      ("target", toJson target), ("isProp", toJson isP),
+      ("traps", toJson (traps targetExpr)), ("pretty", toJson pretty)]
 
 def goalsJson (ctx : ContextInfo) (goals : List MVarId) : IO (Array Json) :=
   ctx.runMetaM {} (goals.toArray.mapM goalJson)
@@ -93,6 +102,39 @@ def usedConstants (ctx : ContextInfo) (goals : List MVarId) : IO (Array Name) :=
 
 def tryIO (x : IO α) (dflt : α) : IO α := do
   try x catch _ => pure dflt
+
+/-- The term Lean elaborated for exactly this piece of syntax, in a tree or below it. -/
+partial def termAt? (stx : Syntax) (ctx? : Option ContextInfo) :
+    InfoTree → Option (ContextInfo × TermInfo)
+  | .context pc t => termAt? stx (pc.mergeIntoOuter? ctx?) t
+  | .hole _ => none
+  | .node info children =>
+    let here : Option (ContextInfo × TermInfo) :=
+      match info, ctx? with
+      | .ofTermInfo ti, some ctx =>
+        if ti.stx.getPos? == stx.getPos? && ti.stx.getTailPos? == stx.getTailPos? then
+          some (ctx, ti)
+        else none
+      | _, _ => none
+    match here with
+    | some found => some found
+    | none => children.findSome? (termAt? stx (info.updateContext? ctx?))
+
+/-- What a link of a calc chain states, as Lean elaborated it: `_ < f n` written out in
+full, with the arithmetic in it that is not what it looks like. It is read off the term
+that justifies the link (`found`), which Lean elaborates against the link's relation. -/
+def linkStatement (mctx : MetavarContext) (found : ContextInfo × TermInfo) :
+    IO (List (String × Json)) :=
+  ({ found.1 with mctx := mctx }).runMetaM found.2.lctx do
+    let ty ← match found.2.expectedType? with
+      | some t => pure t
+      | none => inferType found.2.expr
+    let e ← instantiateMVars ty
+    let isP ← try isProp e catch _ => pure false
+    if isP then
+      return [("states", toJson (← ppExpr e).pretty), ("statesTraps", toJson (traps e))]
+    else
+      return []
 
 structure St where
   nodes : Array Json := #[]
@@ -132,11 +174,21 @@ partial def walk (fm : FileMap) (cmd : Nat) (ctx? : Option ContextInfo) (parent 
               if k == `Lean.calcFirstStep || k == `Lean.calcStep then
                 if let some stepPos := posJson fm step then
                   let stepId := (← get).nodes.size
-                  let stepNode := Json.mkObj [
+                  -- `_ < b := proof`: the proof is elaborated against the relation the link
+                  -- states. A chain may start from a bare term, which has no proof and states none.
+                  let proof? : Option Syntax :=
+                    if k == `Lean.calcStep then some step[2]
+                    else if step[1].getNumArgs == 2 then some step[1][1] else none
+                  let found? := proof?.bind fun proof =>
+                    children.findSome? (termAt? proof (info.updateContext? (some ctx)))
+                  let stated ← match found? with
+                    | some found => tryIO (linkStatement ti.mctxAfter found) []
+                    | none => pure []
+                  let stepNode := Json.mkObj <| [
                     ("id", toJson stepId), ("cmd", toJson cmd), ("parent", toJson (some id)),
                     ("kind", toJson k.toString), ("pos", stepPos),
                     ("goalsBefore", Json.arr #[]), ("goalsAfter", Json.arr #[]),
-                    ("used", Json.arr #[]), ("synthetic", toJson true)]
+                    ("used", Json.arr #[]), ("synthetic", toJson true)] ++ stated
                   modify fun s => { s with nodes := s.nodes.push stepNode }
     | _, _ => pure ()
     let ctx' := info.updateContext? ctx?

@@ -136,3 +136,46 @@ def test_embedding_arrow_and_digits_of_a_long_number_are_kept():
     # A number in quoted code with digits doubled (here "359872" twice) is another number.
     assert "occurs nowhere" in said("The goal is `‖Fin 23 ↪ Fin 365‖ = 42200819302092359872359872395663`.")
     assert "occurs nowhere" not in said("The goal is `‖Fin 23 ↪ Fin 365‖ = 42200819302092359872395663`.")
+
+
+def lines_of(name):
+    doc, thm = pattern(name)
+    return {it["lean"]: it["text"] for sub in thm.subproofs()
+            for it in sub.exact(None if sub is thm.root else thm.root.opening_goal())}
+
+
+def test_goal_that_asks_for_an_object_is_not_called_a_claim_to_prove():
+    # `Fin 2 ≃ Fin 2` is not a statement: a bijection is to be given.
+    lines = lines_of("twoToTwo")
+    assert lines[""] == ("To give: an element of `Fin 2 ≃ Fin 2` (this goal asks for an object, "
+                         "not for the proof of a statement).")
+    assert lines["exact Equiv.refl _"] == "Gives the element of `Fin 2 ≃ Fin 2` that is asked for."
+    # A step that turns a statement into such a request says so, and stays a backward step.
+    step = lines_of("card_eq_card'")["apply Fintype.card_congr"]
+    assert step == (
+        "Replaces the claim `Fintype.card (Fin 2) = Fintype.card (Fin 2)` by an element of "
+        "`Fin 2 ≃ Fin 2`, which is to be given (an object, not the proof of a statement) "
+        "(a backward step: nothing new is known yet, it now suffices to do that).")
+    # A statement is still a claim that is proved.
+    assert lines_of("le_of_double")["omega"].startswith("Proves `")
+
+
+def test_calc_link_justified_by_a_term_says_what_it_states():
+    lines = lines_of("lt_succ_via_pred")
+    # Lean keeps no goal for this link; the extractor records the relation it stands for,
+    # and the note on the subtraction, which occurs nowhere else before it, comes with it.
+    assert lines["_ ≤ n - 1 := Nat.le_sub_one_of_lt h"] == (
+        "One link of the calc chain, as the author wrote it; it states `k ≤ n - 1`; Lean records no "
+        "goals for it; the link names the known fact `h : k < n`. Notation: A `-` between natural "
+        "numbers, here and below, stops at 0 (`2 - 5 = 0`).")
+    assert "Notation" not in lines["_ < n + 1 :="]  # said once in the part
+    assert "it states `a < a + b`; the steps written inside it prove only `0 < b`" in (
+        lines_of("lt_add_pos'")["_ < a + b := Nat.lt_add_of_pos_right (by omega)"])
+
+
+def test_note_on_rounding_division_says_when_another_division_is_exact():
+    goal = lines_of("floor_half")[""]  # `⌊↑n / 2⌋ = n / 2`: a rational `/` and an integer one
+    assert "A `/` between integers, here and below, gives an integer (it rounds). Not every `/` here " \
+           "is of that kind: a formula has one that rounds and one that divides exactly" in goal
+    # Where every `/` rounds, the note stays as it was.
+    assert lines_of("int_div_le")[""].endswith("gives an integer (it rounds).")

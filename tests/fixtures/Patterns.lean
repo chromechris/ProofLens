@@ -59,3 +59,23 @@ theorem int_div_le (a : ℤ) (h_non_neg : 0 ≤ a) : a / 2 ≤ a := by
 theorem le_of_double (a b : ℕ) (h : a + a ≤ b + b) : a ≤ b := by
   suffices h2 : 2 * a ≤ 2 * b by omega
   omega
+
+/-- A goal that asks for an object, not for a proof: a bijection. -/
+def twoToTwo : Fin 2 ≃ Fin 2 := by
+  apply Equiv.symm
+  exact Equiv.refl _
+
+/-- A step that turns a statement into a request for a bijection. -/
+theorem card_eq_card' : Fintype.card (Fin 2) = Fintype.card (Fin 2) := by
+  apply Fintype.card_congr
+  exact Equiv.refl _
+
+/-- A calc link justified by a term: only the link itself has the subtraction. -/
+theorem lt_succ_via_pred (n k : ℕ) (h : k < n) : k < n + 1 := by
+  calc k
+    _ ≤ n - 1 := Nat.le_sub_one_of_lt h
+    _ < n + 1 := by omega
+
+/-- One formula with a division that rounds and one that does not. -/
+theorem floor_half (n : ℤ) (h : ⌊(n : ℚ) / 2⌋ = n / 2) : ⌊(n : ℚ) / 2⌋ = n / 2 := by
+  exact h

@@ -130,6 +130,8 @@ class Node:
     rule_of_rewrite: bool = False  # one rule of a `rw [...]`, or the `rfl` that `rw` tries last
     own_use: str = ""  # the theorem's own name, where this step uses the theorem being proved
     came_from: dict | None = None  # the one goal the enclosing step acted on, if it is one
+    states: str = ""  # for a link of a calc chain: the relation it states, as Lean elaborated it
+    states_traps: tuple = ()  # the look-alike arithmetic in that relation
     defines: bool = False  # on the root: the declaration is a definition or an instance, not a theorem
     # For every formula of this proof (as Lean prints it): the operations in it that look
     # like ordinary arithmetic and are not. One table, shared by the nodes of a proof.
@@ -324,6 +326,11 @@ class Node:
             return (f"takes up {len(acted)} goals at once ({_claims(acted)}) and leaves "
                     f"{len(produced)} in their place ({_claims(produced)})")
         if not produced:
+            if _asks_for_object(acted[0]):
+                if self.children:
+                    return f"this block as a whole gives the element of `{claim}` that is asked for"
+                return (f"gives the element of `{claim}` that is asked for"
+                        + ("; Lean records no intermediate steps for it" if self.automation else ""))
             if self.children:
                 return f"this block as a whole proves `{claim}`"
             if self.automation:
@@ -445,12 +452,17 @@ class Node:
                 if link:
                     # Without this a reader has to work out what `_ ↔ t = 0` stands for.
                     body += f"; the steps written for it prove `{_one_line(link['target'])}`"
-                elif not c.children:
-                    body += "; Lean records no goals for it"
                 else:
-                    # `_ < b := lt_add_of_pos_right _ (by positivity)`: the steps prove an
-                    # argument of the lemma, not the relation the link states.
-                    body += "; " + c.side_proof_note()
+                    # A link justified by a term: Lean keeps no goal for it, but the extractor
+                    # records the relation it elaborated the link to. (Not in older traces.)
+                    if c.states:
+                        body += f"; it states `{c.states}`"
+                    if not c.children:
+                        body += "; Lean records no goals for it"
+                    else:
+                        # `_ < b := lt_add_of_pos_right _ (by positivity)`: the steps prove an
+                        # argument of the lemma, not the relation the link states.
+                        body += "; " + c.side_proof_note()
                 prefix = ""
             else:
                 acted, produced, _ = c.focus()
@@ -655,6 +667,10 @@ TRAP_NOTES = {
     "natDiv": "A `/` between natural numbers, here and below, rounds down (`7 / 2 = 3`).",
     "natSub": "A `-` between natural numbers, here and below, stops at 0 (`2 - 5 = 0`).",
     "intDiv": "A `/` between integers, here and below, gives an integer (it rounds).",
+    # Where one formula has a `/` that rounds and one that divides exactly (see `quoted_traps`).
+    "mixedDiv": ("Not every `/` here is of that kind: a formula has one that rounds and one that "
+                 "divides exactly (between rationals or reals). An `↑` marks a number carried over "
+                 "into another kind of number, and the printed formula does not say which kind."),
     "natSqrt": ("`k.sqrt`, here and below, is the natural-number square root of `k`: the largest natural "
                 "number whose square is at most `k`. It is not the real root `√k`."),
     "natPred": "`pred`, here and below, is the predecessor of a natural number: `n - 1`, and `0` for `n = 0`.",
@@ -676,6 +692,8 @@ def _trap_table(root: "Node") -> dict[str, set[str]]:
         table[key] = table[key] & set(traps or ()) if key in table else set(traps or ())
 
     for n in root.walk():
+        if n.states:
+            add(n.states, n.states_traps)  # a calc link Lean keeps no goal for
         for g in n.goals_before + n.goals_after:
             add(g["target"], g.get("traps"))
             for h in g["hyps"]:
@@ -688,7 +706,10 @@ def quoted_traps(text: str, table: dict[str, set[str]]) -> set[str]:
     found: set[str] = set()
     for code in re.findall(r"`([^`]+)`", text):
         formula = re.sub(r"^[^:()]+ : ", "", code)  # a fact is quoted as `h : formula`
-        found |= table.get(code, set()) | table.get(formula, set())
+        for kinds in (table.get(code, set()), table.get(formula, set())):
+            found |= kinds - {"otherDiv"}
+            if "otherDiv" in kinds and kinds & {"natDiv", "intDiv"}:
+                found.add("mixedDiv")
         if _DIVISION_BY_ZERO_RE.search(code):
             found.add("divZero")
     return found
@@ -876,6 +897,12 @@ def _renamed(pairs: list[tuple[str, str]]) -> str:
     return ", ".join(f"the earlier `{a}` is now shown as `{b}`" for a, b in pairs)
 
 
+def _asks_for_object(goal: dict) -> bool:
+    """A goal that is not a statement to prove: `A ≃ B` asks for a bijection to be given.
+    (Traces from before the extractor recorded this take every goal for a statement.)"""
+    return goal.get("isProp") is False
+
+
 def _claims(goals: list[dict]) -> str:
     shown = "; ".join(f"`{_one_line(g['target'])}`" for g in goals[:3])
     return shown + (f"; and {len(goals) - 3} more" if len(goals) > 3 else "")
@@ -926,6 +953,9 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ",
         text += _new_under_old_name(again) + ". " if again else ""
         text += f"No longer available: {_context(gone)}. " if gone else ""
         text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
+    if _asks_for_object(goal):
+        return text + (f"To give: an element of `{_one_line(goal['target'])}` (this goal asks for an "
+                       "object, not for the proof of a statement).")
     return text + f"To prove: `{_one_line(goal['target'])}`."
 
 
@@ -975,6 +1005,22 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     if renamed:
         phrases.append(_renamed(renamed))
     old_claim, new_claim = _one_line(before["target"]), _one_line(after["target"])
+    if _asks_for_object(before) or _asks_for_object(after):
+        # One of the two is not a statement: say what is asked for, not that a "claim" changed.
+        was = (f"what is to be given, an element of `{old_claim}`," if _asks_for_object(before)
+               else f"the claim `{old_claim}`")
+        now = (f"the claim `{new_claim}`" if not _asks_for_object(after)
+               else f"an element of `{new_claim}`" if _asks_for_object(before)  # said when it first came up
+               else f"an element of `{new_claim}`, which is to be given (an object, not the proof of a statement)")
+        if old_claim == new_claim:
+            phrases.append("what is to be given is unchanged" if phrases else "no visible change to this goal")
+        elif phrases:
+            phrases.append(f"what is asked for becomes {now}")
+        else:
+            note = (" (a backward step: nothing new is known yet, it now suffices to do that)"
+                    if backward_note else "")
+            phrases.append(f"replaces {was} by {now}{note}")
+        return "; ".join(phrases)
     if old_claim == new_claim:
         phrases.append("the claim is unchanged" if phrases else "no visible change to this goal")
     elif phrases:
@@ -1083,6 +1129,7 @@ def _tree(tactics: list[dict], src: Source) -> list[Node]:
             used=list(t["used"]),
             is_atom=t["kind"].strip("«»") == src.slice(start, end),
             synthetic=bool(t.get("synthetic")),
+            states=_one_line(t.get("states") or ""), states_traps=tuple(t.get("statesTraps") or ()),
         )
         by_id[t["id"]] = node
         parent = by_id.get(t["parent"])

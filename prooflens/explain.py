@@ -678,6 +678,7 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     # place of the old one. A block that simply proves its own goal (one of several in a
     # term proof, say) reduces nothing to anything.
     changes_claim = ("replaces the claim", "the claim becomes", "splits this into", "takes up",
+                     "replaces what is to be given", "what is asked for becomes",
                      "remains to be proved", "of the equivalence this leaves", "run ")
     if about and not any(mark in sh.lines[n - 1]["text"].lower() for n in about for mark in changes_claim) \
             and re.search(r"\breduc\w*|\bsuffic\w*", text, re.I):

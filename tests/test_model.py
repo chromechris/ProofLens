@@ -633,8 +633,9 @@ def test_calc_link_says_when_its_steps_prove_only_something_it_needs():
     lines = patterns()["lt_add_pos'"]
     # The block inside the link proves an argument of the lemma, `0 < b`, and not `a < a + b`.
     assert lines["_ < a + b := Nat.lt_add_of_pos_right (by omega)"] == (
-        "One link of the calc chain, as the author wrote it; the steps written inside it prove only "
-        "`0 < b`, which the link needs on the way, and not the link itself. The steps inside it:")
+        "One link of the calc chain, as the author wrote it; it states `a < a + b`; the steps written "
+        "inside it prove only `0 < b`, which the link needs on the way, and not the link itself. "
+        "The steps inside it:")
 
 
 def test_definition_with_tactic_blocks_is_not_called_a_proof():

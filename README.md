@@ -24,7 +24,11 @@ ProofLens therefore never explains the source text directly. Instead:
    tactic the author wrote, the goals before and after it, and the lemmas that
    ended up in the proof term. For each formula it also notes arithmetic that
    prints like the ordinary kind and is not (division of natural numbers,
-   for one). This trace is Lean's own output.
+   for one), and whether a division that does divide exactly stands beside
+   it. For each goal it notes whether it is a statement to prove or asks for
+   an object (`A ≃ B`: a bijection), and for each link of a calc chain the
+   relation Lean elaborated it to, with the `_` filled in. This trace is
+   Lean's own output.
 2. **Structure** (`prooflens/model.py`). The trace is arranged into proofs,
    sub-proofs (multi-step cases, `have` blocks and the like) and steps. For
    every step an "effect" is computed from Lean's goals by fixed rules, with no
@@ -167,7 +171,7 @@ Ollama. What it is and is not:
   false line and no imprecise one. All of that was on proofs the rules had
   been written against. On 13 proofs taken afterwards from files ProofLens
   had never read, the same audit found 2 false lines and 7 imprecise ones in
-  244; after fixes, none false and 2 imprecise in 243 (see "Tried on proofs
+  244; after fixes, none of either in 243 (see "Tried on proofs
   it was not tuned for"). So expect about one line in a hundred to be wrong
   on a kind of proof the rules have not met, until it is reported and fixed.
 - Lean quietly re-creates hypotheses it did not really change, so hypotheses
@@ -489,6 +493,12 @@ On the 24 real proofs:
   AI models of the same family as the writer here, told nothing about who
   wrote the sentences but possibly sharing its blind spots. By that measure
   and on these proofs, two wrong in 816 is about one in 400.
+- Since this was measured the Exact lines of three of the 36 proofs have
+  changed (`abs_mul_le_one`, `imo1964_q1a`, `bertrand_main_inequality`: what
+  their calc links state, and a note on division). Claude's readings of
+  those three are out of date and are left out of a page until it is run on
+  them again; the local model's were written anew. Claude has not been run
+  on the second set of proofs at all.
 
 ### Tried on proofs it was not tuned for
 
@@ -508,6 +518,7 @@ tactic proofs), and nothing was left out or swapped.
 |---|---|---|---|
 | As it was when the first set had none | 244 | 2 | 7 |
 | After the fixes below | 243 | 0 | 2 |
+| After the extractor was extended (the four proofs it changed audited again) | 243 | 0 | 0 |
 
 - The two false lines. Mathlib's `lemma` is `theorem` under another keyword,
   and the extractor reports no body for it (nor for a declaration after
@@ -525,14 +536,24 @@ tactic proofs), and nothing was left out or swapped.
   needs; a definition with tactic blocks inside it called "this proof"; and
   `suffices`, which now says that its inner steps prove the earlier claim
   from the new one.
-- The two that remain need something the extractor does not record yet: a
-  goal that asks for an object (a bijection) and not a statement is still
-  called a "claim" to "prove", and the note on natural-number subtraction is
-  missing where the subtraction stands only in a calc link Lean records no
-  goal for. A third was filed once as imprecise and once as a remark: the
-  note "a `/` between integers rounds" does not say which `/` it means in a
-  formula that also divides rationals.
-- None of the fixes changed a line of the first 36 proofs.
+- The two that remained needed something the extractor did not record: a
+  goal that asks for an object (a bijection) and not a statement was called
+  a "claim" to "prove", and the note on natural-number subtraction was
+  missing where the subtraction stood only in a calc link Lean keeps no goal
+  for. A third was filed once as imprecise and once as a remark: the note "a
+  `/` between integers rounds" did not say which `/` it meant in a formula
+  that also divides rationals.
+- None of the fixes up to here changed a line of the first 36 proofs.
+- The extractor was then extended for those three (step 1 of "How it
+  works"). A goal that asks for an object now reads "To give: an element of
+  `A ≃ B`" and is met by a step that "gives the element ... that is asked
+  for"; a calc link justified by a term says what it states (`k ≤ f (f (n -
+  1))`), and the notes on its arithmetic come with it; and where a formula
+  has a `/` that rounds beside one that divides exactly, the note says that
+  not every `/` is of the rounding kind. Lean checked all 31 files again;
+  the lines of seven proofs changed (four of these 13, two of the first 24
+  and one sample), and those 146 lines were audited: none false, none
+  imprecise.
 
 **The local model's sentences** (`gemma4:12b`) on the same 13 proofs:
 
@@ -747,8 +768,8 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files, one proof from Mathlib's Archive, and
-`tests/fixtures/Patterns.lean`, ten small proofs with the steps that were
-read wrongly or loosely on the second set of proofs) and
+`tests/fixtures/Patterns.lean`, fourteen small proofs with the steps that
+were read wrongly or loosely on the second set of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the app's job runner and its local server against scripted
 stand-ins. The Claude backend is tested against a stand-in for the API, so no
