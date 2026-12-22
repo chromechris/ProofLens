@@ -16,8 +16,8 @@ a = Analysis(
     [str(root / "packaging" / "prooflens_app.py")],
     pathex=[str(root)],
     datas=datas,
-    # The app only talks to a local model, so the Claude client is left out.
-    excludes=["anthropic", "pytest", "tkinter"],
+    # The Claude client is only used where the user has chosen Claude for the summaries.
+    excludes=["pytest", "tkinter"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ProofLens", console=False,

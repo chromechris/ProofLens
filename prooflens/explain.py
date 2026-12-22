@@ -1799,6 +1799,50 @@ def _overview_hash(key: str, thm: Theorem, consts: dict) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
+def _forget_overview(over: dict, audience: str) -> None:
+    """Take one reader's overview out of `over`, with all that was noted about it."""
+    over.pop(audience, None)
+    for notes in ("by", "dropped", "failed"):
+        over.get(notes, {}).pop(audience, None)
+
+
+def _take_overviews(entry: dict, audiences) -> dict:
+    """Take the overviews of these readers out of `entry`, to be written anew. What is returned
+    goes back with `_put_back` where that fails: an old summary is better than none."""
+    over, taken = entry.get("overview") or {}, {}
+    for audience in audiences:
+        if isinstance(over.get(audience), list):
+            taken[audience] = (over[audience], (over.get("by") or {}).get(audience),
+                               (over.get("dropped") or {}).get(audience, 0))
+        _forget_overview(over, audience)
+    return taken
+
+
+def _put_back(entry: dict, taken: dict) -> None:
+    for audience, (sentences, by, dropped) in taken.items():
+        over = entry.setdefault("overview", {})
+        if not isinstance(over.get(audience), list):
+            over[audience] = sentences
+            over.setdefault("dropped", {})[audience] = dropped
+            if by:
+                over.setdefault("by", {})[audience] = by
+
+
+def _overviews_by_others(entry: dict | None, thm: Theorem, consts: dict) -> dict:
+    """The overviews in `entry` that a backend of their own wrote, if the proof and the
+    instructions are still the same. They were paid for, and hold whatever model writes
+    the steps."""
+    over = (entry or {}).get("overview") or {}
+    kept: dict = {}
+    for audience, by in (over.get("by") or {}).items():
+        if (wants_overview(thm) and isinstance(over.get(audience), list)
+                and by.get("hash") == _overview_hash(by.get("key", ""), thm, consts)):
+            kept[audience] = over[audience]
+            kept.setdefault("by", {})[audience] = by
+            kept.setdefault("dropped", {})[audience] = (over.get("dropped") or {}).get(audience, 0)
+    return kept
+
+
 def explain_overview(backend, thm: Theorem, audience: str, consts: dict,
                      should_stop=lambda: False) -> tuple[list[dict], int]:
     """The overview of a proof for one reader: (sentences, how many were dropped).
@@ -1856,6 +1900,8 @@ def print_report(event: dict) -> None:
         line = f"  {event['name']}: explaining with {event['model']}"
     elif kind == "part":
         line = f"    [{event['subproof']}] {event['audience']}: {event['seconds']:.0f}s"
+    elif kind == "overview_failed":
+        line = f"    [overview] {event['audience']}: no summary, {event['error']}"
     elif kind == "theorem_failed":
         line = f"  {event['name']}: no explanation, {event['error']}"
     elif kind == "theorem_done" and event.get("reused"):
@@ -1868,35 +1914,55 @@ def print_report(event: dict) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def missing_parts(entry: dict | None, thm: Theorem, audiences=AUDIENCES) -> list[tuple[str, str]]:
+def missing_parts(entry: dict | None, thm: Theorem, audiences=AUDIENCES, which: str = "all") -> list[tuple[str, str]]:
     """The (part, reader) pairs of `thm` that `entry` has no reading for yet, in the order
     they are written: one reader at a time, so that the reading someone is waiting for is
-    whole before the next is begun."""
+    whole before the next is begun. `which`: "all" parts, only the "steps", or only the
+    "overview"."""
     saved = (entry or {}).get("subproofs", {})
     over = (entry or {}).get("overview", {})
     return [(part, audience) for audience in audiences for part in parts_of(thm)
-            if not isinstance((over if part == OVERVIEW else saved.get(part, {})).get(audience), list)]
+            if which in ("all", "overview" if part == OVERVIEW else "steps")
+            and not isinstance((over if part == OVERVIEW else saved.get(part, {})).get(audience), list)]
 
 
 def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
                     should_stop=lambda: False, audiences=AUDIENCES, entry: dict | None = None,
-                    checkpoint=lambda: None) -> dict:
+                    checkpoint=lambda: None, summaries=None, which: str = "all") -> dict:
     """Write the readings of `thm` that `entry` lacks, for the readers in `audiences`, and
     return the entry. `checkpoint` is called after every part: a run that is stopped keeps
-    what it wrote, and the next one goes on from there."""
+    what it wrote, and the next one goes on from there. `summaries` is another backend that
+    writes and checks the overviews; if it cannot be used, the steps are written all the same
+    and the overview stays missing, with the reason beside it."""
     entry = {} if entry is None else entry
     entry.setdefault("subproofs", {})
     entry.setdefault("findings", [])
     subs = {sub.id: sub for sub in thm.subproofs()}
     failed = {a: m for a, m in entry.pop("failed", {}).items() if a not in audiences}
-    for sub_id, audience in missing_parts(entry, thm, audiences):
+    for sub_id, audience in missing_parts(entry, thm, audiences, which):
         if should_stop():
             raise Cancelled("stopped")
         started = time.monotonic()
         if sub_id == OVERVIEW:
-            sentences, dropped = explain_overview(backend, thm, audience, consts, should_stop)
             over = entry.setdefault("overview", {})
-            over["hash"] = _overview_hash(_key(backend), thm, consts)
+            try:
+                if hasattr(summaries, "check_room"):
+                    summaries.check_room()
+                sentences, dropped = explain_overview(summaries or backend, thm, audience, consts, should_stop)
+            except BackendError as e:
+                if summaries is None:
+                    raise
+                over.setdefault("failed", {})[audience] = str(e)
+                checkpoint()
+                report({"type": "overview_failed", "theorem": thm.id, "audience": audience, "error": str(e)})
+                continue
+            _forget_overview(over, audience)
+            if summaries is None:
+                over["hash"] = _overview_hash(_key(backend), thm, consts)
+            else:  # it stands on its own: another model for the steps does not make it out of date
+                over.setdefault("by", {})[audience] = {
+                    "key": _key(summaries), "name": summaries.name,
+                    "hash": _overview_hash(_key(summaries), thm, consts)}
             over[audience] = sentences
             over.setdefault("dropped", {})[audience] = dropped
             checkpoint()
@@ -1944,7 +2010,17 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     over = entry.get("overview")
     if over is not None and (not wants_overview(thm)
                              or over.get("hash") != _overview_hash(entry.get("key", ""), thm, consts)):
-        del entry["overview"]  # not wanted for so short a proof, or written under other instructions
+        # Not wanted for so short a proof, or written under other instructions.
+        kept = _overviews_by_others(entry, thm, consts)
+        if wants_overview(thm) and over.get("failed"):
+            kept["failed"] = over["failed"]
+        if kept:
+            entry["overview"] = kept
+        else:
+            del entry["overview"]
+    elif over is not None:
+        for audience in set(over.get("by") or {}) - set(_overviews_by_others(entry, thm, consts)):
+            _forget_overview(over, audience)
     for sub in thm.subproofs():
         saved = entry["subproofs"].get(sub.id)
         if not saved:
@@ -1998,14 +2074,18 @@ def explainable(doc: Document) -> list[Theorem]:
 
 def explain_document(doc: Document, out_path: Path, backend, force: bool = False,
                      only: str | list[str] | None = None, report=print_report,
-                     should_stop=lambda: False, audiences=None) -> dict:
+                     should_stop=lambda: False, audiences=None, summaries=None,
+                     which: str = "all") -> dict:
     """Explain every verified tactic proof in `doc`, reusing unchanged results in `out_path`.
 
     `audiences` names the readers to write for (all of them by default), in that order. A
     saved explanation that lacks one of them is completed, not begun again, and `force`
     rewrites only the readers named. `report` receives progress events; `should_stop` is
     polled while the model works so a caller (the app) can cancel a run, and what was
-    written by then is kept.
+    written by then is kept. `summaries`: another backend for the overviews (see
+    `explain_theorem`). It writes the ones that are missing; one that is there is
+    written again only with `force`, so that nothing is paid for unasked. `which`: what is
+    written, or with `force` written again (see `missing_parts`).
     """
     for part in {id(b): b for b in (backend, getattr(backend, "writer", None),
                                     getattr(backend, "checker", None))}.values():
@@ -2045,31 +2125,40 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
                 result["failed"][thm.id] = previous_failed[thm.id]
             continue
         entry = cached if cached and cached.get("hash") == digest else None
-        if entry is not None and force:
+        if entry is None and (kept := _overviews_by_others(cached, thm, doc.consts)):
+            entry = {"subproofs": {}, "findings": [], "overview": kept}
+        replaced = _take_overviews(entry, audiences) if entry is not None and force and which != "steps" else {}
+        if entry is not None and force and which != "overview":
             # Written again for the readers asked for; what another reader has is kept.
-            for part in [*entry["subproofs"].values(), entry.get("overview", {})]:
-                for audience in audiences:
+            for audience in audiences:
+                for part in entry["subproofs"].values():
                     part.pop(audience, None)
             entry["findings"] = [f for f in entry["findings"] if f.get("audience") not in audiences]
-        if entry is not None and not missing_parts(entry, thm, audiences):
+        if entry is not None and not missing_parts(entry, thm, audiences, which):
             result["theorems"][thm.id] = entry
             save()
             report({"type": "theorem_done", "theorem": thm.id, "name": thm.name, "index": index,
                     "total": len(todo), "flagged": len(entry["findings"]), "reused": True})
             continue
         try:
-            if not prepared:
-                # Only now is the model needed; a fully cached file never gets here.
-                backend.prepare()
-                prepared = True
-                result["model"] = backend.name
-            report({"type": "theorem_start", "theorem": thm.id, "name": thm.name, "index": index,
-                    "total": len(todo), "model": backend.name})
-            entry = {} if entry is None else entry
-            entry.update(hash=digest, key=_key(backend), model=backend.name)
-            result["theorems"][thm.id] = entry
-            # Saved after every part, so an interrupted run keeps its work.
-            explain_theorem(backend, thm, doc.consts, report, should_stop, audiences, entry, checkpoint=save)
+            # Only now is the model needed; a fully cached file never gets here. Nor is the model
+            # of the steps where only a summary is missing and another one writes those.
+            steps_missing = any(part != OVERVIEW for part, _ in missing_parts(entry, thm, audiences, which))
+            try:
+                if not prepared and (summaries is None or steps_missing):
+                    backend.prepare()
+                    prepared = True
+                    result["model"] = backend.name
+                report({"type": "theorem_start", "theorem": thm.id, "name": thm.name, "index": index,
+                        "total": len(todo), "model": backend.name})
+                entry = {} if entry is None else entry
+                entry.update(hash=digest, key=_key(backend), model=backend.name)
+                result["theorems"][thm.id] = entry
+                # Saved after every part, so an interrupted run keeps its work.
+                explain_theorem(backend, thm, doc.consts, report, should_stop, audiences, entry, checkpoint=save,
+                                summaries=summaries, which=which)
+            finally:
+                _put_back(entry, replaced)
         except Stopped:  # between two requests (Cancelled) or in the middle of one
             save()
             raise

@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-from .backends import BackendError, make_backend
+from .backends import DEFAULT_SPENDING_LIMIT, BackendError, Budget, make_backend, make_summaries
 from .explain import AUDIENCES, ExplainError, explain_document, sheet, valid_cached
 from .export import FORMATS, ExportError, default_name, export
 from .extract import ExtractError, MathlibNeeded, extract, find_project, mathlib_dir, setup_mathlib
@@ -65,6 +66,19 @@ def _summary(doc) -> None:
         print(f"  {t.name}: {t.status}, {steps} step(s), {len(t.subproofs())} sub-proof(s)", file=sys.stderr)
 
 
+def _dollars(text: str) -> float:
+    """A spending limit; infinite for 'none'."""
+    if text.strip().lower() == "none":
+        return float("inf")
+    try:
+        amount = float(text.strip().lstrip("$"))
+    except ValueError:
+        amount = 0.0
+    if not 0 < amount < float("inf"):
+        raise argparse.ArgumentTypeError(f"'{text}' is not an amount in dollars (or 'none')")
+    return amount
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # proofs are full of non-ASCII symbols
         if hasattr(stream, "reconfigure"):
@@ -82,6 +96,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checker", metavar="BACKEND[:MODEL]",
                         help="have another model check the sentences, e.g. 'claude' or "
                              "'claude:claude-sonnet-5-5' beside a local model that writes them")
+    parser.add_argument("--summaries", metavar="BACKEND[:MODEL]",
+                        help="have another model write and check the summaries ('In short') of longer "
+                             "proofs, e.g. 'claude' (paid: about 7 cents a summary). A summary already "
+                             "saved is kept, unless --force is given")
+    parser.add_argument("--spending-limit", metavar="DOLLARS", type=_dollars,
+                        help="the most this run may spend on Claude, all of its uses together; 'none' for "
+                             f"no limit. By default ${DEFAULT_SPENDING_LIMIT:.2f} for --summaries, and no limit for "
+                             "--backend and --checker. When it is reached the steps are still written")
     parser.add_argument("--only", metavar="THEOREM", help="explain just this theorem")
     parser.add_argument("--as", dest="kind", choices=list(FORMATS), default="pdf",
                         help="with 'export': the format of the document (default: pdf)")
@@ -134,20 +156,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "explain" or (args.command == "run" and not args.no_explain):
             print("Writing explanations...", file=sys.stderr)
-            backend = None
+            backend = summaries = None
             try:
-                backend = make_backend(args.backend, args.model, think=args.think, checker=args.checker)
+                # One limit given for the run counts all that is paid for in it.
+                given = args.spending_limit
+                if given is None and os.environ.get("PROOFLENS_SPENDING_LIMIT"):
+                    try:
+                        given = _dollars(os.environ["PROOFLENS_SPENDING_LIMIT"])
+                    except argparse.ArgumentTypeError as e:
+                        raise BackendError(f"PROOFLENS_SPENDING_LIMIT: {e}") from e
+                shared = None if given is None else Budget(None if given == float("inf") else given)
+                summaries = make_summaries(args.summaries, shared or Budget(DEFAULT_SPENDING_LIMIT))
+                backend = make_backend(args.backend, args.model, think=args.think, checker=args.checker,
+                                       budget=shared)
                 explain_document(doc, paths["explanations"], backend,
-                                 force=args.force, only=args.only, audiences=args.reader)
+                                 force=args.force, only=args.only, audiences=args.reader, summaries=summaries)
             except (ExplainError, BackendError) as e:
                 if args.command == "explain":
                     raise
                 print(f"Stopped writing explanations: {e}", file=sys.stderr)
             finally:
                 # A paid model: say what the run used, also when it stopped half-way.
-                used = getattr(backend, "cost_note", lambda: "")()
-                if used:
-                    print(f"Used: {used}", file=sys.stderr)
+                for used in (getattr(b, "cost_note", lambda: "")() for b in (backend, summaries)):
+                    if used:
+                        print(f"Used: {used}", file=sys.stderr)
 
         if args.command in ("run", "render"):
             # Only explanations that still match the current proofs are shown.

@@ -5,6 +5,7 @@ Two backends with the same interface:
     no internet once the model is downloaded. This is the default.
   - ClaudeBackend: the Claude API. Needs an API key and is paid per use.
 WithChecker pairs two of them: one writes the sentences, the other checks them.
+A third use is `make_summaries`: a backend for the summaries of proofs only.
 
 Both are asked for JSON that follows a schema, so the rest of the program never
 has to parse free-form text.
@@ -16,6 +17,8 @@ import json
 import os
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +32,12 @@ DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_CLAUDE_EFFORT = "high"
 # Room for the model's reasoning and its answer together; an answer is a few hundred tokens.
 CLAUDE_MAX_TOKENS = 32000
+# For the summaries alone: three times the longest answer in 529 requests. Every request sets
+# this much aside from the spending limit until its real cost is known, so it is kept small.
+SUMMARY_MAX_TOKENS = 6000
+# What a summary costs in dollars: on average, and the dearest of 111.
+SUMMARY_COST, SUMMARY_COST_MOST = 0.07, 0.28
+DEFAULT_SPENDING_LIMIT = 1.0  # dollars, for one run of the app or of the command line
 
 # If Claude's safety system declines a request, let the API retry it on its
 # default fallback model instead of failing the run. Only these models have that.
@@ -51,6 +60,42 @@ class BackendError(Exception):
 class AnswerError(BackendError):
     """The model answered, but not usably (cut off, or not the JSON asked for).
     Unlike a connection problem, this concerns one request: others may still work."""
+
+
+class SpendingLimit(BackendError):
+    """The next paid request could go over the limit the user set, so it was not sent."""
+
+
+class Budget:
+    """What may be spent on paid requests in one run. The most a request can cost is set aside
+    before it is sent and replaced by its real cost afterwards, so what is under way counts too."""
+
+    def __init__(self, limit: float | None = None):
+        self.limit = limit
+        self.spent = self.held = 0.0
+        self.hit = False
+        self._lock = threading.Lock()
+
+    def change(self, limit: float | None) -> None:
+        with self._lock:
+            self.limit, self.hit = limit, False
+
+    def need(self, amount: float) -> None:
+        """Raise SpendingLimit unless there is room for `amount`."""
+        if self.limit is not None and self.spent + self.held + amount > self.limit + 1e-9:
+            self.hit = True
+            raise SpendingLimit(f"the spending limit of ${self.limit:.2f} leaves no room for another request "
+                                f"(${self.spent:.2f} used)")
+
+    def hold(self, amount: float) -> None:
+        with self._lock:
+            self.need(amount)
+            self.held += amount
+
+    def settle(self, held: float, cost: float) -> None:
+        with self._lock:
+            self.held -= held
+            self.spent += cost
 
 
 def _ollama_host() -> str:
@@ -267,8 +312,12 @@ class OllamaBackend:
 
 
 class ClaudeBackend:
-    def __init__(self, model: str | None = None, effort: str | None = None):
+    def __init__(self, model: str | None = None, effort: str | None = None,
+                 budget: Budget | None = None, max_tokens: int = CLAUDE_MAX_TOKENS):
         self.model = model or DEFAULT_CLAUDE_MODEL
+        self.budget = budget or Budget()
+        self.max_tokens = max_tokens
+        self.unconfirmed = 0.0  # dollars counted without being told: a request that broke off, say
         # How hard the model thinks before it answers. Checking a sentence against its
         # lines is where a slip costs most, so the default is not the cheapest.
         self.effort = (effort or os.environ.get("PROOFLENS_CLAUDE_EFFORT") or DEFAULT_CLAUDE_EFFORT).lower()
@@ -286,7 +335,7 @@ class ClaudeBackend:
         missing = ("no key for the Claude API was found. Set the environment variable "
                    "ANTHROPIC_API_KEY to your key and start again.")
         try:
-            client = anthropic.Anthropic()
+            client = anthropic.Anthropic(max_retries=0)  # `complete` tries again itself, and counts
         except anthropic.AnthropicError as e:  # e.g. a saved sign-in that cannot be read
             raise BackendError(missing) from e
         # Without credentials the SDK fails only at the first request, and not with one
@@ -312,11 +361,25 @@ class ClaudeBackend:
             output["effort"] = self.effort
         return {
             "model": self.model,
-            "max_tokens": CLAUDE_MAX_TOKENS,
+            "max_tokens": self.max_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "output_config": output,
             "messages": messages,
         }
+
+    def _most(self, request: dict) -> float:
+        """The most `request` can cost. A token is at least one byte of text."""
+        price = CLAUDE_PRICES.get(self.model)
+        if price is None:
+            if self.budget.limit is None:
+                return 0.0
+            raise BackendError(f"no price is known for {self.model}, so a spending limit cannot be kept with it")
+        size = len(json.dumps(request, ensure_ascii=False).encode("utf-8")) + 2000
+        return (size * price[0] * 1.25 + request["max_tokens"] * price[1]) / 1e6
+
+    def check_room(self) -> None:
+        """Whether a whole summary still fits the limit: one that is broken off is paid for in vain."""
+        self.budget.need(SUMMARY_COST_MOST)
 
     def complete(self, system: str, context: str, turns: list[dict], schema: dict) -> dict:
         import anthropic
@@ -324,6 +387,35 @@ class ClaudeBackend:
         if self._client is None:
             self.prepare()
         request = self._request(system, context, turns, schema)
+        for wait in (1, 4, None):
+            held = self._most(request)
+            self.budget.hold(held)
+            self._opened, cost = False, None
+            before = self._used() + self.unconfirmed
+            try:
+                return self._send(request)
+            except (anthropic.APIStatusError, anthropic.APIConnectionError, BackendError) as e:
+                cause = e if isinstance(e, anthropic.AnthropicError) else e.__cause__
+                refused = isinstance(cause, anthropic.APIStatusError)
+                unsent = type(getattr(cause, "__cause__", None)).__name__ in ("ConnectError", "ConnectTimeout")
+                if not self._opened and (refused or unsent):
+                    cost = 0.0  # turned down, or never got there: nothing is charged
+                    busy = refused and (cause.status_code == 429 or cause.status_code >= 500)
+                    if wait and (busy or unsent):
+                        time.sleep(wait)
+                        continue
+                raise
+            finally:
+                if self._used() + self.unconfirmed > before:
+                    cost = self._used() + self.unconfirmed - before
+                elif cost is None:  # broke off midway: it may have been charged, so the most is counted
+                    cost = held
+                    self.unconfirmed += held
+                self.budget.settle(held, cost)
+
+    def _send(self, request: dict) -> dict:
+        import anthropic
+
         try:
             if CLAUDE_FALLBACK_MODELS.match(self.model):
                 # If the safety system declines a request, the API retries it on its
@@ -333,6 +425,7 @@ class ClaudeBackend:
             else:
                 stream = self._client.messages.stream(**request)
             with stream as events:
+                self._opened = True
                 message = events.get_final_message()
         except anthropic.AuthenticationError as e:
             raise BackendError(
@@ -349,7 +442,15 @@ class ClaudeBackend:
             raise BackendError("could not reach the Claude API (network problem)") from e
         except anthropic.AnthropicError as e:
             raise BackendError(f"could not call the Claude API: {e}") from e
+        except Exception as e:  # the connection broke in the middle of an answer
+            if not self._opened:
+                raise
+            raise BackendError("the connection to the Claude API broke off in the middle of an answer") from e
+        before = self._used()
         self._count(message.usage)
+        if not (getattr(message, "model", None) or self.model).startswith(self.model):
+            # The fallback model answered, at a price not known here: counted twice over.
+            self.unconfirmed += self._used() - before
         if message.stop_reason == "refusal":
             raise AnswerError("the model declined this request")
         if message.stop_reason == "max_tokens":
@@ -368,6 +469,15 @@ class ClaudeBackend:
                              ("cache_write", "cache_creation_input_tokens"), ("output", "output_tokens")):
             self.usage[ours] += getattr(usage, theirs, 0) or 0
 
+    def cost(self) -> float | None:
+        """What was used so far, in dollars at the list price; None where that is not known."""
+        return self._used() + self.unconfirmed if self.model in CLAUDE_PRICES else None
+
+    def _used(self) -> float:
+        in_, out, read = CLAUDE_PRICES.get(self.model, (0.0, 0.0, 0.0))
+        u = self.usage
+        return (u["input"] * in_ + u["cache_write"] * in_ * 1.25 + u["cache_read"] * read + u["output"] * out) / 1e6
+
     def cost_note(self) -> str:
         """What this run used, and roughly what that costs at the list price."""
         u = self.usage
@@ -375,11 +485,10 @@ class ClaudeBackend:
             return ""
         note = (f"{self.model}: {u['requests']} requests, {u['input'] + u['cache_read'] + u['cache_write']:,} "
                 f"tokens in ({u['cache_read']:,} of them read from cache), {u['output']:,} tokens out")
-        price = CLAUDE_PRICES.get(self.model)
-        if price:
-            in_, out, read = price
-            cost = (u["input"] * in_ + u["cache_write"] * in_ * 1.25 + u["cache_read"] * read + u["output"] * out) / 1e6
+        if (cost := self.cost()) is not None:
             note += f"; about ${cost:.2f} at list prices"
+        if self.unconfirmed:
+            note += f" (${self.unconfirmed:.2f} of it a guess, for requests whose cost was not reported)"
         return note
 
 
@@ -411,22 +520,32 @@ class WithChecker:
                          if (note := getattr(b, "cost_note", lambda: "")()))
 
 
-def _one_backend(kind: str, model: str | None, think: bool = False):
+def _one_backend(kind: str, model: str | None, think: bool = False, **claude):
     if kind == "ollama":
         return OllamaBackend(model, think=think)
     if kind == "claude":
-        return ClaudeBackend(model)
+        return ClaudeBackend(model, **claude)
     raise BackendError(f"unknown backend '{kind}' (use 'ollama' or 'claude')")
 
 
 def make_backend(kind: str | None = None, model: str | None = None, think: bool = False,
-                 checker: str | None = None):
-    """`checker`: a second model to check the sentences, written `claude`, `ollama`, or
+                 checker: str | None = None, budget: Budget | None = None):
+    """`budget`: what the paid models may spend together. `checker`: a second model to check the sentences, written `claude`, `ollama`, or
     with its model as in `claude:claude-sonnet-5-5`."""
     kind = (kind or os.environ.get("PROOFLENS_BACKEND") or DEFAULT_BACKEND).lower()
-    backend = _one_backend(kind, model or os.environ.get("PROOFLENS_MODEL") or None, think)
+    backend = _one_backend(kind, model or os.environ.get("PROOFLENS_MODEL") or None, think, budget=budget)
     checker = checker or os.environ.get("PROOFLENS_CHECKER") or None
     if checker:
         checker_kind, _, checker_model = checker.partition(":")
-        backend = WithChecker(backend, _one_backend(checker_kind.lower(), checker_model or None))
+        backend = WithChecker(backend, _one_backend(checker_kind.lower(), checker_model or None, budget=budget))
     return backend
+
+
+def make_summaries(spec: str | None = None, budget: Budget | None = None):
+    """The backend that writes and checks the summaries ("In short") alone, written like a
+    checker (`claude`, `claude:<model>`), or None: then the model of the steps writes them too."""
+    spec = spec or os.environ.get("PROOFLENS_SUMMARIES") or None
+    if not spec:
+        return None
+    kind, _, model = spec.partition(":")
+    return _one_backend(kind.lower(), model or None, budget=budget, max_tokens=SUMMARY_MAX_TOKENS)

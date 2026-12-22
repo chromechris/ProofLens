@@ -37,6 +37,8 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .bar .file { min-width: 0; flex: 1 1 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .bar .file b { color: var(--ink); font-weight: 600; }
 .bar #model { max-width: 190px; text-overflow: ellipsis; }
+.bar #limit { width: 64px; }
+.bar label[hidden] { display: none !important; }
 .bar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 
 .notice { padding: 9px 14px; border-bottom: 1px solid var(--line); }
@@ -108,6 +110,13 @@ dialog.small { width: min(520px, 92vw); }
       <option value="all">all three readings</option>
     </select></label>
   <label>Model <select id="model"></select></label>
+  <label title="Who writes “In short”, the summary above a longer proof. The steps are always explained by the model on this computer. A summary already written stays; “Write again” replaces it. Claude costs about 7 cents a summary, on your own API key.">Summaries
+    <select id="summaries">
+      <option value="local">local model</option>
+      <option value="claude">Claude (paid)</option>
+    </select></label>
+  <label id="limitBox" hidden title="The most that Claude may cost from starting ProofLens to closing it. What a request can cost at most is set aside before it is sent, so summaries stop somewhat below the limit. The steps are explained all the same.">up to $
+    <input type="number" id="limit" min="0.1" max="100" step="0.5"></label>
   <button id="all" hidden></button>
   <button id="again" title="Have the model write the explanations of these proofs anew">Explain again</button>
   <button id="export" title="One reading of this file as a PDF, a web page, LaTeX or Markdown" disabled>Export…</button>
@@ -359,6 +368,7 @@ function draw() {
         (s.flagged ? ', ' + s.flagged + ' line' + (s.flagged === 1 ? '' : 's') +
           ' shown as Lean\'s exact line' : '');
     }
+    if (state.spent) summary += '  ·  Claude: about $' + state.spent.toFixed(2) + ' since ProofLens was started';
     $('file').append(b, summary + '  ·  ' + job.file);
     $('file').title = job.file;
   }
@@ -370,6 +380,9 @@ function draw() {
   $('stop').disabled = job.stopping;
   $('model').disabled = running;
   $('readers').value = settings.readers;
+  $('summaries').value = settings.summaries;
+  $('limitBox').hidden = settings.summaries !== 'claude';
+  if (document.activeElement !== $('limit')) $('limit').value = settings.claudeLimit;
   const more = job.proofs ? job.proofs.all - job.proofs.wanted : 0;
   $('all').hidden = checking || !more;
   if (more) {
@@ -431,6 +444,28 @@ function draw() {
     notices.push(notice('warn', 'This file has ' + job.proofs.all + ' proofs, too many to explain unasked (' +
       minutes(job.proofs.allSeconds) + ' for one reading). Press "Explain this proof" on the ones you want, ' +
       'or "Explain all" above. The Exact reading of every proof is ready now.'));
+  }
+  // Several summaries would be paid for: nothing is sent until the reader has chosen.
+  const q = job.question;
+  if (q) {
+    const left = Math.max(0, settings.claudeLimit - state.spent);
+    const box = notice('warn', (q.summaries === 1 ? '1 summary is' : q.summaries + ' summaries are') + ' to be written' +
+      (q.proofs !== q.summaries ? ', for ' + q.proofs + (q.proofs === 1 ? ' proof' : ' proofs') : '') + '. With Claude that is about $' +
+      q.cost.toFixed(2) + ' (' + Math.round(q.each * 100) + '¢ each on average, up to ' + Math.round(q.most * 100) + '¢ for a long proof); $' +
+      left.toFixed(2) + ' of your limit of $' + settings.claudeLimit.toFixed(2) + ' is left' +
+      (q.cost > left ? ', which is not enough for all of them' : '') + '. Nothing is paid for until you choose; the steps are explained meanwhile. ');
+    [['claude', 'Claude, about $' + q.cost.toFixed(2)], ['local', 'Local model, free'], ['none', 'No summaries this time']].forEach(([choice, label]) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.addEventListener('click', () => ask('/api/summaries', {choice, count: q.summaries}));
+      box.append(btn, ' ');
+    });
+    notices.push(box);
+  }
+  if (state.limitHit && settings.summaries === 'claude') {
+    notices.push(notice('warn', 'Claude\'s spending limit is reached: $' + state.spent.toFixed(2) + ' of $' + settings.claudeLimit.toFixed(2) +
+      ' used since ProofLens was started, and the rest is too little to be sure of another summary. Nothing more is paid for; the steps are still explained. ' +
+      'To go on with the summaries, raise the limit above.'));
   }
   if (localError && hasPage) notices.push(notice('bad', localError));
   // Redrawn only when something changed: a button being pressed must not be replaced under the pointer.
@@ -502,6 +537,23 @@ $('again').addEventListener('click', () => state.job.file && openPath(state.job.
 $('all').addEventListener('click', () => ask('/api/explain', {ids: 'all', reader: readerInView()}));
 $('stop').addEventListener('click', () => api('/api/stop', {}).then(refresh));
 $('model').addEventListener('change', e => api('/api/settings', {model: e.target.value}).then(refresh));
+$('summaries').addEventListener('change', e => {
+  const summaries = e.target.value;
+  if (summaries === 'claude' && !confirm('Have Claude write the summaries of longer proofs?\n\n' +
+      'For each of them the proof (its statement, its Lean steps and goals) is sent to Anthropic over the internet, ' +
+      'and your own API key is charged: about 7 cents a summary on average, more for a long proof.\n\n' +
+      'The steps are still explained by the model on this computer. Summaries already written are not replaced. ' +
+      'You are asked first where more than one would be paid for, and nothing is sent beyond the limit shown in the toolbar.')) {
+    e.target.value = state.settings.summaries;
+    return;
+  }
+  ask('/api/settings', {summaries});
+});
+$('limit').addEventListener('change', e => {
+  const claudeLimit = parseFloat(e.target.value);
+  e.target.blur();
+  ask('/api/settings', {claudeLimit: Number.isFinite(claudeLimit) ? claudeLimit : 0});
+});
 $('readers').addEventListener('change', e => api('/api/settings', {readers: e.target.value}).then(refresh));
 
 // Pasted code

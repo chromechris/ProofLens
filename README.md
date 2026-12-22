@@ -1027,6 +1027,62 @@ relying on it. Writing it costs about 20 seconds per proof and reader with
 the local model. It is saved under its own hash, so adding it did not cause
 any reading to be written again.
 
+**A fourth round: Claude as the writer of the summaries alone**
+(`build/round21/results.txt`). The same 40 unseen proofs, the same program
+and instructions, with `claude-opus-5-5` writing and checking the summaries in place
+of the local model. What would count as better was written down before it
+wrote anything. A spending limit of $8 was reached after 37 of the 40
+proofs, taken in an order drawn beforehand. Eight auditors read the
+sentences of both writers mixed together, without being told that there were
+two:
+
+| 37 unseen proofs, three readers | Local model | Claude |
+|---|---|---|
+| Summary sentences kept | 213 | 392 |
+| Marked wrong | 15 (7%) | 0 |
+| Marked imprecise | 48 (23%) | 31 (8%) |
+| Dropped by the program's check | 86 | 0 |
+| Summaries with fewer than two sentences | 33 of 111 | none |
+| Cost of a summary | free | 7 cents on average, 28 at most |
+
+That is far more than luck (p = 0.0002), so Claude is offered for the
+summaries, as a choice. The local model stays the default: it is free and
+nothing leaves the computer. Two cautions. It is one run, and the auditors
+are Claude models too, which may overlook what the writer overlooked. And
+the audits differ: these auditors marked 7% of the local model's sentences
+wrong where the round before marked 10% of nearly the same ones, so the
+page keeps the higher figure.
+
+In the app, choose **Summaries: Claude** in the toolbar; on the command
+line, `--summaries claude`. The steps are still explained by the local
+model. A summary already saved is not replaced because the option is on
+(**Write again**, or `--force`, does that), and one that Claude wrote is
+kept when the option is turned off or the local model is changed. If Claude
+cannot be reached, the steps are written all the same and the page says why
+the summary is missing.
+
+Two things keep the bill from surprising you:
+
+- **It asks before a batch.** Whenever more than one summary would be paid
+  for (opening a file, "Explain all", "Explain again", another reader, all
+  three readers), the app says how many and roughly what they cost, and you
+  choose: Claude, the local model, or no summaries this time. Until then
+  none is paid for, and the steps are written meanwhile. The question comes
+  again when the file is opened again. It does not ask about a single
+  summary, nor about one proof you ask for by itself (with all three readings
+  switched on, that is three summaries).
+- **A spending limit**, $1 unless you change it in the toolbar, for all that
+  is spent from starting the app to closing it. The most a request can cost
+  is set aside before it is sent, and a summary is begun only if the dearest
+  one seen so far (28 cents) would still fit, so summaries stop somewhat
+  below the limit. The steps go on, and the page says which summaries are
+  missing for it. On the command line it is `--spending-limit 2.50` (or
+  `none`), for one run. The limit goes by list prices; what Anthropic bills
+  is on your account's page there.
+
+The page and the exported documents name who wrote a
+summary.
+
 ## Where ProofLens stands
 
 Other programs that put Lean proofs into words, as their own pages and
@@ -1267,7 +1323,9 @@ The app does not carry Lean, Ollama or the model inside it: they are large,
 they have their own installers and updates, and the app fetches or points to
 each. It keeps its settings, saved explanations and its own build of the Lean
 extractor in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
-talks only to Lean and to Ollama on this computer, and works offline.
+talks only to Lean and to Ollama on this computer, and works offline. The one
+exception is yours to make: with **Summaries: Claude** the proofs whose
+summaries are written go to Anthropic (see [The Claude API](#the-claude-api)).
 
 A PDF is printed by Edge or Chrome, whichever is installed, without opening
 a window; on a computer with neither, export the web page and print that.
@@ -1324,9 +1382,12 @@ prompts changed.
 | `--think` | experimental: let the local model reason before answering. With `gemma4:12b` it took minutes per proof and failed ("the answer was cut off") on a Mathlib sample |
 | `--backend claude` | have the Claude API write and check the sentences, in place of the local model |
 | `--checker claude` | keep the local model as the writer and have the Claude API check each sentence against its lines. `--checker claude:claude-sonnet-5-5` names the model |
+| `--summaries claude` | keep the local model for the steps and have the Claude API write and check the summaries ("In short") of longer proofs: about 7 cents each. See [The proof in short](#the-proof-in-short) |
+| `--spending-limit 2.50` | the most one run may spend on Claude, in dollars, all of its uses together. $1 by default for `--summaries`; no limit by default for `--backend` and `--checker`; `none` for no limit |
 
-The environment variables `PROOFLENS_BACKEND`, `PROOFLENS_MODEL` and
-`PROOFLENS_CHECKER` set the defaults. `PROOFLENS_NUM_GPU=0` keeps a local model
+The environment variables `PROOFLENS_BACKEND`, `PROOFLENS_MODEL`,
+`PROOFLENS_CHECKER`, `PROOFLENS_SUMMARIES` and `PROOFLENS_SPENDING_LIMIT` set
+the defaults. `PROOFLENS_NUM_GPU=0` keeps a local model
 on the processor, for when the graphics card is busy; it is many times slower.
 
 #### The Claude API
@@ -1354,8 +1415,12 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 - What repeats from request to request (the instructions, then the part of the
   proof) is sent first and marked for caching, which the API bills at a
   fraction of the price.
-- The desktop app uses the local model only; the Claude API is for the
-  command line.
+- In the desktop app only the summaries can be written by Claude, and only
+  if you choose it there; it reads the key from the same environment variable
+  (set it, then start the app again) and shows what was spent since it was
+  started. The app brings the package with it.
+- What is sent: for each summary, the proof's statement, Lean steps and
+  goals, as the Exact reading has them, and the sentences to be checked.
 - `tools/realworld.py` takes the same environment variables. Set
   `PROOFLENS_RUN_TAG` (say to `opus`) with them and the readings go to files
   of their own (`<name>.opus.explanations.json`, `audit-opus/`), so that the

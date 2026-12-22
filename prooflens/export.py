@@ -96,9 +96,10 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                           "head": "" if is_root else sub.head.splitlines()[0], "items": items})
         overview = [] if reader == "exact" else [
             item["text"] for item in ((entry or {}).get("overview", {}).get(reader) or [])]
+        by = (((entry or {}).get("overview", {}).get("by") or {}).get(reader) or {}).get("name", "") if overview else ""
         gone = ((entry or {}).get("overview", {}).get("dropped") or {}).get(reader, 0) if overview else 0
         proofs.append({"name": thm.name, "statement": thm.statement, "doc": thm.doc, "overview": overview,
-                       "overview_gap": _gap(gone),
+                       "overview_gap": _gap(gone), "overview_by": by,
                        "parts": parts, "shape": thm.shape(), "pieces": thm.pieces,
                        "source": doc.source.slice(thm.start, thm.end)})
     if not proofs:
@@ -114,14 +115,35 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                 "after each step. Every sentence was checked against the lines it restates, by fixed rules and "
                 "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
                 "marked as Lean's record. "
-                + ("\"In short\", at the head of a longer proof, is the same model's summary of it, checked "
-                   "the same way; a sentence of it that did not pass was left out. It is the least reliable text "
-                   "here: in the latest audit one summary sentence in 10 was marked wrong. "
-                   if any(p["overview"] for p in proofs) else "")
+                + _summary_note([p for p in proofs if p["overview"]])
                 + "A sentence that passed can still be wrong: Lean has checked the proof, not this text.")
     return {"file": Path(doc.file).name, "lean": doc.environment or f"Lean {doc.lean_version}",
             "reader": reader, "reader_name": READER_NAMES[reader], "made": made, "proofs": proofs,
             "left_out": left_out}
+
+
+def _by(proof: dict) -> str:
+    """Who wrote the summary, where it was not the model of the steps."""
+    return f" (by {proof['overview_by']})" if proof.get("overview_by") else ""
+
+
+def _summary_note(proofs: list[dict]) -> str:
+    """What the head of the document says about the summaries in it, by who wrote them."""
+    if not proofs:
+        return ""
+    others = list(dict.fromkeys(p["overview_by"] for p in proofs if p["overview_by"]))
+    own = any(not p["overview_by"] for p in proofs)
+    note = ("\"In short\", at the head of a longer proof, is a summary of it, checked the same way; a sentence "
+            "of it that did not pass was left out. ")
+    if own:
+        note += (("Where the same model wrote it, it" if others else "It") + " is the least reliable text here: in an "
+                 "audit one summary sentence in 10 was marked wrong. ")
+    if others:
+        note += (("Some summaries were" if own else "The summaries were") + f" written and checked by {', '.join(others)} "
+                 "instead" + (": in an audit none of that model's 392 summary sentences was marked wrong (the auditors "
+                              "were Claude models too)" if any(o.startswith("claude-opus-5-5 ") for o in others) else "")
+                 + ". ")
+    return note
 
 
 def _shape_text(shape: dict | None) -> str:
@@ -153,7 +175,7 @@ def to_markdown(data: dict) -> str:
             out += [proof["doc"], ""]
         out += ["```lean", proof["statement"], "```", ""]
         if proof["overview"]:
-            out += ["**In short.** " + " ".join(proof["overview"])
+            out += [f"**In short{_by(proof)}.** " + " ".join(proof["overview"])
                     + (f" *{proof['overview_gap']}*" if proof.get("overview_gap") else ""), ""]
         for part in proof["parts"]:
             marks = "#" * min(3 + part["depth"], 6)
@@ -311,7 +333,7 @@ def to_latex(data: dict) -> str:
             out += [_tex_prose(proof["doc"], math=False), ""]
         out += [_tex_block(proof["statement"]), ""]
         if proof["overview"]:
-            out += ["\\noindent\\textbf{In short.} " + " ".join(_tex_prose(s) for s in proof["overview"])
+            out += [f"\\noindent\\textbf{{In short{_tex_text(_by(proof))}.}} " + " ".join(_tex_prose(s) for s in proof["overview"])
                     + (f" \\emph{{{_tex_text(proof['overview_gap'])}}}" if proof.get("overview_gap") else ""), ""]
         for part in proof["parts"]:
             head = f" ({_tex_code(part['head'])})" if part["head"] else ""
@@ -411,7 +433,7 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
             out.append(f'<p class="nomath">{_h(proof["doc"])}</p>')
         out.append(f'<pre class="nomath"><code>{html.escape(proof["statement"])}</code></pre>')
         if proof["overview"]:
-            out.append('<p class="short"><b>In short.</b> ' + " ".join(_h(s) for s in proof["overview"])
+            out.append(f'<p class="short"><b>In short{html.escape(_by(proof))}.</b> ' + " ".join(_h(s) for s in proof["overview"])
                        + (f' <span class="nomath"><i>{html.escape(proof["overview_gap"])}</i></span>'
                           if proof.get("overview_gap") else "") + "</p>")
         for part in proof["parts"]:

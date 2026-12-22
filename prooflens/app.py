@@ -28,9 +28,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .backends import DEFAULT_OLLAMA_MODEL, BackendError, OllamaBackend
-from .explain import (AUDIENCES, ExplainError, explain_document, explainable, missing_parts, parts_of,
-                      valid_cached)
+from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
+                       BackendError, Budget, ClaudeBackend, OllamaBackend)
+from .explain import (AUDIENCES, ExplainError, explain_document, explainable, missing_parts,
+                      OVERVIEW, valid_cached, wants_overview)
 from .extract import (ExtractError, MathlibNeeded, app_data_dir, extract, extractor_is_built,
                       find_lake, mathlib_ready, resolve_env, setup_mathlib)
 from . import firstrun
@@ -43,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 SHELL = HERE / "app.html"
 VENDOR = HERE / "vendor"
 MAX_RECENT = 8
+MAX_LIMIT = 100  # dollars: a spending limit above this is taken for a slip of the pen
 # A file with more proofs than this is not explained whole unasked: the reader picks
 # the proofs, or asks for all of them.
 AUTO_LIMIT = 8
@@ -58,7 +60,9 @@ class Settings:
         self.path = path
         # "reader": the reading in view, written first. "readers": "one" writes only that
         # reading, "all" goes on to the other two.
-        self.data = {"model": DEFAULT_OLLAMA_MODEL, "recent": [], "reader": AUDIENCES[0], "readers": "one"}
+        # "summaries": who writes "In short", the local model or (paid, if chosen) Claude.
+        self.data = {"model": DEFAULT_OLLAMA_MODEL, "recent": [], "reader": AUDIENCES[0], "readers": "one",
+                     "summaries": "local", "claudeLimit": DEFAULT_SPENDING_LIMIT}
         try:
             self.data.update(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
@@ -106,9 +110,19 @@ class Controller:
         self._done = 0  # parts written since the queue was last empty
         # Something being put in place (Lean, Ollama, a model): {"what", "state", "message"}.
         self.setting_up = {"what": None, "state": "idle", "message": ""}
+        self._claude: ClaudeBackend | None = None
+        limit = self.settings.data.get("claudeLimit")
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= MAX_LIMIT:
+            limit = self.settings.data["claudeLimit"] = DEFAULT_SPENDING_LIMIT
+        self.budget = Budget(limit)  # what this run of the app may spend, whatever files it opens
+        # With Claude chosen: who writes the summary of a (proof, reader) pair of this file:
+        # "claude", "local" or "none". A pair that is not here has to be asked about first.
+        self.paid: dict[tuple[str, str], str] = {}
+        self.asked: list[tuple[str, str]] = []  # the pairs the window is asking about now
+        self.again_summary: set[tuple[str, str]] = set()  # pairs whose summary alone is to be written anew
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
-                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None}
+                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None}
 
     # ---- environment ------------------------------------------------------
 
@@ -116,6 +130,65 @@ class Controller:
         # The model's "reasoning" mode is not offered in the app: with the default
         # model it took many minutes per proof and often ran out of room mid-answer.
         return OllamaBackend(self.settings.data["model"], think=False)
+
+    def summaries(self) -> ClaudeBackend | None:
+        """What writes the summaries, if the user has chosen Claude for them. Everything else
+        is written by the local model whatever is chosen here."""
+        if self.settings.data.get("summaries") != "claude":
+            return None
+        if self._claude is None:
+            self._claude = ClaudeBackend(budget=self.budget, max_tokens=SUMMARY_MAX_TOKENS)
+        return self._claude
+
+    def _summary_by(self, pair: tuple[str, str]) -> str | None:
+        """Who writes the summary of this pair; None while that is still to be asked."""
+        return self.paid.get(pair) if self.settings.data.get("summaries") == "claude" else "local"
+
+    def _due(self, pair: tuple[str, str], thm) -> tuple[int, bool]:
+        """What a pair still needs: how many parts of its steps, and whether its summary."""
+        again = pair in self.again
+        missing = [part for part, _ in missing_parts(self.result["theorems"].get(pair[0]), thm, [pair[1]])]
+        steps = len(thm.subproofs()) if again else len([part for part in missing if part != OVERVIEW])
+        return steps, wants_overview(thm) and (again or OVERVIEW in missing or pair in self.again_summary)
+
+    def _weigh(self) -> None:
+        """Before anything is paid for: if the queue holds more than one summary for Claude that
+        nobody has agreed to, ask. Until there is an answer they wait, and the steps are written.
+        Call with the lock held, after every change of what is to be written."""
+        self.job["question"] = None
+        if self.doc is None or self.settings.data.get("summaries") != "claude":
+            self.asked = []
+            return
+        proofs = {t.id: t for t in explainable(self.doc)}
+        open_ = [pair for reader in self._readers() for tid in self.wanted
+                 if tid in proofs and ((pair := (tid, reader)) not in self.gave_up or pair in self.asked)
+                 and pair not in self.paid and self._due(pair, proofs[tid])[1]]
+        if len(open_) == 1 and open_[0] not in self.asked:
+            self.paid[open_[0]] = "claude"
+            open_ = []
+        self.asked = open_
+        if open_:
+            self.job["question"] = {"summaries": len(open_), "proofs": len({tid for tid, _ in open_}),
+                                    "cost": round(len(open_) * SUMMARY_COST, 2),
+                                    "each": SUMMARY_COST, "most": SUMMARY_COST_MOST}
+
+    def answer(self, choice: str, count: int) -> None:
+        """The user's answer to the question `_weigh` put: who writes those summaries this time.
+        `count` is the number the window showed; if it has changed since, nothing is begun."""
+        if choice not in ("claude", "local", "none"):
+            raise ValueError("Choose Claude, the local model or no summaries.")
+        with self._lock:
+            if not self.asked or count != len(self.asked):
+                raise ValueError("What is to be summarised has changed. Look at the question again.")
+            self.paid.update({pair: choice for pair in self.asked})
+            if choice == "none":
+                self.again_summary -= set(self.asked)
+            else:  # also where the steps could not be written meanwhile: the summary was agreed to
+                self.gave_up -= set(self.asked)
+            self.asked, self.job["question"] = [], None
+            started = choice != "none" and bool(self._queue()) and self._kick()
+        if not started:
+            self._show()
 
     def checks(self, fresh: bool = False) -> dict:
         """What the app depends on, and whether each piece is in place."""
@@ -165,9 +238,8 @@ class Controller:
                 pair = (tid, reader)
                 if tid not in proofs or pair in self.gave_up:
                     continue
-                missing = len(missing_parts(self.result["theorems"].get(tid), proofs[tid], [reader]))
-                if pair in self.again:
-                    missing = len(parts_of(proofs[tid]))
+                steps, summary = self._due(pair, proofs[tid])
+                missing = steps + (summary and self._summary_by(pair) in ("claude", "local"))
                 if missing:
                     queue.append((tid, reader, missing))
         return queue
@@ -216,8 +288,9 @@ class Controller:
             if reader in AUDIENCES:
                 self.settings.data["reader"] = reader
             self.doc, self.wanted, self.again, self.gave_up, self.now, self._done = None, [], set(), set(), None, 0
+            self.paid, self.asked, self.again_summary = {}, [], set()
             self.job.update(state="running", file=str(file), done=0, total=0, left=None, error=None,
-                            summary=None, proofs=None, generation=self.job["generation"] + 1,
+                            summary=None, proofs=None, question=None, generation=self.job["generation"] + 1,
                             message="Checking the proofs with Lean…")
         threading.Thread(target=self._run, args=(file, force), daemon=True).start()
 
@@ -250,6 +323,7 @@ class Controller:
             if reader in AUDIENCES and reader != self.settings.data["reader"]:
                 self.settings.data["reader"] = reader
                 self.settings.save()
+            one = ids != "all" and len(ids) == 1  # a proof asked for by itself: no need to ask back
             if ids == "all":
                 ids = known
                 self.wanted = list(known)
@@ -259,6 +333,9 @@ class Controller:
             if again:
                 self.again |= {(i, r) for i in ids for r in self._readers()}
             self.gave_up -= {(i, r) for i in ids or known for r in AUDIENCES}
+            if one and ids:
+                self.paid.update({(ids[0], r): "claude" for r in self._readers()})  # asked for by name
+            self._weigh()
             started = self._kick()
         if not started:
             self._show()  # the page says what is waiting its turn
@@ -273,6 +350,7 @@ class Controller:
             self.settings.save()
             if self.doc is None:
                 return
+            self._weigh()
             started = self.job["state"] == "done" and bool(self._queue()) and self._kick()
         if not started:
             self._show()
@@ -330,6 +408,7 @@ class Controller:
                 self.wanted = [t.id for t in todo if len(todo) <= AUTO_LIMIT or t.id in saved["theorems"]]
                 if force:
                     self.again = {(tid, reader) for tid in self.wanted for reader in self._readers()}
+                self._weigh()
                 self._set(message="Writing the explanations…")
         except Stopped:
             # Lean had not finished, so there is nothing to show: back to the opening screen.
@@ -351,8 +430,16 @@ class Controller:
         """Write what is in the queue, one (proof, reader) pair at a time, until it is empty."""
         doc, out = self.doc, self.out
 
+        wrote = False  # whether anything of the pair in hand has been written
+        summary_anew = False  # whether its summary was to replace an older one
+
         def report(event: dict) -> None:
+            nonlocal wrote
+            if event["type"] == "overview_failed" and summary_anew:
+                self.again_summary.add(self.now)  # the older one stands; tried again when asked
+                self.gave_up.add(self.now)
             if event["type"] == "part":
+                wrote = True
                 with self._lock:
                     self._done += 1
                     self._pace[0] += 1
@@ -379,20 +466,37 @@ class Controller:
                         finish("done")
                         break
                     tid, reader, _ = queue[0]
-                    self.now = (tid, reader)
-                    force = self.now in self.again
-                    self.again.discard(self.now)
+                    self.now = pair = (tid, reader)
+                    by = self._summary_by(pair)
+                    steps, summary = self._due(pair, doc.theorem(tid))
+                    # The summary waits while it is being asked about, and the steps go on.
+                    which = "all" if by in ("claude", "local") else "steps"
+                    force = pair in self.again
+                    if force:
+                        self.again.discard(pair)
+                        if summary and by is None:
+                            self.again_summary.add(pair)
+                    elif summary and which == "all" and pair in self.again_summary:
+                        force, which = True, "overview"
+                    wrote, summary_anew = False, force and summary and which != "steps"
+                    if which != "steps":
+                        self.again_summary.discard(pair)
                 self._show()  # Lean's own steps are on screen within seconds, and what is being written
                 self._progress()
                 backend = backend or self.backend()
                 explain_document(doc, out / "explanations.json", backend, force=force, only=[tid],
-                                 audiences=[reader], report=report, should_stop=self._stop.is_set)
+                                 audiences=[reader], report=report, should_stop=self._stop.is_set,
+                                 summaries=self.summaries() if by == "claude" else None, which=which)
                 self._show()
-                if missing_parts(self.result["theorems"].get(tid), doc.theorem(tid), [reader]):
+                if missing_parts(self.result["theorems"].get(tid), doc.theorem(tid), [reader], which):
                     self.gave_up.add((tid, reader))  # not tried again until it is asked for
         except Stopped:
+            if summary_anew and not wrote:
+                self.again_summary.add(self.now)  # stopped before the new summary was there
             finish("stopped")
         except (ExplainError, BackendError, OSError, ValueError) as e:
+            if summary_anew and not wrote:
+                self.again_summary.add(self.now)
             finish("error", str(e))  # what Lean produced stays; the error is shown above it
         except Exception as e:  # a bug: report it in the window instead of dying silently
             finish("error", f"Unexpected error: {e!r}")
@@ -529,13 +633,40 @@ class Controller:
             kind, directory=next(filter(None, map(self._folder, recent)), ""), allow_multiple=False, file_types=("Lean files (*.lean)", "All files (*.*)"))
         return str(chosen[0]) if chosen else None
 
+    def _choose_summaries(self, choice: str) -> None:
+        """Who writes the summaries from now on. Those already written stay as they are."""
+        before = self.settings.data.get("summaries")
+        self.settings.data["summaries"] = choice
+        try:
+            if (claude := self.summaries()) is not None:
+                claude.prepare()  # sends nothing: it only looks whether there is a key
+        except BackendError as e:
+            self.settings.data["summaries"] = before
+            raise ValueError(f"Claude cannot write the summaries: {e}") from e
+        self.gave_up.clear()  # what one could not write the other may
+        self.paid.clear()
+
+    def _change_limit(self, limit) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= MAX_LIMIT:
+            raise ValueError(f"The spending limit is an amount in dollars, more than 0 and at most {MAX_LIMIT}.")
+        self.settings.data["claudeLimit"] = limit
+        if limit > self.budget.limit:
+            self.gave_up.clear()  # summaries there was no room for
+        self.budget.change(limit)
+
     def update_settings(self, changes: dict) -> None:
         if isinstance(changes.get("model"), str) and changes["model"].strip():
             self.settings.data["model"] = changes["model"].strip()
         started = True
         with self._lock:
+            if changes.get("summaries") in ("local", "claude"):
+                self._choose_summaries(changes["summaries"])
             if changes.get("readers") in ("one", "all"):
                 self.settings.data["readers"] = changes["readers"]
+            if "claudeLimit" in changes:
+                self._change_limit(changes["claudeLimit"])
+            self._weigh()
+            if {"readers", "summaries", "claudeLimit"} & set(changes):
                 # Asked for all three: the other two are begun, unless writing was stopped.
                 started = self.doc is None or (
                     self.job["state"] == "done" and bool(self._queue()) and self._kick())
@@ -555,7 +686,11 @@ class Controller:
             "checks": self.checks(),
             "setup": dict(self.setting_up),
             "settings": {"model": self.settings.data["model"], "reader": self.settings.data["reader"],
-                         "readers": self.settings.data.get("readers", "one")},
+                         "readers": self.settings.data.get("readers", "one"),
+                         "summaries": self.settings.data.get("summaries", "local"),
+                         "claudeLimit": self.budget.limit},
+            "spent": self.budget.spent,
+            "limitHit": self.budget.hit,
             "recent": [r for r in self.settings.data["recent"] if Path(r).is_file()],
             "hasDialog": self.window is not None,
         }
@@ -636,6 +771,9 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
                     if ids != "all" and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
                         raise ValueError("Say which proofs to explain.")
                     controller.explain(ids, again=bool(body.get("again")), reader=body.get("reader"))
+                elif path == "/api/summaries":
+                    count = body.get("count")
+                    controller.answer(str(body.get("choice", "")), count if isinstance(count, int) else -1)
                 elif path == "/api/reader":
                     controller.set_reader(str(body.get("reader", "")))
                 elif path == "/api/pick":

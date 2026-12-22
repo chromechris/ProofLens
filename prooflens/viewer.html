@@ -116,6 +116,8 @@ body[data-aud="exact"] .sub > h3 .t-exact { display: inline; }
 .byaud { display: none; }
 body[data-aud="mathematician"] .byaud.mathematician, body[data-aud="lean_learner"] .byaud.lean_learner,
 body[data-aud="undergraduate"] .byaud.undergraduate, body[data-aud="exact"] .byaud.exact { display: block; }
+body[data-aud="mathematician"] .less.byaud.mathematician, body[data-aud="lean_learner"] .less.byaud.lean_learner,
+body[data-aud="undergraduate"] .less.byaud.undergraduate { display: inline; }
 .rstate { display: none; }
 body[data-aud="mathematician"] .rstate.mathematician, body[data-aud="lean_learner"] .rstate.lean_learner,
 body[data-aud="undergraduate"] .rstate.undergraduate, body[data-aud="exact"] .rstate.exact { display: flex; }
@@ -232,9 +234,7 @@ function trustHtml(aud) {
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
       'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
       'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
-      (Object.values(DATA.explanations).some(e => e.overview)
-        ? '<b>In short</b>, above a longer proof, is the model\'s summary of it, checked the same way; a sentence of it that did not pass is left out. ' +
-          'It is the least reliable text here: in the latest audit, on 40 proofs it had never met, one summary sentence in 10 was marked wrong, several times the rate of the sentences about single steps. ' : '') +
+      summaryNote(aud) +
       'A sentence that passed can still be wrong: click it to see the Lean steps and the exact lines it restates.'
     : DATA.pending
       ? 'The explanations are being written and will appear here part by part. The <b>Exact</b> reading is ready now.'
@@ -374,7 +374,8 @@ function readingText(t, a) {
   const out = ['**' + t.name + '** (' + label + '; ProofLens)', '', '```lean', t.statement, '```', ''];
   const over = a !== 'exact' && expl && expl.overview && expl.overview[a];
   const gone = over && over.length ? ((expl.overview.dropped || {})[a] || 0) : 0;
-  if (over && over.length) out.push('**In short.** ' + over.map(x => x.text).join(' ')
+  const by = over && over.length && (expl.overview.by || {})[a];
+  if (over && over.length) out.push('**In short' + (by ? ' (by ' + by.name + ')' : '') + '.** ' + over.map(x => x.text).join(' ')
     + (gone ? ' (' + gone + (gone === 1 ? ' sentence' : ' sentences') + ' of this summary left out: not passed.)' : ''), '');
   (function walk(node, isRoot) {
     const sp = expl && expl.subproofs[node.id];
@@ -424,12 +425,39 @@ function shapeText(t) {
 // the Exact reading it cites. A sentence that did not pass is not shown at all. In the audit
 // these sentences were wrong several times as often as the sentences about single steps
 // (23 in 230 on proofs not seen before), so the summary is closed until the reader opens it, and says so.
+// Claude's did better in the audit (none in 392 marked wrong), and it may have written the
+// summary of one reader and not of another: the heading names the writer reader by reader.
+const has = (over, a) => !!over && Array.isArray(over[a]) && over[a].length > 0;
+const byOther = (over, a) => ((over && over.by) || {})[a] || null;
+function summaryNote(a) {
+  const overs = Object.values(DATA.explanations).map(e => e.overview).filter(o => has(o, a));
+  const others = [...new Set(overs.map(o => byOther(o, a)).filter(Boolean).map(b => b.name))];
+  const own = overs.some(o => !byOther(o, a));
+  if (!overs.length) return '';
+  return '<b>In short</b>, above a longer proof, is a summary of it, checked the same way; a sentence of it that did not pass is left out. ' +
+    (own ? (others.length ? 'Where the same model wrote it, it' : 'It') + ' is the least reliable text here: in an audit on 40 proofs the model had never met, ' +
+      'one summary sentence in 10 was marked wrong, several times the rate of the sentences about single steps. ' : '') +
+    (others.length ? (own ? 'Some summaries were' : 'The summaries were') + ' written and checked by ' + esc(others.join(', ')) + ' instead' +
+      (others.some(n => n.startsWith('claude-opus-5-5 ')) ? ': in an audit on 37 proofs none of that model\'s 392 summary sentences was marked wrong. The auditors were Claude models too' : '') + '. ' : '');
+}
 function overviewEl(t, expl) {
   const over = expl && expl.overview;
-  if (!over || !AUDS.some(a => Array.isArray(over[a]) && over[a].length)) return null;
-  const wrap = el('details', 'over byaud ' + AUDS.filter(a => Array.isArray(over[a]) && over[a].length).join(' '));
+  const failed = (over && over.failed) || {};
+  const shown = AUDS.filter(a => has(over, a));
+  if (!shown.length && !AUDS.some(a => failed[a])) return null;
+  const all = el('div');
+  AUDS.filter(a => failed[a]).forEach(a => all.appendChild(el('p', 'gap nomath byaud ' + a,
+    (has(over, a) ? 'This is the earlier summary: Claude was to write a new one, and '
+      : 'No summary of this proof: Claude was to write it, and ') + failed[a] + (/[.!?]$/.test(failed[a]) ? '' : '.') +
+    (has(over, a) ? '' : ' It can be tried again the next time this file is opened.'))));
+  if (!shown.length) return all;
+  const wrap = el('details', 'over byaud ' + shown.join(' '));
   const head = el('summary', 'nomath', 'In short ');
-  head.appendChild(el('span', 'less', '· the model\'s summary of the whole proof, less reliable than the steps below'));
+  shown.forEach(a => {
+    const by = byOther(over, a);
+    head.appendChild(el('span', 'less byaud ' + a, by ? '· a summary of the whole proof, by ' + by.name
+      : '· the model\'s summary of the whole proof, less reliable than the steps below'));
+  });
   wrap.appendChild(head);
   AUDS.forEach(a => {
     if (!Array.isArray(over[a]) || !over[a].length) return;
@@ -451,7 +479,8 @@ function overviewEl(t, expl) {
       : '(' + gone + ' sentences of this summary did not pass their check and are left out.)'));
     wrap.appendChild(p);
   });
-  return wrap;
+  all.appendChild(wrap);
+  return all;
 }
 
 // What one reading of a proof needs said above it: that it is being written, that it can

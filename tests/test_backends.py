@@ -137,6 +137,20 @@ def test_a_second_model_can_be_named_to_check_the_sentences(monkeypatch):
         make_backend(checker="gpt")
 
 
+def test_a_model_for_the_summaries_alone_can_be_named(monkeypatch):
+    from prooflens.backends import make_summaries
+
+    monkeypatch.delenv("PROOFLENS_SUMMARIES", raising=False)
+    assert make_summaries() is None  # nothing is sent anywhere unless it is asked for
+    assert make_summaries("claude").model == "claude-opus-5-5"
+    assert make_summaries("claude:claude-sonnet-5-5").model == "claude-sonnet-5-5"
+    monkeypatch.setenv("PROOFLENS_SUMMARIES", "claude")
+    paid = make_summaries()
+    assert isinstance(paid, ClaudeBackend) and paid.cost() == 0
+    paid.usage.update(requests=1, input=1_000_000)
+    assert paid.cost() == 4.0 and ClaudeBackend("unknown").cost() is None
+
+
 class Scripted:
     """A model that counts what it is asked, by kind of request."""
 
@@ -260,3 +274,108 @@ def test_an_answer_is_read_as_it_is_written_and_cut_when_it_repeats(monkeypatch)
     first, second = (a["options"] for a in asked)
     assert second["num_ctx"] == first["num_ctx"]  # no larger window for a loop: the model stays loaded
     assert asked[0]["stream"] is True and "pattern" in asked[0]["format"]["properties"]["title"]
+
+
+def test_a_spending_limit_holds_back_the_most_a_request_can_cost():
+    pytest.importorskip("anthropic")
+    from prooflens.backends import Budget, SpendingLimit
+
+    budget = Budget(0.30)
+    backend = ClaudeBackend(budget=budget, max_tokens=6000)  # 6,000 tokens out are 12 cents
+    ask(backend)
+    assert budget.held == pytest.approx(0) and budget.spent == pytest.approx(backend.cost()) and 0 < budget.spent < 0.01
+    budget.hold(0.17)  # another request under way counts as if it cost the most it can
+    api = FakeApi()
+    backend._client = api
+    with pytest.raises(SpendingLimit, match="limit of \\$0.30"):
+        backend.complete("S", "PART", [{"role": "user", "content": "x"}], ANSWER_SCHEMA)
+    assert api.calls == [] and budget.hit and budget.held == pytest.approx(0.17)
+    budget.settle(0.17, 0.0)
+    ask(backend)
+    # Without a price on record no limit can be kept; without a limit it does not matter.
+    with pytest.raises(BackendError, match="no price is known"):
+        ask(ClaudeBackend("claude-haiku-5-5", budget=Budget(1.0)))
+    ask(ClaudeBackend("claude-haiku-5-5"))
+
+
+def test_a_request_that_breaks_off_counts_and_one_that_is_turned_down_does_not(monkeypatch):
+    anthropic = pytest.importorskip("anthropic")
+    from prooflens import backends
+
+    monkeypatch.setattr(backends.time, "sleep", lambda s: None)
+
+    class Broken(FakeApi):
+        """Fails as told, before the answer begins or in the middle of it; then answers."""
+
+        def __init__(self, *failures):
+            super().__init__()
+            good = self.beta.messages.stream
+
+            def stream(**kwargs):
+                if not failures_left:
+                    return good(**kwargs)
+                self.calls.append(kwargs)
+                error, opened = failures_left.pop(0)
+                if not opened:
+                    raise error
+
+                class Breaks:
+                    __enter__ = lambda s: s
+                    __exit__ = lambda s, *exc: False
+
+                    def get_final_message(s):
+                        raise error
+                return Breaks()
+
+            failures_left = list(failures)
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(stream=stream))
+
+    def status(code, kind):
+        error = kind.__new__(kind)
+        Exception.__init__(error, "no")
+        error.status_code, error.message = code, "no"
+        return error
+
+    def tried(*failures):
+        backend = ClaudeBackend(budget=backends.Budget(5.0), max_tokens=6000)
+        backend._client = Broken(*failures)
+        try:
+            backend.complete("S", "PART", [{"role": "user", "content": "x"}], ANSWER_SCHEMA)
+            failed = None
+        except BackendError as e:
+            failed = str(e)
+        assert backend.budget.held == pytest.approx(0) and backend.budget.spent == pytest.approx(backend.cost())
+        return failed, len(backend._client.calls), backend.unconfirmed
+
+    busy = status(529, anthropic.APIStatusError)
+    assert tried((busy, False)) == (None, 2, 0)  # busy: asked again, and only the answer costs
+    assert tried(*[(busy, False)] * 3)[1:] == (3, 0)
+    failed, calls, unconfirmed = tried((status(401, anthropic.AuthenticationError), False))
+    assert "rejected the key" in failed and (calls, unconfirmed) == (1, 0)
+    # In the middle of an answer nobody says what it cost: the most is counted, and it is not repeated.
+    failed, calls, unconfirmed = tried((OSError("gone"), True))
+    assert "broke off" in failed and calls == 1 and 0.12 < unconfirmed < 0.15
+
+
+def test_the_command_line_takes_a_limit_for_all_that_a_run_pays_for(monkeypatch, tmp_path):
+    from prooflens import __main__ as cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "_load_doc", lambda file: None)
+    monkeypatch.setattr(cli, "explain_document", lambda doc, out, backend, summaries=None, **k: seen.update(
+        backend=backend, summaries=summaries))
+    for name in ("PROOFLENS_SUMMARIES", "PROOFLENS_CHECKER", "PROOFLENS_BACKEND", "PROOFLENS_SPENDING_LIMIT"):
+        monkeypatch.delenv(name, raising=False)
+    run = lambda *args: cli.main(["explain", str(tmp_path / "x.lean"), *args])
+
+    assert run("--summaries", "claude") == 0 and seen["summaries"].budget.limit == 1.0
+    assert run("--summaries", "claude", "--spending-limit", "none") == 0 and seen["summaries"].budget.limit is None
+    assert run("--summaries", "claude", "--checker", "claude", "--spending-limit", "$2.50") == 0
+    assert seen["summaries"].budget is seen["backend"].checker.budget and seen["summaries"].budget.limit == 2.5
+    assert run("--checker", "claude") == 0 and seen["backend"].checker.budget.limit is None  # as before
+    monkeypatch.setenv("PROOFLENS_SPENDING_LIMIT", "0.5")
+    assert run("--backend", "claude") == 0 and seen["backend"].budget.limit == 0.5
+    monkeypatch.setenv("PROOFLENS_SPENDING_LIMIT", "a lot")
+    assert run("--backend", "claude") == 1
+    with pytest.raises(SystemExit):
+        run("--spending-limit", "-3")

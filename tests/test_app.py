@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from prooflens import app as app_module
-from prooflens.app import Controller, make_server
+from prooflens.app import Controller, Settings, make_server
 from prooflens.backends import AnswerError, BackendError
 from prooflens.explain import REVIEW_SCHEMA
 
@@ -436,3 +436,202 @@ def test_a_reading_is_exported_and_what_is_missing_can_be_set_up_from_the_window
         assert "ollamaInstalled" in call("/api/status")["checks"]
     finally:
         server.shutdown()
+
+
+def test_claude_writes_the_summaries_only_where_the_user_chose_it(server, controller, monkeypatch):
+    base, token = server
+    asked = []
+
+    class Claude:
+        key = False
+
+        def __init__(self, budget, max_tokens):
+            self.budget = budget
+
+        def prepare(self):
+            if not self.key:
+                raise BackendError("no key for the Claude API was found.")
+
+    monkeypatch.setattr(app_module, "ClaudeBackend", Claude)
+    monkeypatch.setattr(app_module, "explain_document", lambda *a, summaries=None, **k: asked.append(summaries))
+    status = lambda: call(base + "/api/status", token)[1]
+    assert status()["settings"]["summaries"] == "local" and status()["spent"] == 0
+    run(controller)
+    assert asked and set(asked) == {None}
+
+    # Without a key the choice is refused, and why is said; the local model goes on writing.
+    code, body = call(base + "/api/settings", token, {"summaries": "claude"})
+    assert code == 400 and "no key for the Claude API" in body["error"]
+    assert controller.settings.data["summaries"] == "local" and controller.summaries() is None
+
+    Claude.key = True
+    asked.clear()
+    monkeypatch.setattr("prooflens.explain.OVERVIEW_MIN_STEPS", 1)
+    assert call(base + "/api/settings", token, {"summaries": "claude"})[0] == 200
+    assert wait(controller)["question"]["summaries"] == 5 and set(asked) <= {None}
+    asked.clear()
+    controller.answer("claude", 5)
+    wait(controller)
+    assert asked and all(isinstance(s, Claude) for s in asked)
+    assert status()["settings"]["summaries"] == "claude"
+    controller.budget.settle(0, 0.07)
+    assert status()["spent"] == 0.07 and status()["settings"]["claudeLimit"] == 1.0
+    assert Settings(controller.settings.path).data["summaries"] == "claude"
+    assert call(base + "/api/settings", token, {"summaries": "local"})[0] == 200
+    assert controller.summaries() is None
+
+
+class PaidModel(FakeModel):
+    """Stands in for Claude: a summary is a draft and its checks, 5 cents all told."""
+    name, cache_key = "claude-opus-5-5 (Claude API)", "claude/x"
+
+    def __init__(self, budget, max_tokens=0):
+        super().__init__()
+        self.budget, self.summaries, self.stop_at = budget, 0, None
+
+    def check_room(self):
+        self.budget.need(0.05)
+
+    def complete(self, system, context, turns, schema):
+        if schema is not REVIEW_SCHEMA:
+            self.budget.hold(0.05)
+            self.budget.settle(0.05, 0.05)
+            self.summaries += 1
+            if self.stop_at == self.summaries:
+                self.stop_at = None
+                self.controller.stop()
+        return super().complete(system, context, turns, schema)
+
+
+@pytest.fixture
+def paying(controller, monkeypatch):
+    """The app with Claude chosen for the summaries, and a file where all five proofs get one."""
+    monkeypatch.setattr("prooflens.explain.OVERVIEW_MIN_STEPS", 1)
+    monkeypatch.setattr(app_module, "ClaudeBackend", PaidModel)
+    controller.settings.data["summaries"] = "claude"
+    controller.summaries().controller = controller
+    return controller
+
+
+def summaries_of(controller, reader="mathematician"):
+    """proof -> who wrote its summary."""
+    return {tid: ((e.get("overview", {}).get("by") or {}).get(reader) or {}).get("name", "local")
+            for tid, e in controller.result["theorems"].items() if isinstance(e.get("overview", {}).get(reader), list)}
+
+
+def test_several_paid_summaries_are_asked_about_first_and_each_answer_holds(paying):
+    c, claude = paying, paying.summaries()
+    job = run(c)
+    # The steps are all there, nothing was paid for, and the window has its question.
+    assert job["state"] == "done" and len(readers_written(c)) == 5 and summaries_of(c) == {}
+    assert claude.calls == 0 and c.budget.spent == 0
+    assert job["question"] == {"summaries": 5, "proofs": 5, "cost": 0.35, "each": 0.07, "most": 0.28}
+    with pytest.raises(ValueError, match="has changed"):
+        c.answer("claude", 3)  # an answer to another question than the one that stands
+    assert claude.calls == 0
+
+    c.answer("none", 5)
+    assert wait(c)["question"] is None and summaries_of(c) == {} and claude.calls == 0
+    # A proof asked for by itself needs no question, also after "none".
+    c.explain(["t2"])
+    assert wait(c)["question"] is None and list(summaries_of(c)) == ["t2"] and claude.summaries == 1
+
+    # Opened again, it asks again about the rest; the local model writes them free.
+    assert run(c)["question"]["summaries"] == 4
+    c.answer("local", 4)
+    wait(c)
+    assert sorted(summaries_of(c).values()) == [claude.name] + ["local"] * 4 and claude.summaries == 1
+    assert run(c)["question"] is None  # nothing left to write
+
+    # "Explain again" would replace all five. The old ones stand until there is an answer.
+    assert run(c, force=True)["question"]["summaries"] == 5
+    assert len(summaries_of(c)) == 5 and claude.summaries == 1
+    c.answer("claude", 5)
+    wait(c)
+    assert set(summaries_of(c).values()) == {claude.name} and claude.summaries == 6
+    assert c.budget.spent == pytest.approx(0.30)
+
+    # Another reader, or all three of them: more than one again.
+    c.set_reader("undergraduate")
+    assert wait(c)["question"]["summaries"] == 5
+    c.update_settings({"readers": "all"})
+    assert wait(c)["question"]["summaries"] == 10 and claude.summaries == 6
+    c.update_settings({"summaries": "local"})  # no longer a question
+    assert wait(c)["question"] is None and claude.summaries == 6
+
+
+def test_the_spending_limit_stops_summaries_midway_and_nothing_else(paying):
+    c, claude = paying, paying.summaries()
+    c.update_settings({"claudeLimit": 0.12})
+    run(c)
+    c.answer("claude", 5)
+    job = wait(c)
+    assert job["state"] == "done" and claude.summaries == 2 and c.budget.spent == pytest.approx(0.10)
+    assert c.status()["limitHit"] and len(readers_written(c)) == 5 and len(summaries_of(c)) == 2
+    said = [e["overview"]["failed"]["mathematician"] for e in page_data(c)["explanations"].values()
+            if e["overview"].get("failed")]
+    assert len(said) == 3 and "spending limit of $0.12" in said[0]
+    # A higher limit takes up what there was no room for.
+    c.update_settings({"claudeLimit": 5})
+    assert wait(c)["state"] == "done" and len(summaries_of(c)) == 5 and not c.status()["limitHit"]
+    # At the limit, writing anew leaves the older summaries where they are.
+    c.update_settings({"claudeLimit": 0.26})
+    run(c, force=True)
+    c.answer("claude", 5)
+    wait(c)
+    assert claude.summaries == 5 and len(summaries_of(c)) == 5 and c.status()["limitHit"]
+    for wrong in (0, -1, 1000, "1", True, float("nan")):
+        with pytest.raises(ValueError, match="spending limit"):
+            c.update_settings({"claudeLimit": wrong})
+    assert c.budget.limit == 0.26
+
+
+def test_a_batch_cancelled_midway_goes_on_when_asked_and_a_restart_asks_again(paying):
+    c, claude = paying, paying.summaries()
+    run(c)
+    claude.stop_at = 2
+    c.answer("claude", 5)
+    assert wait(c)["state"] == "stopped"
+    # The second was under way: it is paid for, but not whole, and is written again later.
+    assert claude.summaries == 2 and len(summaries_of(c)) == 1 and c.budget.spent == pytest.approx(0.10)
+
+    again = Controller(c.data_dir)  # the app closed and opened: the choice and the limit are kept, the count is not
+    again.backend = lambda: c.model
+    assert again.budget.spent == 0 and again.settings.data["summaries"] == "claude"
+    assert run(again)["question"]["summaries"] == 4 and again.budget.spent == 0
+
+    c.explain([])  # "Continue", in the first window
+    assert wait(c)["state"] == "done" and len(summaries_of(c)) == 5 and claude.summaries == 6
+
+
+def test_a_summary_agreed_to_is_written_where_the_steps_failed_meanwhile(paying, monkeypatch):
+    from prooflens import explain as explain_module
+
+    c, claude, real = paying, paying.summaries(), explain_module.explain_subproof
+
+    def cannot(backend, thm, *rest, **more):
+        if thm.name == "and_swap":
+            raise AnswerError("the answer was cut off")
+        return real(backend, thm, *rest, **more)
+
+    monkeypatch.setattr(explain_module, "explain_subproof", cannot)
+    job = run(c)
+    assert job["question"]["summaries"] == 5 and c.gave_up == {("t1", "mathematician")}
+    c.update_settings({"claudeLimit": 2})  # asked once more, about the same five
+    assert wait(c)["question"]["summaries"] == 5 and claude.calls == 0
+    c.answer("claude", 5)
+    assert wait(c)["state"] == "done" and len(summaries_of(c)) == 5 and claude.summaries == 5
+
+
+def test_the_question_is_answered_through_the_page(server, paying):
+    base, token = server
+    run(paying)
+    status = call(base + "/api/status", token)[1]
+    assert status["job"]["question"]["summaries"] == 5 and status["spent"] == 0 and status["limitHit"] is False
+    assert call(base + "/api/summaries", None, {"choice": "claude", "count": 5})[0] == 403
+    assert call(base + "/api/summaries", token, {"choice": "claude"})[0] == 400
+    assert call(base + "/api/summaries", token, {"choice": "all", "count": 5})[0] == 400
+    assert paying.summaries().calls == 0
+    assert call(base + "/api/summaries", token, {"choice": "claude", "count": 5})[0] == 200
+    wait(paying)
+    assert len(summaries_of(paying)) == 5

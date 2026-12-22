@@ -54,6 +54,18 @@ def test_a_reading_is_collected_with_its_marks_and_what_it_lacks_is_said():
         export.collect(doc, saved, "undergraduate")
 
 
+def test_a_document_names_who_wrote_a_summary_and_how_far_to_trust_it():
+    doc = load()
+    thm, saved = readings(doc)
+    made = export.collect(doc, saved, "mathematician")["made"]
+    assert "one summary sentence in 10" in made and "392" not in made
+    saved["theorems"][thm.id]["overview"]["by"] = {"mathematician": {"name": "claude-opus-5-5 (Claude API)"}}
+    data = export.collect(doc, saved, "mathematician")
+    assert "in 10" not in data["made"] and "by claude-opus-5-5 (Claude API) instead: in an audit none" in data["made"]
+    assert "**In short (by claude-opus-5-5 (Claude API)).** Two cases" in export.to_markdown(data)
+    assert "(by claude-opus-5-5 (Claude API))" in export.to_latex(data)
+
+
 def test_markdown_latex_and_web_page_keep_formulas_code_and_lean_s_record_apart(tmp_path):
     doc = load()
     _, saved = readings(doc)

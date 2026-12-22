@@ -4,8 +4,9 @@ from pathlib import Path
 
 from dataclasses import replace
 
-from prooflens.explain import (_fix_latex, _function_powers, _settled, brought_up_to_date, explain_subproof,
-                               rule_findings, sentence_problems, sheet)
+from prooflens.explain import (_fix_latex, _function_powers, _settled, brought_up_to_date, explain_document,
+                               explain_subproof, missing_parts, rule_findings, sentence_problems, sheet,
+                               valid_cached)
 from prooflens.model import build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -877,6 +878,86 @@ def test_a_long_proof_gets_an_overview_and_a_sentence_in_doubt_is_left_out_of_it
     assert "overview" in brought_up_to_date(dict(entry, overview=dict(entry["overview"])), thm, doc.consts)
     stale = dict(entry, overview=dict(entry["overview"], hash="old"))
     assert "overview" not in brought_up_to_date(stale, thm, doc.consts)
+
+
+def test_summaries_can_have_a_writer_of_their_own_and_nothing_is_paid_for_twice(tmp_path):
+    from prooflens.backends import BackendError
+
+    doc = load("MathlibBasics")
+    thm = next(t for t in doc.theorems if t.name == "sq_nonneg_cases")
+    cases = item("The proof treats two cases, $0 \\le x$ and $x < 0$.", 2)
+
+    class Steps:
+        """The local model: a sentence for every line."""
+        name, cache_key = "local", "local"
+
+        def __init__(self, key="local"):
+            self.name = self.cache_key = key
+            self.overviews = 0
+
+        def prepare(self):
+            pass
+
+        def complete(self, system, context, turns, schema):
+            if "verdict" in json.dumps(schema):
+                return OK
+            if "two to four sentences" in turns[0]["content"]:
+                self.overviews += 1
+                return {"items": [cases]}
+            return {"title": "t", "items": []}
+
+    class Paid(ScriptedModel):
+        name, cache_key = "claude-opus-5-5 (Claude API)", "claude/x"
+
+    class Unreachable(Paid):
+        def complete(self, *args):
+            raise BackendError("no key was found.")
+
+    out = tmp_path / "e.json"
+    ask = dict(only=thm.name, report=lambda e: None, audiences=["mathematician"])
+
+    # Out of reach: the steps are written all the same, and the summary is still to be written.
+    steps = Steps()
+    entry = explain_document(doc, out, steps, summaries=Unreachable([]), **ask)["theorems"][thm.id]
+    assert all("mathematician" in p for p in entry["subproofs"].values()) and entry["subproofs"]
+    assert entry["overview"]["failed"] == {"mathematician": "no key was found."} and steps.overviews == 0
+    assert missing_parts(entry, thm, ["mathematician"]) == [("overview", "mathematician")]
+    assert valid_cached(doc, out)["theorems"][thm.id]["overview"]["failed"]  # and the page can say why
+
+    # Written by the paid model, and checked by it.
+    # The model of the steps has nothing to do then, and need not even be there.
+    paid = Paid([{"items": [cases]}, OK])
+    steps.prepare = lambda: 1 / 0
+    entry = explain_document(doc, out, steps, summaries=paid, **ask)["theorems"][thm.id]
+    assert paid.answers == [] and steps.overviews == 0
+    assert entry["overview"]["by"]["mathematician"]["name"] == paid.name and not entry["overview"]["failed"]
+    assert missing_parts(entry, thm, ["mathematician"]) == []
+
+    # It holds without the option, and when another local model writes the steps anew.
+    for again in (Steps(), Steps("another")):
+        entry = explain_document(doc, out, again, **ask)["theorems"][thm.id]
+        assert entry["overview"]["mathematician"][0]["text"] == cases["text"] and again.overviews == 0
+        assert entry["overview"]["by"]["mathematician"]["name"] == paid.name
+        assert "by" in valid_cached(doc, out)["theorems"][thm.id]["overview"]
+
+    # A second reader's by the local model stands beside it, each under its own hash.
+    other = Steps("another")
+    entry = explain_document(doc, out, other, **dict(ask, audiences=["undergraduate"]))["theorems"][thm.id]
+    assert other.overviews == 1 and set(entry["overview"]["by"]) == {"mathematician"}
+    over = valid_cached(doc, out)["theorems"][thm.id]["overview"]
+    assert over["mathematician"] and over["undergraduate"]
+
+    # A summary that is there is not replaced because the option is on, only when asked for.
+    entry = explain_document(doc, out, other, summaries=Paid([]), **dict(ask, audiences=["undergraduate"]))
+    entry = explain_document(doc, out, other, force=True, **ask)["theorems"][thm.id]
+    assert other.overviews == 2 and "mathematician" not in entry["overview"]["by"]
+
+    # Written under other instructions, it goes.
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    saved["theorems"][thm.id]["overview"]["by"] = {"mathematician": {"key": "claude/x", "name": "n", "hash": "old"}}
+    out.write_text(json.dumps(saved), encoding="utf-8")
+    over = valid_cached(doc, out)["theorems"][thm.id]["overview"]
+    assert "mathematician" not in over and over["undergraduate"]
 
 
 def test_sides_of_two_divisibilities_may_not_be_put_together():
