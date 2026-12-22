@@ -2,8 +2,10 @@
 import json
 from pathlib import Path
 
-from prooflens.explain import (_fix_latex, _function_powers, brought_up_to_date, explain_subproof,
-                               rule_findings, sheet)
+from dataclasses import replace
+
+from prooflens.explain import (_fix_latex, _function_powers, _settled, brought_up_to_date, explain_subproof,
+                               rule_findings, sentence_problems, sheet)
 from prooflens.model import build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -243,11 +245,11 @@ def test_cut_off_answer_is_asked_for_again_differently():
                {"done_reason": "stop", "message": {"content": '{"ok": 1}'}}]
     sent = []
 
-    def request(path, payload=None, timeout=900):
+    def answer(payload, timeout=900):
         sent.append(dict(payload["options"]))
         return replies[len(sent) - 1]
 
-    backend._request = request
+    backend._answer = answer
     assert backend.complete("system", "trace", [{"role": "user", "content": "q"}], {}) == {"ok": 1}
     first, second = sent
     # Nothing is left to chance at first, and a runaway answer is capped.
@@ -652,3 +654,321 @@ def test_saved_reading_is_given_the_goal_lines_it_lacks_without_a_model():
     assert items == answer["items"] and items[0]["text"].startswith("Given `p q : Prop`. To prove:")
     assert [f["item"] for f in new["findings"]] == [4, 5]  # they still point at the same lines
     assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new  # nothing more to do
+
+
+def test_reviewer_is_shown_what_is_known_where_the_lines_start():
+    from prooflens.explain import review_sentence
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    # A sentence may say where its step happens ("in the case ...", "it remains to prove q"). The
+    # line of the step alone does not show that; Lean's goal at that point does.
+    model = ScriptedModel([OK, doubt("no"), OK])
+    assert review_sentence(model, sh, item("The first half, $q$, is part of the assumption.", 4)) == ""
+    shown = model.requests[0][0]["content"]
+    assert ("WHAT IS KNOWN WHERE THESE LINES START (from Lean's record):\n"
+            "  The goal Lean labels `left`. Given `p q : Prop`, `h : p ∧ q`. To prove: `q`.") in shown
+    assert "FOR CONTEXT ONLY" not in shown
+    assert review_sentence(model, sh, item("So $p$ holds.", 3)) == "no"
+    assert "Given `p q : Prop`, `h : p ∧ q`. To prove: `q ∧ p`." in model.requests[1][0]["content"]
+    # A sentence for the line that states the goal has nothing before it.
+    review_sentence(model, sh, item("We prove that $p \\land q$ implies $q \\land p$.", 1))
+    assert "WHAT IS KNOWN" not in model.requests[2][0]["content"]
+
+
+def test_lean_notation_that_has_an_exact_ordinary_form_is_put_in_it_for_other_readers():
+    def fixed(text):
+        once = _fix_latex(text, "mathematician", casts=True)
+        assert _fix_latex(once, "undergraduate", casts=True) == once  # twice changes nothing
+        assert "\\in \\mathbb" not in _fix_latex(text, "lean_learner") or "\\in \\mathbb" in text
+        return once
+
+    # What a variable ranges over, as membership; but not the colon of a map.
+    assert fixed("Let $n : \\mathbb{N}$ and $a, b \\text{ : } \\mathbb{Z}$.") == (
+        "Let $n \\in \\mathbb{N}$ and $a, b \\in \\mathbb{Z}$.")
+    assert fixed("$\\forall (n : \\mathbb{N}), n \\le n$") == "$\\forall n \\in \\mathbb{N}, n \\le n$"
+    assert fixed("$f : \\mathbb{N} \\to \\mathbb{N}$") == "$f : \\mathbb{N} \\to \\mathbb{N}$"
+    # A number read as a rational or real one is that number; a natural number stays marked.
+    assert fixed("$(2 : \\mathbb{Q}) / (n : \\mathbb{R})$") == "$2 / n$"
+    assert fixed("$(n : \\mathbb{N}) + 1$") == "$(n : \\mathbb{N}) + 1$"
+    # Lean's range n is 0, ..., n - 1.
+    assert fixed("$\\sum_{i \\text{ in } \\text{range}(n)} (2i + 1) = n^2$") == "$\\sum_{i < n} (2i + 1) = n^2$"
+    assert fixed("$\\prod_{i \\in \\operatorname{range} (k + 1)} f(i)$") == "$\\prod_{i < k + 1} f(i)$"
+    assert fixed("$\\sum_{x \\in s} f(x)$") == "$\\sum_{x \\in s} f(x)$"
+    assert fixed("$a_{i \\in \\text{range } n \\cup t}$") == "$a_{i \\in \\text{range } n \\cup t}$"
+    # The arrow of a cast goes, except where what it is applied to rounds or truncates first.
+    assert fixed("$2 / (\\uparrow k \\cdot (\\uparrow k + 1)) + \\uparrow(n + 1)$") == "$2 / (k \\cdot (k + 1)) + (n + 1)$"
+    assert fixed("$\\uparrow(a / b) + \\uparrow(n - 1)$") == "$\\uparrow(a / b) + \\uparrow(n - 1)$"
+    # ... and in a part where a division or subtraction rounds, every arrow stays: there the
+    # arrows are what tells an exact quotient from a rounded one.
+    assert _fix_latex("$\\uparrow n / \\uparrow d$", "mathematician") == "$\\uparrow n / \\uparrow d$"
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    assert _settled("$\\uparrow n + 1$", sh, [2], "mathematician") == "$n + 1$"
+    rounding = replace(sh, shown=["Given `n d : ℕ`. To prove: `n / d ≤ n`."],
+                       sub=replace(sh.sub, traps={"n / d ≤ n": {"natDiv"}}))
+    assert _settled("$\\uparrow n + 1$", rounding, [1], "mathematician") == "$\\uparrow n + 1$"
+    # The reader learning Lean is shown Lean's own notation.
+    assert _fix_latex("$\\uparrow n$ with $n : \\mathbb{N}$", "lean_learner") == "$\\uparrow n$ with $n : \\mathbb{N}$"
+
+
+def test_two_slips_a_looser_review_let_through_are_caught_by_rule():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+
+    def found(text, sheet_=sh):
+        return " ".join(f["problem"] for f in rule_findings(sheet_, "mathematician", [item(text, 2, 3, 4, 5)]))
+
+    # Lean's `a ^ b.gcd c - 1`, carried over with the name between its arguments: the "- 1"
+    # then ends up in the exponent.
+    slip = "It suffices to prove $a^{b \\text{gcd } c - 1} = 1$ and $q$."
+    dotted = replace(sh, text=sh.text + " To prove: `a ^ b.gcd c - 1 = 1`.")
+    assert "a name written between the two things it is applied to (gcd)" in found(slip, dotted)
+    assert "written between" not in found(slip)  # only a name the lines have as `x.name`
+    for fine in ("It suffices to prove $a^{\\gcd(b, c)} - 1 = 1$.", "$x = 1 \\text{ if } n = 0$, and $q \\text{ and } p$",
+                 "$2 \\operatorname{descFactorial}(n, k) \\le n$", "$i \\in \\text{Fin } n$ and $a \\text{ divides } b$"):
+        assert "written between" not in found(fine, dotted)
+    # An algebraic structure the theorem does not assume.
+    monoid = replace(sh, text="Given `R : Type`, `inst' : AddCommMonoidWithOne R`. To prove: `trace 1 = 1`.")
+    assert "Nothing in this part is given as a ring: the lines have `AddCommMonoidWithOne`" in found(
+        "Let $R$ be a ring; it suffices to prove $q$ and $p$.", monoid)
+    assert "given as a" not in found("Let $R$ be an additive monoid with one; it suffices to prove $q$.", monoid)
+    ring = replace(sh, text="Given `R : Type`, `inst' : CommRing R`.")
+    assert "given as a" not in found("Let $R$ be a commutative ring; it suffices to prove $q$.", ring)
+    assert "given as a field" in found("Let $R$ be a field; it suffices to prove $q$.", ring)
+
+
+def test_a_cast_told_as_a_rounding_and_a_backslash_too_many():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+
+    def found(text):
+        return " ".join(f["problem"] for f in rule_findings(sh, "lean_learner", [item(text, 2, 3, 4, 5)]))
+
+    # `↑x * s`, written with floor brackets: nothing is rounded there.
+    assert "a rounding down, $\\lfloor x \\rfloor$, where nothing is divided" in found(
+        "The goal becomes $\\lfloor x \\rfloor s = q$.")
+    assert "rounding down" not in found("The goal becomes $\\lfloor b / a \\rfloor = q$.")
+    # A goal labelled `succ` told as a case of some variable: the lines do not say which one.
+    assert "It says that $n$ is a successor" in found("In the case where $n$ is a successor, it suffices to prove $q$.")
+    assert "is a successor" not in found("In the successor case it suffices to prove $q$.")
+    # Slips of form that auditors found in sentences which had passed every check.
+    assert "an arrow under a sum" in found("It suffices to prove $\\sum_{i \\to s} q \\le p$.")
+    assert "an arrow under a sum" not in found("It suffices to prove $\\sum_{i \\in s} q \\le p$, as $n \\to \\infty$.")
+    assert "\\text with no braces" in found("It follows that $p \\text moste q$.")
+    assert "do not match" in found("Let $p \\text{ be a proposition. We show $q$.")
+    assert "do not match" not in found("Let $p$ be a proposition with $\\{p\\} = \\text{set}$.")
+    assert "\"round\" for a division" in found("The goal becomes $p - \\text{round}(b/a) q$.")
+    assert _fix_latex("$p \\text{\\land } q$ and $a, b : \\alpha$", "mathematician") == "$p \\land q$ and $a, b \\in \\alpha$"
+    assert _fix_latex("$f : \\alpha \\to \\beta$", "mathematician") == "$f : \\alpha \\to \\beta$"
+    # Three backslashes where one was meant: LaTeX would read a line break and the letters "in".
+    assert _fix_latex("Given $a \\\\\\in \\alpha$ and $b \\\\\\\\text{ in } \\alpha$.") == (
+        "Given $a \\in \\alpha$ and $b \\text{ in } \\alpha$.")
+
+
+def test_the_sheet_says_which_step_made_a_labelled_goal_and_from_what():
+    doc = load()
+    thm = doc.theorems[0]  # zero_add': induction n with | zero => rfl | succ k ih => rw [...]
+    sh = sheet(thm, thm.root, doc.consts)
+    note = "`zero`, `succ`: goals made by the step `induction n with`, acting on the goal `0 + n = n`."
+    assert "WHERE THE LABELLED GOALS COME FROM (from Lean's record):\n  " + note in sh.text
+    # The reviewer of one sentence is given the note for the goals of its lines, and only then.
+    assert sh.origins([3]) == [note] and sh.origins([7]) == [note]  # a later step on the goal `succ`
+    assert sh.origins([1]) == []  # the theorem's own goal has no label
+    from prooflens.explain import review_sentence
+    model = ScriptedModel([OK])
+    assert review_sentence(model, sh, item("In the base case $n = 0$ the claim $0 + 0 = 0$ holds.", 3)) == ""
+    assert "WHERE THE LABELLED GOALS COME FROM (from Lean's record):\n  " + note in model.requests[0][0]["content"]
+
+    # "n is a successor" is a guess where the splitting step names no variable, and none
+    # where it names that one.
+    def found(sh, text, *lines):
+        return " ".join(f["problem"] for f in rule_findings(sh, "mathematician", [item(text, *lines)]))
+    assert "is a successor" not in found(sh, "In the case where $n$ is a successor, it suffices to prove the claim.", 4)
+    assert "It says that $m$ is a successor" in found(sh, "In the case where $m$ is a successor, it suffices.", 4)
+
+    # A part set out separately no longer has the splitting step among its lines: the note has it.
+    doc = load("MathlibBasics")
+    thm = next(t for t in doc.theorems if t.name == "sum_odd")
+    part = [s for s in thm.subproofs() if s is not thm.root][0]
+    inner = sheet(thm, part, doc.consts)
+    assert "induction n with" not in "\n".join(inner.shown)
+    assert ("`succ`: a goal made by the step `induction n with`, acting on the goal "
+            "`∑ i ∈ Finset.range n, (2 * i + 1) = n ^ 2`.") in inner.text
+
+    # A proof with no labelled goal has no such note.
+    doc = load()
+    plain = next(t for t in doc.theorems if t.name == "le_add_right'")
+    assert "WHERE THE LABELLED GOALS" not in sheet(plain, plain.root, doc.consts).text
+
+
+def test_four_things_an_audit_found_wrong_are_caught_by_rule_and_one_sign_is_put_right():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+
+    def found(text, sheet_=sh, *lines):
+        return " ".join(f["problem"] for f in rule_findings(sheet_, "mathematician", [item(text, *(lines or (4,)))]))
+
+    # A fact the step only names, told as a new fact. Line 2 (`intro h`) does add one.
+    added = "This closes the first part, while the fact $p \\land q$ is added to the known facts."
+    assert "These lines add none" in found(added)
+    assert "These lines add none" not in found("The hypothesis $p \\land q$ is added to the known facts.", sh, 2)
+    # `induction k generalizing n`: "for a fixed n" says the opposite.
+    general = replace(sh, text=sh.text + "\n3. [step: induction k generalizing n with] This block proves it.")
+    told = found("We proceed by induction on $k$ for a fixed $n$.", general)
+    assert "The induction here generalizes $n$: at each stage" in told
+    assert "calls a variable fixed" not in found("We proceed by induction on $k$, for all $n$ at once.", general)
+    assert "calls a variable fixed" not in found("We proceed by induction on $k$ for a fixed $n$.")
+    # `IsCoprime a b` is not `gcd(a, b) = 1` where the lines have no gcd.
+    coprime = replace(sh, text="Given `R : Type`, `h : IsCoprime (s i) x`. To prove: `IsCoprime (∏ i ∈ t, s i) x`.")
+    assert "for `IsCoprime a b`" in found("Given $\\gcd(s(i), x) = 1$, it remains to prove $q$.", coprime)
+    assert "IsCoprime a b" not in found("Given that $s(i)$ and $x$ are coprime, it remains to prove $q$.", coprime)
+    with_gcd = replace(coprime, text=coprime.text + " `Nat.gcd a b = 1`")
+    assert "IsCoprime a b" not in found("Given $\\gcd(s(i), x) = 1$, it remains to prove $q$.", with_gcd)
+    # Lean's join `⊔` comes back as the sign of a disjoint union: put right, where the lines have a join.
+    join = replace(sh, text=sh.text + " To prove: `a ⊔ b = b ⊔ a`.")
+    assert _settled("Then $a \\uplus b = b \\uplus a$.", join, [2], "mathematician") == "Then $a \\sqcup b = b \\sqcup a$."
+    assert "\\uplus" in _settled("Then $a \\uplus b$.", sh, [2], "mathematician")
+
+    # A changed fact told as the claim being replaced.
+    from handmade import stale_fact_doc
+
+    doc = stale_fact_doc()  # line 2: `rw [h] at hnm` changes the fact hnm; the claim is unchanged
+    (thm,) = doc.theorems
+    told = " ".join(p for _, p in problems(doc, thm, "undergraduate",
+                                           [item("The claim $n = m$ is replaced by $m! < m!$.", 2)]))
+    assert "the claim is unchanged" in told
+
+
+def test_a_long_proof_gets_an_overview_and_a_sentence_in_doubt_is_left_out_of_it():
+    from prooflens.explain import OVERVIEW, explain_overview, explain_theorem, missing_parts, parts_of, wants_overview
+
+    doc = load("MathlibBasics")
+    thm = next(t for t in doc.theorems if t.name == "sq_nonneg_cases")
+    short = load().theorems[1]  # and_swap, four steps: an overview would only say it twice
+    assert wants_overview(thm) and not wants_overview(short)
+    assert parts_of(thm)[0] == OVERVIEW and OVERVIEW not in parts_of(short)
+    # It is written first, before the parts, for the reader asked for.
+    assert missing_parts(None, thm, ["undergraduate"])[0] == (OVERVIEW, "undergraduate")
+
+    cases = item("The proof treats two cases, $0 \\le x$ and $x < 0$.", 2)
+    each = item("Each case is proved on its own.", 3, 4)
+    invented = item("The second case uses that a product of two negatives is positive.", 4)
+    again = {"text": "The second case rests on the sign of a product."}
+    # Draft; the reviews: fine, fine, in doubt; one rewrite of the third; in doubt again.
+    model = ScriptedModel([{"items": [cases, each, invented]}, OK, OK, doubt("not in the lines"), again,
+                           doubt("still not in the lines")])
+    kept, dropped = explain_overview(model, thm, "mathematician", doc.consts)
+    assert [k["text"] for k in kept] == [cases["text"], each["text"]] and dropped == 1
+    assert kept[1] == {"text": each["text"], "steps": ["t6.2", "t6.3"], "lines": [2, 3]}
+    assert "THE SENTENCE:\nThe second case rests on the sign of a product." in model.requests[-1][0]["content"]
+    assert "two to four sentences" in model.requests[0][0]["content"] and model.answers == []
+
+    # Saved with the proof's other readings, under its own hash; a reading saved before
+    # overviews existed gets one without anything else being written again.
+    entry = {"subproofs": {s.id: {"title": "t", "mathematician": []} for s in thm.subproofs()}, "findings": []}
+    assert missing_parts(entry, thm, ["mathematician"]) == [(OVERVIEW, "mathematician")]
+    model = ScriptedModel([{"items": [cases]}, OK])
+    explain_theorem(model, thm, doc.consts, report=lambda e: None, audiences=["mathematician"], entry=entry)
+    assert entry["overview"]["mathematician"][0]["text"] == cases["text"]
+    assert entry["overview"]["dropped"] == {"mathematician": 0} and entry["overview"]["hash"]
+    assert missing_parts(entry, thm, ["mathematician"]) == []
+    # Written under other instructions (another hash), it is dropped, to be written anew.
+    entry.update(key="scripted")  # what explain_document records: the hash is of the backend too
+    assert "overview" in brought_up_to_date(dict(entry, overview=dict(entry["overview"])), thm, doc.consts)
+    stale = dict(entry, overview=dict(entry["overview"], hash="old"))
+    assert "overview" not in brought_up_to_date(stale, thm, doc.consts)
+
+
+def test_sides_of_two_divisibilities_may_not_be_put_together():
+    from prooflens.explain import _mixed_division
+
+    doc, thm = and_swap()
+    sh = replace(sheet(thm, thm.root, doc.consts), text=(
+        "the goal labelled inl: adds `h1 : a * b + c * d ∣ a * c + b * d`; "
+        "the goal labelled inr: adds `h2 : a * c + b * d ∣ a * d + b * c`; `n ^ (k + 1) = n ^ k * n`"))
+    wrong = "$a \\cdot b + c \\cdot d \\mid a \\cdot d + b \\cdot c$"
+    assert _mixed_division(sh, f"The second case is {wrong}.")
+    assert _mixed_division(sh, "There $a * b + c * d$ divides $a * d + b * c$.")  # the same in words
+    for right in ("$ab + cd \\mid ac + bd$", "$a * c + b * d$ divides $a * d + b * c$",
+                  "$a \\cdot b + c \\cdot d = a \\cdot d + b \\cdot c$",  # another relation: not this rule's business
+                  "$7 \\mid ac + bd$"):  # a side that stands in no such fact here
+        assert _mixed_division(sh, right) == "", right
+
+
+def test_words_a_model_guesses_at_are_explained_where_they_occur_and_only_there():
+    from prooflens.explain import _terms_used
+
+    assert [t.split()[0] for t in _terms_used("`MonovaryOn x y s`, `hx : AntitoneOn x s`")] == ["`Monovary", "`Antitone"]
+    assert "SAME" in _terms_used("Monovary f g")[0] and "OPPOSITE" in _terms_used("AntivaryOn f g s")[0]
+    assert _terms_used("Matrix.diag_one : Matrix.diag 1 = 1") and _terms_used("Matrix; `∑ i, diag 1 i`")
+    assert not _terms_used("Matrix.diagonal d, my.diag x") and not _terms_used("`diag 1 i` of something else")
+    doc, thm = and_swap()
+    assert "WHAT SOME WORDS MEAN" not in sheet(thm, thm.root, doc.consts).text
+
+
+def test_opposite_directions_need_a_line_that_says_so():
+    doc, thm = and_swap()
+    said = item("Both follow since $x$ and $y$ are monotone in opposite directions.", 2)
+    same = replace(sheet(thm, thm.root, doc.consts), text="`MonovaryOn x y s`")
+    assert "same direction" in " ".join(sentence_problems(same, "mathematician", said))
+    other = replace(same, text="`AntivaryOn x y s`")
+    assert "same direction" not in " ".join(sentence_problems(other, "mathematician", said))
+
+
+def test_a_summary_may_not_begin_by_showing_the_claim_itself():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+
+    def begins(text, *lines):
+        return "what the whole proof is for" in " ".join(sentence_problems(sh, "mathematician", item(text, *lines), many=True))
+
+    assert begins("The proof begins by showing that $q \\land p$ holds.", 1, 2)
+    assert not begins("The proof begins by showing that $q$ holds.", 3)
+    assert not begins("The aim is to show that $q \\land p$ holds.", 1)
+
+
+def test_a_fact_quoted_under_its_name_must_be_that_fact():
+    doc, thm = and_swap()
+    sh = replace(sheet(thm, thm.root, doc.consts), text="adds the fact `h2 : a * c + b * d ∣ (a * d) + b * c`")
+
+    def misquotes(text):
+        return "another statement under that name" in " ".join(sentence_problems(sh, "lean_learner", item(text, 2)))
+
+    assert misquotes("The second goal adds `h2 : a * b + c * d ∣ a * d + b * c`.")
+    assert not misquotes("The second goal adds `h2 : a * c + b * d ∣ a * d + b * c`.")
+    assert not misquotes("The second goal adds `h3 : a ∣ b`.")  # not a name of this part: other rules' business
+
+
+def test_stray_line_breaks_images_and_sizes_of_one_element():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+
+    def found(text, sh=sh):
+        return " ".join(sentence_problems(sh, "mathematician", item(text, 2)))
+
+    assert "stray line break" in found("Let $j \\\\ s$ be given.") and "stray line break" in found("Let $j \\/ s$.")
+    assert "stray line break" not in found("Let $f = \\begin{cases} 0 & p \\\\ 1 & q \\end{cases}$.")
+    assert "stray line break" not in found("Let $n // d$ be the quotient.")
+    assert "speaks of the image" in found("It suffices to count the image of the set.")
+    assert "speaks of the image" not in found("It suffices to count the image of the set.", replace(sh, text="`f '' s`"))
+    # `#(f j)` is the size of the set f j; braces would make it the size of a set of one element.
+    told = _settled("Let $k = \\#\\{f(j)\\}$ and $\\#\\{j \\in s \\mid p\\}$.", replace(sh, text="`#(f j)`"), [1], None)
+    assert "\\#(f(j))" in told and "\\#\\{j \\in s" in told
+    assert "\\#\\{f(j)\\}" in _settled("Let $k = \\#\\{f(j)\\}$.", replace(sh, text="`#{f j}`"), [1], None)
+
+
+def test_what_it_suffices_to_prove_may_not_be_told_as_proved():
+    trace = json.loads((ROOT / "tests/fixtures/Patterns.trace.json").read_text(encoding="utf-8"))
+    doc = build_document(trace, (ROOT / "tests/fixtures/Patterns.lean").read_text(encoding="utf-8"))
+    thm, sh, n = next((t, s, i) for t in doc.theorems if t.root for s in [sheet(t, t.root, doc.consts)]
+                      for i, line in enumerate(s.lines, 1) if "prove the earlier claim" in line["text"])
+
+    def told(text):
+        return "prove only that the new claim is enough" in " ".join(sentence_problems(sh, "mathematician", item(text, n)))
+
+    assert told("It suffices to prove that $2a \\le 2b$. This follows by routine arithmetic.")
+    assert told("The claim reduces to $2a \\le 2b$, which is proved by routine arithmetic.")
+    assert not told("It suffices to prove that $2a \\le 2b$.")
+    one_way = " ".join(sentence_problems(sh, "mathematician", item("The claim is equivalent to $2a \\le 2b$.", n)))
+    assert "one direction only" in one_way
+    assert not told("It suffices to prove that $2a \\le 2b$, because this gives the claim by routine arithmetic.")

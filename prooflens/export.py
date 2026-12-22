@@ -1,0 +1,548 @@
+"""Write one reading of a file's proofs as a document to keep or pass on: Markdown, LaTeX,
+a self-contained web page, or a PDF.
+
+A document holds one reading (for one kind of reader, or the Exact one). It says at its head
+how it was made, and it keeps the marks that matter for trust: a line of the Exact reading
+standing in for a sentence that did not pass a check is shown as such, never as prose."""
+from __future__ import annotations
+
+import html
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from .explain import AUDIENCES
+from .model import Document, Node, Theorem
+
+FORMATS = {"md": "Markdown", "tex": "LaTeX", "html": "Web page", "pdf": "PDF"}
+READER_NAMES = {"mathematician": "Mathematician", "lean_learner": "Learning Lean",
+                "undergraduate": "Undergraduate", "exact": "Exact"}
+KATEX_CDN = "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9"
+
+
+class ExportError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# What goes into a document
+# ---------------------------------------------------------------------------
+
+def _depths(root: Node) -> dict[str, int]:
+    """How deep each part of a proof lies among its parts: 0 for the proof itself."""
+    found: dict[str, int] = {}
+
+    def visit(node: Node, depth: int) -> None:
+        if node.is_subproof:
+            found[node.id] = depth
+            depth += 1
+        for child in node.children:
+            visit(child, depth)
+
+    visit(root, 0)
+    return found
+
+
+def _has_reading(thm: Theorem, entry: dict | None, reader: str) -> bool:
+    if thm.root is None or thm.status != "verified":
+        return False
+    if reader == "exact":
+        return True
+    saved = (entry or {}).get("subproofs", {})
+    return all(isinstance(saved.get(sub.id, {}).get(reader), list) for sub in thm.subproofs())
+
+
+def _gap(gone: int) -> str:
+    """What a summary says about the sentences that were taken out of it."""
+    if not gone:
+        return ""
+    return ("(One sentence of this summary did not pass its check and is left out.)" if gone == 1
+            else f"({gone} sentences of this summary did not pass their check and are left out.)")
+
+
+def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str] | None = None) -> dict:
+    """Everything a document of one reading holds, whatever its format."""
+    if reader not in READER_NAMES:
+        raise ExportError(f"There is no reading called {reader!r}.")
+    saved = (explanations or {}).get("theorems", {})
+    proofs, left_out = [], 0
+    for thm in doc.theorems:
+        if ids is not None and thm.id not in ids:
+            continue
+        entry = saved.get(thm.id)
+        if not _has_reading(thm, entry, reader):
+            left_out += thm.root is not None and thm.status == "verified"
+            continue
+        depths = _depths(thm.root)
+        base = thm.root.opening_goal()
+        parts = []
+        for sub in thm.subproofs():
+            is_root = sub is thm.root
+            plain = "Proof" if is_root else (sub.label or "part of the proof")
+            if reader == "exact":
+                items = [{"text": line["text"], "lean": line["lean"], "exact": True, "depth": line["depth"]}
+                         for line in sub.exact(None if is_root else base)]
+                title = plain
+            else:
+                part = entry["subproofs"][sub.id]
+                items = [{"text": item["text"], "lean": item.get("lean", ""), "exact": bool(item.get("exact")),
+                          "depth": 0} for item in part[reader]]
+                title = part.get("title") or plain
+            parts.append({"title": title[:1].upper() + title[1:], "depth": depths.get(sub.id, 0),
+                          "head": "" if is_root else sub.head.splitlines()[0], "items": items})
+        overview = [] if reader == "exact" else [
+            item["text"] for item in ((entry or {}).get("overview", {}).get(reader) or [])]
+        gone = ((entry or {}).get("overview", {}).get("dropped") or {}).get(reader, 0) if overview else 0
+        proofs.append({"name": thm.name, "statement": thm.statement, "doc": thm.doc, "overview": overview,
+                       "overview_gap": _gap(gone),
+                       "parts": parts, "shape": thm.shape(), "pieces": thm.pieces,
+                       "source": doc.source.slice(thm.start, thm.end)})
+    if not proofs:
+        raise ExportError("Nothing to export yet: no proof here has the " + READER_NAMES[reader]
+                          + " reading. Explain a proof first, or export the Exact reading.")
+    model = (explanations or {}).get("model")
+    if reader == "exact":
+        made = ("Exact reading. Every line was assembled by fixed rules from the goals Lean records before "
+                "and after each step of the proof. No AI model wrote or reworded any of it.")
+    else:
+        made = (f"{READER_NAMES[reader]} reading, written by an AI model ({model or 'unknown'}) as a restatement "
+                "of the Exact reading, which is assembled by fixed rules from the goals Lean records before and "
+                "after each step. Every sentence was checked against the lines it restates, by fixed rules and "
+                "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
+                "marked as Lean's record. "
+                + ("\"In short\", at the head of a longer proof, is the same model's summary of it, checked "
+                   "the same way; a sentence of it that did not pass was left out. It is the least reliable text "
+                   "here: in the audits about one summary sentence in 12 was marked wrong, one in 25 beyond doubt. "
+                   if any(p["overview"] for p in proofs) else "")
+                + "A sentence that passed can still be wrong: Lean has checked the proof, not this text.")
+    return {"file": Path(doc.file).name, "lean": doc.environment or f"Lean {doc.lean_version}",
+            "reader": reader, "reader_name": READER_NAMES[reader], "made": made, "proofs": proofs,
+            "left_out": left_out}
+
+
+def _shape_text(shape: dict | None) -> str:
+    if not shape or not shape["steps"]:
+        return ""
+
+    def n(k: int, one: str, many: str) -> str:
+        return f"{k} {one if k == 1 else many}"
+
+    bits = [n(shape["steps"], "step", "steps") + (f" in {shape['parts']} parts" if shape["parts"] > 1 else "")]
+    if shape["searches"]:
+        bits.append(n(shape["searches"], "step is", "steps are") + " found by an automatic tactic")
+    if shape["lemmas"]:
+        bits.append("names " + n(len(shape["lemmas"]), "library lemma", "library lemmas") + ": "
+                    + ", ".join(f"`{l}`" for l in shape["lemmas"]))
+    return "; ".join(bits) + "."
+
+
+# ---------------------------------------------------------------------------
+# Markdown
+# ---------------------------------------------------------------------------
+
+def to_markdown(data: dict) -> str:
+    out = [f"# {data['file']}: {data['reader_name']} reading", "",
+           f"*{data['made']}*", "", f"Checked by Lean ({data['lean']}). Made with ProofLens.", ""]
+    for proof in data["proofs"]:
+        out += [f"## {proof['name']}", ""]
+        if proof["doc"]:
+            out += [proof["doc"], ""]
+        out += ["```lean", proof["statement"], "```", ""]
+        if proof["overview"]:
+            out += ["**In short.** " + " ".join(proof["overview"])
+                    + (f" *{proof['overview_gap']}*" if proof.get("overview_gap") else ""), ""]
+        for part in proof["parts"]:
+            marks = "#" * min(3 + part["depth"], 6)
+            out += [f"{marks} {part['title']}" + (f" (`{part['head']}`)" if part["head"] else ""), ""]
+            if data["reader"] == "exact":
+                for item in part["items"]:
+                    step = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else ""
+                    out.append("  " * item["depth"] + f"- {step}{item['text']}")
+                out.append("")
+                continue
+            prose: list[str] = []
+            for item in part["items"]:
+                if not item["exact"]:
+                    prose.append(item["text"])
+                    continue
+                if prose:
+                    out += [" ".join(prose), ""]
+                    prose = []
+                step = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else ""
+                out += [f"> **Lean's record:** {step}{item['text']}", ""]
+            if prose:
+                out += [" ".join(prose), ""]
+        shape = _shape_text(proof["shape"])
+        if shape:
+            out += [f"*Size of the proof: {shape}*", ""]
+        out += ["<details><summary>The proof in Lean</summary>", "", "```lean", proof["source"], "```", "",
+                "</details>", ""]
+    if data["left_out"]:
+        out += [f"*{data['left_out']} more proof(s) in this file have no {data['reader_name']} reading yet "
+                "and are not included.*", ""]
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# LaTeX
+# ---------------------------------------------------------------------------
+
+# Lean's symbols, as LaTeX can typeset them with amssymb alone (no Unicode fonts needed).
+_SYMBOLS = {
+    "ℕ": r"\mathbb{N}", "ℤ": r"\mathbb{Z}", "ℚ": r"\mathbb{Q}", "ℝ": r"\mathbb{R}", "ℂ": r"\mathbb{C}",
+    "→": r"\to", "←": r"\leftarrow", "↔": r"\leftrightarrow", "↦": r"\mapsto", "⇒": r"\Rightarrow",
+    "∀": r"\forall", "∃": r"\exists", "¬": r"\neg", "∧": r"\land", "∨": r"\lor", "⊢": r"\vdash",
+    "≤": r"\le", "≥": r"\ge", "≠": r"\ne", "≡": r"\equiv", "≈": r"\approx", "≃": r"\simeq", "≅": r"\cong",
+    "∣": r"\mid", "∤": r"\nmid", "∈": r"\in", "∉": r"\notin", "⊆": r"\subseteq", "⊂": r"\subset",
+    "⊇": r"\supseteq", "∩": r"\cap", "∪": r"\cup", "∅": r"\emptyset", "∖": r"\setminus",
+    "⋂": r"\bigcap", "⋃": r"\bigcup", "∑": r"\sum", "∏": r"\prod", "∫": r"\int", "∂": r"\partial",
+    "×": r"\times", "·": r"\cdot", "•": r"\bullet", "∘": r"\circ", "∙": r"\bullet", "⬝": r"\cdot",
+    "√": r"\surd", "∞": r"\infty", "⊤": r"\top", "⊥": r"\bot", "⊔": r"\sqcup", "⊓": r"\sqcap",
+    "⟨": r"\langle", "⟩": r"\rangle", "⌊": r"\lfloor", "⌋": r"\rfloor", "⌈": r"\lceil", "⌉": r"\rceil",
+    "‖": r"\|", "↑": r"\uparrow", "↓": r"\downarrow", "↪": r"\hookrightarrow", "⋯": r"\cdots",
+    "↥": r"\underline{\uparrow}",  # Lean's own arrow, kept apart from the plain one
+    "‹": r"\mbox{\guilsinglleft}", "›": r"\mbox{\guilsinglright}", "▸": r"\blacktriangleright", "⁻": r"{}^{-}",
+    "✝": r"\dagger", "†": r"\dagger", "⊕": r"\oplus", "⊗": r"\otimes", "≪": r"\ll", "≫": r"\gg",
+    "∆": r"\Delta", "∇": r"\nabla", "⋆": r"\star", "∎": r"\blacksquare", "≺": r"\prec", "≼": r"\preceq",
+    "⁅": r"[", "⁆": r"]", "⦃": r"\{\!|", "⦄": r"|\!\}", "𝓝": r"\mathcal{N}", "𝓤": r"\mathcal{U}",
+    "𝔸": r"\mathbb{A}", "𝕜": r"\Bbbk", "ℙ": r"\mathbb{P}", "𝔼": r"\mathbb{E}", "ℓ": r"\ell",
+    "α": r"\alpha", "β": r"\beta", "γ": r"\gamma", "δ": r"\delta", "ε": r"\varepsilon", "ζ": r"\zeta",
+    "η": r"\eta", "θ": r"\theta", "ι": r"\iota", "κ": r"\kappa", "λ": r"\lambda", "μ": r"\mu", "ν": r"\nu",
+    "ξ": r"\xi", "π": r"\pi", "ρ": r"\rho", "σ": r"\sigma", "τ": r"\tau", "υ": r"\upsilon", "φ": r"\varphi",
+    "ϕ": r"\phi", "χ": r"\chi", "ψ": r"\psi", "ω": r"\omega", "Γ": r"\Gamma", "Δ": r"\Delta", "Θ": r"\Theta",
+    "Λ": r"\Lambda", "Ξ": r"\Xi", "Π": r"\Pi", "Σ": r"\Sigma", "Φ": r"\Phi", "Ψ": r"\Psi", "Ω": r"\Omega",
+}
+_SUBSCRIPTS = dict(zip("₀₁₂₃₄₅₆₇₈₉ₐₑᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ₊₋", "0123456789aeijklmnoprstuvx+-"))
+_SUPERSCRIPTS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ⁺", "0123456789ni+"))
+_TEXT_ESCAPES = {"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "$": r"\$", "&": r"\&", "#": r"\#",
+                 "%": r"\%", "_": r"\_", "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
+                 "<": r"\textless{}", ">": r"\textgreater{}", "|": r"\textbar{}", "\"": r"\textquotedbl{}",
+                 "…": r"\ldots{}", "’": "'", "‘": "`", "“": "``", "”": "''", "–": "--", "—": "---",
+                 "«": r"\guillemotleft{}", "»": r"\guillemotright{}"}
+
+
+def _tex_char(ch: str) -> str:
+    """One character of Lean code or of prose outside a formula."""
+    if ch in _TEXT_ESCAPES:
+        return _TEXT_ESCAPES[ch]
+    if ch in _SYMBOLS:
+        return f"\\ensuremath{{{_SYMBOLS[ch]}}}"
+    if ch in _SUBSCRIPTS:
+        return f"\\ensuremath{{_{{{_SUBSCRIPTS[ch]}}}}}"
+    if ch in _SUPERSCRIPTS:
+        return f"\\ensuremath{{^{{{_SUPERSCRIPTS[ch]}}}}}"
+    if ord(ch) < 128:
+        return ch
+    if ch.isalpha() and ord(ch) < 0x250:  # accented Latin letters: inputenc handles them
+        return ch
+    return f"\\ensuremath{{\\langle\\mathrm{{U{ord(ch):04X}}}\\rangle}}"  # shown, never dropped
+
+
+def _tex_text(text: str) -> str:
+    return "".join(_tex_char(ch) for ch in text)
+
+
+def _tex_code_char(ch: str) -> str:
+    """One character of Lean code. In a typewriter font TeX would still join some pairs of
+    characters into one sign ('' into a closing quote, -- into a dash): `{}` keeps them apart."""
+    return ch + "{}" if ch in "'`-," else _tex_char(ch)
+
+
+def _tex_code(code: str) -> str:
+    """Lean code inside \\texttt: line breaks allowed at spaces, every symbol typeset."""
+    return "\\texttt{" + "".join("\\ " if ch == " " else _tex_code_char(ch) for ch in code) + "}"
+
+
+def _tex_math(math: str) -> str:
+    """A formula a model wrote for KaTeX: raw Unicode in it is put as commands."""
+    return "".join(_SYMBOLS.get(ch, ch) + (" " if ch in _SYMBOLS else "") if ord(ch) > 127 else ch for ch in math)
+
+
+_PIECES_RE = re.compile(r"(\$[^$]*\$|`[^`]+`)")
+
+
+def _tex_prose(text: str, math: bool = True) -> str:
+    """Prose with `code` and, where `math`, $formulas$ in it. The Exact reading has no
+    formulas: a dollar sign in it is a character of Lean."""
+    out = []
+    for piece in _PIECES_RE.split(text) if math else re.split(r"(`[^`]+`)", text):
+        if math and len(piece) > 1 and piece.startswith("$") and piece.endswith("$"):
+            out.append("$" + _tex_math(piece[1:-1]) + "$")
+        elif len(piece) > 2 and piece.startswith("`") and piece.endswith("`"):
+            out.append(_tex_code(piece[1:-1]))
+        else:
+            out.append(_tex_text(piece))
+    return "".join(out)
+
+
+def _tex_block(code: str) -> str:
+    """A block of Lean code. `alltt` keeps the layout and still typesets the symbols."""
+    lines = ["".join(_tex_code_char(ch) for ch in line) for line in code.split("\n")]
+    return "\\begin{alltt}\\small\n" + "\n".join(lines) + "\n\\end{alltt}"
+
+
+_TEX_HEAD = r"""\documentclass[11pt]{article}
+% Made by ProofLens. Compiles with pdfLaTeX, XeLaTeX or LuaLaTeX; needs only amsmath, amssymb and alltt.
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{alltt}
+\usepackage[margin=1in]{geometry}
+\usepackage{parskip}
+\newenvironment{leanrecord}{\begin{quote}\small\textbf{Lean's record:} }{\end{quote}}
+\sloppy
+"""
+
+
+def to_latex(data: dict) -> str:
+    exact = data["reader"] == "exact"
+    out = [_TEX_HEAD, f"\\title{{{_tex_code(data['file'])}\\\\[4pt]\\large {_tex_text(data['reader_name'])} reading}}",
+           "\\author{}", "\\date{}", "\\begin{document}", "\\maketitle", "",
+           f"\\noindent\\emph{{{_tex_text(data['made'])}}}", "",
+           f"\\noindent Checked by Lean ({_tex_text(data['lean'])}). Made with ProofLens.", ""]
+    levels = ["\\subsection*", "\\subsubsection*", "\\paragraph"]
+    for proof in data["proofs"]:
+        out += [f"\\section*{{{_tex_code(proof['name'])}}}", ""]
+        if proof["doc"]:
+            out += [_tex_prose(proof["doc"], math=False), ""]
+        out += [_tex_block(proof["statement"]), ""]
+        if proof["overview"]:
+            out += ["\\noindent\\textbf{In short.} " + " ".join(_tex_prose(s) for s in proof["overview"])
+                    + (f" \\emph{{{_tex_text(proof['overview_gap'])}}}" if proof.get("overview_gap") else ""), ""]
+        for part in proof["parts"]:
+            head = f" ({_tex_code(part['head'])})" if part["head"] else ""
+            out += [f"{levels[min(part['depth'], 2)]}{{{_tex_prose(part['title'], not exact)}{head}}}", ""]
+            if exact:
+                out.append("\\begin{itemize}")
+                for item in part["items"]:
+                    step = _tex_code(item["lean"].splitlines()[0]) + "\\quad " if item["lean"] else ""
+                    indent = f"\\hspace*{{{item['depth'] * 1.5}em}}" if item["depth"] else ""
+                    out.append(f"\\item {indent}{step}{_tex_prose(item['text'], math=False)}")
+                out += ["\\end{itemize}", ""]
+                continue
+            prose: list[str] = []
+            for item in part["items"]:
+                if not item["exact"]:
+                    prose.append(_tex_prose(item["text"]))
+                    continue
+                if prose:
+                    out += [" ".join(prose), ""]
+                    prose = []
+                step = _tex_code(item["lean"].splitlines()[0]) + "\\quad " if item["lean"] else ""
+                out += [f"\\begin{{leanrecord}}{step}{_tex_prose(item['text'], math=False)}\\end{{leanrecord}}", ""]
+            if prose:
+                out += [" ".join(prose), ""]
+        shape = _shape_text(proof["shape"])
+        if shape:
+            out += [f"\\noindent\\emph{{Size of the proof: {_tex_prose(shape, math=False)}}}", ""]
+        out += ["\\noindent\\textbf{The proof in Lean.}", _tex_block(proof["source"]), ""]
+    if data["left_out"]:
+        out += [f"\\noindent\\emph{{{data['left_out']} more proof(s) in this file have no "
+                f"{_tex_text(data['reader_name'])} reading yet and are not included.}}", ""]
+    out.append("\\end{document}")
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# A web page, and a PDF printed from it
+# ---------------------------------------------------------------------------
+
+_PAGE_STYLE = """
+:root { --ink: #1d1f23; --muted: #5d626b; --line: #d9d6cd; --code: #f3f1ea; --ok: #1d7a46; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 46rem; padding: 2.5rem 1.5rem 4rem; color: var(--ink); background: #fff;
+  font: 17px/1.6 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+h1 { font-size: 1.6rem; margin: 0 0 .3rem; }
+h1 code, h2 code { font-size: .92em; background: none; padding: 0; }
+h2 { font-size: 1.25rem; margin: 2.6rem 0 .6rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+h3 { font-size: 1.05rem; margin: 1.4rem 0 .4rem; }
+h4, h5 { font-size: .98rem; margin: 1.1rem 0 .3rem; }
+h3 code, h4 code, h5 code { font-weight: 400; color: var(--muted); }
+code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: .82em; }
+code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+pre { background: var(--code); border-radius: 8px; padding: .7rem .9rem; white-space: pre-wrap; overflow-wrap: anywhere;
+  line-height: 1.5; }
+pre code { background: none; padding: 0; font-size: 1em; }
+.made { color: var(--muted); font-size: .9rem; font-style: italic; font-family: system-ui, "Segoe UI", sans-serif; }
+.env { color: var(--muted); font-size: .9rem; font-family: system-ui, "Segoe UI", sans-serif; }
+.short { border-left: 3px solid var(--ok); padding-left: .9rem; }
+.record { font: .88rem/1.5 system-ui, "Segoe UI", sans-serif; background: var(--code); border-radius: 8px;
+  padding: .5rem .8rem; margin: .6rem 0; }
+.record b { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: .5rem; }
+.record code { background: #fff; }
+ul.exact { list-style: none; padding: 0; font: .92rem/1.5 system-ui, "Segoe UI", sans-serif; }
+ul.exact li { margin: 0 0 .45rem; }
+ul.exact li > code { display: block; background: none; padding: 0; color: var(--muted); }
+.size { color: var(--muted); font-size: .88rem; font-family: system-ui, "Segoe UI", sans-serif; }
+details { margin-top: .8rem; }
+summary { cursor: pointer; color: var(--muted); font: .9rem system-ui, "Segoe UI", sans-serif; }
+@media print {
+  body { max-width: none; padding: 0; font-size: 11.5pt; }
+  h2 { break-after: avoid; } h3, h4, h5 { break-after: avoid; }
+  pre, .record, .short { break-inside: avoid; }
+  details > summary { display: none; }
+}
+"""
+
+
+def _h(text: str) -> str:
+    """Prose as HTML: escaped, with `code` marked. Formulas stay as $...$ for KaTeX."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text, quote=False))
+
+
+def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) -> str:
+    exact = data["reader"] == "exact"
+    title = f"{data['file']}: {data['reader_name']} reading"
+    out = ["<!doctype html>", '<html lang="en">', "<head>", '<meta charset="utf-8">',
+           '<meta name="viewport" content="width=device-width, initial-scale=1">',
+           f"<title>{html.escape(title)} · ProofLens</title>",
+           f'<link rel="stylesheet" href="{katex_base}/katex.min.css">',
+           f"<style>{_PAGE_STYLE}</style>", "</head>", "<body>",
+           f"<h1><code>{html.escape(data['file'])}</code>: {html.escape(data['reader_name'])} reading</h1>",
+           f'<p class="made nomath">{html.escape(data["made"])}</p>',
+           f'<p class="env nomath">Checked by Lean ({html.escape(data["lean"])}). Made with ProofLens.</p>']
+    for proof in data["proofs"]:
+        out.append(f'<h2 class="nomath"><code>{html.escape(proof["name"])}</code></h2>')
+        if proof["doc"]:
+            out.append(f'<p class="nomath">{_h(proof["doc"])}</p>')
+        out.append(f'<pre class="nomath"><code>{html.escape(proof["statement"])}</code></pre>')
+        if proof["overview"]:
+            out.append('<p class="short"><b>In short.</b> ' + " ".join(_h(s) for s in proof["overview"])
+                       + (f' <span class="nomath"><i>{html.escape(proof["overview_gap"])}</i></span>'
+                          if proof.get("overview_gap") else "") + "</p>")
+        for part in proof["parts"]:
+            tag = f"h{min(3 + part['depth'], 5)}"
+            head = f' <code class="nomath">{html.escape(part["head"])}</code>' if part["head"] else ""
+            cls = ' class="nomath"' if exact else ""
+            out.append(f"<{tag}{cls}>{_h(part['title'])}{head}</{tag}>")
+            if exact:
+                out.append('<ul class="exact nomath">')
+                for item in part["items"]:
+                    step = f"<code>{html.escape(item['lean'].splitlines()[0])}</code>" if item["lean"] else ""
+                    out.append(f'<li style="margin-left:{item["depth"] * 1.4}rem">{step}{_h(item["text"])}</li>')
+                out.append("</ul>")
+                continue
+            prose: list[str] = []
+            for item in part["items"]:
+                if not item["exact"]:
+                    prose.append(_h(item["text"]))
+                    continue
+                if prose:
+                    out.append("<p>" + " ".join(prose) + "</p>")
+                    prose = []
+                step = f"<code>{html.escape(item['lean'].splitlines()[0])}</code> " if item["lean"] else ""
+                out.append(f'<div class="record nomath"><b>Lean\'s record</b>{step}{_h(item["text"])}</div>')
+            if prose:
+                out.append("<p>" + " ".join(prose) + "</p>")
+        shape = _shape_text(proof["shape"])
+        if shape:
+            out.append(f'<p class="size nomath">Size of the proof: {_h(shape)}</p>')
+        out.append(f'<details class="nomath"{" open" if open_source else ""}><summary>The proof in Lean</summary>'
+                   f'<pre><code>{html.escape(proof["source"])}</code></pre></details>')
+    if data["left_out"]:
+        out.append(f'<p class="size nomath">{data["left_out"]} more proof(s) in this file have no '
+                   f'{html.escape(data["reader_name"])} reading yet and are not included.</p>')
+    out += [f'<script defer src="{katex_base}/katex.min.js"></script>',
+            f'<script defer src="{katex_base}/contrib/auto-render.min.js" onload="renderMathInElement(document.body, '
+            "{delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, "
+            "ignoredClasses: ['nomath']}); document.title += ' '\"></script>",
+            "</body>", "</html>"]
+    return "\n".join(out) + "\n"
+
+
+def find_browser() -> str | None:
+    """A Chromium browser that can print a page to PDF without a window. Edge ships with Windows."""
+    for name in ("msedge", "chrome", "chromium", "google-chrome", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    roots = [os.environ.get(v) for v in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+    for root in filter(None, roots):
+        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+            path = Path(root) / rel
+            if path.is_file():
+                return str(path)
+    return None
+
+
+def html_to_pdf(page: Path, pdf: Path, timeout: int = 120) -> None:
+    """Print `page` (a file) to `pdf` with a browser that is not shown."""
+    browser = find_browser()
+    if browser is None:
+        raise ExportError("A PDF is printed with Microsoft Edge or Chrome, and neither was found. "
+                          "Export a web page instead and print it from your browser.")
+    pdf = pdf.resolve()  # the browser does not start in our folder
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    if pdf.exists():
+        pdf.unlink()
+    profile = tempfile.mkdtemp(prefix="prooflens-pdf-")  # never the user's own profile
+    try:
+        command = [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions",
+                   f"--user-data-dir={profile}", "--no-pdf-header-footer", "--virtual-time-budget=20000",
+                   f"--print-to-pdf={pdf}", page.resolve().as_uri()]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ExportError(f"The browser did not finish printing the PDF ({e}).") from e
+        # Edge (since version 159) hands the page to another process and returns before the
+        # file is there, so the file is waited for and not only the command.
+        end = time.monotonic() + (PDF_WAIT if done.returncode == 0 else 1)
+        while not _whole_pdf(pdf):
+            if time.monotonic() > end:
+                raise ExportError("The browser printed no PDF. " + (done.stderr or "").strip()[-300:])
+            time.sleep(0.1)
+    finally:
+        for _ in range(20):  # that other process may hold the profile for a moment longer
+            shutil.rmtree(profile, ignore_errors=True)
+            if not Path(profile).exists():
+                break
+            time.sleep(0.25)
+
+
+PDF_WAIT = 60  # seconds for the file to appear once the browser has taken the page
+
+
+def _whole_pdf(pdf: Path) -> bool:
+    """Whether the file is there and written to its end."""
+    try:
+        data = pdf.read_bytes()
+    except OSError:  # not there yet, or still held by the browser
+        return False
+    return data.startswith(b"%PDF") and b"%%EOF" in data[-64:]
+
+
+def export(doc: Document, explanations: dict | None, reader: str, kind: str, target: Path,
+           ids: list[str] | None = None, katex_dir: Path | None = None) -> Path:
+    """Write one reading to `target` in the format `kind` and return the file written.
+    `katex_dir`: a local copy of KaTeX, so that a PDF can be made with no network."""
+    if kind not in FORMATS:
+        raise ExportError(f"Unknown format {kind!r}. Choose one of: {', '.join(FORMATS)}.")
+    data = collect(doc, explanations, reader, ids)
+    target = target.with_suffix("." + kind)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "md":
+        target.write_text(to_markdown(data), encoding="utf-8")
+    elif kind == "tex":
+        target.write_text(to_latex(data), encoding="utf-8")
+    elif kind == "html":
+        target.write_text(to_html(data), encoding="utf-8")
+    else:
+        base = katex_dir.resolve().as_uri() if katex_dir and katex_dir.is_dir() else KATEX_CDN
+        with tempfile.TemporaryDirectory(prefix="prooflens-page-") as folder:
+            page = Path(folder) / "page.html"
+            page.write_text(to_html(data, katex_base=base, open_source=True), encoding="utf-8")
+            html_to_pdf(page, target)
+    return target
+
+
+def default_name(doc: Document, reader: str) -> str:
+    return f"{Path(doc.file).stem} - {READER_NAMES.get(reader, reader)} reading"
+
+
+__all__ = ["AUDIENCES", "FORMATS", "ExportError", "collect", "default_name", "export", "find_browser",
+           "html_to_pdf", "to_html", "to_latex", "to_markdown"]

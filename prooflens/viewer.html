@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="__KATEX__/katex.min.css">
 <style>
 :root {
+  color-scheme: light dark; /* scrollbars and checkboxes follow the theme too */
   --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f23; --muted: #6a6f78; --line: #dedbd2;
   --code-bg: #f1efe8; --accent: #2f5fd0; --accent-soft: #dfe8fb; --hl: #ffe08a;
   --ok: #1d7a46; --ok-bg: #dff3e6; --warn: #9a5b00; --warn-bg: #fdeec9; --bad: #a6262b; --bad-bg: #fbe0e0;
@@ -33,7 +34,8 @@ header.top {
 }
 header.top h1 { font-size: 16px; margin: 0; font-weight: 650; }
 header.top .meta { color: var(--muted); font-size: 13px; }
-.seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.cmpbox { margin-left: auto; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button {
   font: inherit; font-size: 13px; padding: 6px 12px; border: 0; background: transparent; color: var(--ink); cursor: pointer;
 }
@@ -42,6 +44,7 @@ header.top .meta { color: var(--muted); font-size: 13px; }
 @media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { color: #10131a; } }
 
 .trust { padding: 10px 20px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.over .gap { color: var(--muted); font-size: 13px; }
 .trust b { color: var(--ink); font-weight: 600; }
 
 main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px; align-items: start; }
@@ -95,13 +98,62 @@ body[data-aud="exact"] .prose.exact { display: block; }
 .xnote span code { background: var(--panel); }
 .sub > h3 .t-exact, body[data-aud="exact"] .sub > h3 .t-model { display: none; }
 body[data-aud="exact"] .sub > h3 .t-exact { display: inline; }
-body[data-aud="exact"] .sub > .none.model { display: none; }
 .seg button.exact { border-left-width: 3px; border-left-style: double; }
 .sent { cursor: pointer; border-radius: 3px; padding: 1px 0; }
 .sent:hover, .sent.pin { background: var(--accent-soft); }
 .sent.flag { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
 .flagnote { font: 13px/1.45 var(--sans); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
 .none { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
+/* Above the steps: the size of the proof (counted, no model) and the overview a model wrote. */
+.shape { font-size: 12.5px; color: var(--muted); margin: -6px 0 12px; }
+.shape code { background: var(--code-bg); padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+.over { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; margin: 0 0 14px; }
+.over > summary { font-size: 14.5px; font-weight: 650; cursor: pointer; }
+.over > summary .less { font-weight: 400; color: var(--muted); font-size: 13px; }
+.over[open] > summary { margin-bottom: 6px; }
+.over .prose { margin-bottom: 4px; }
+/* Shown for one reading only. */
+.byaud { display: none; }
+body[data-aud="mathematician"] .byaud.mathematician, body[data-aud="lean_learner"] .byaud.lean_learner,
+body[data-aud="undergraduate"] .byaud.undergraduate, body[data-aud="exact"] .byaud.exact { display: block; }
+.rstate { display: none; }
+body[data-aud="mathematician"] .rstate.mathematician, body[data-aud="lean_learner"] .rstate.lean_learner,
+body[data-aud="undergraduate"] .rstate.undergraduate, body[data-aud="exact"] .rstate.exact { display: flex; }
+.rstate { flex-wrap: wrap; gap: 8px 10px; align-items: center; font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
+.rstate .grow { flex: 1 1 200px; }
+.rstate.busy .grow::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--accent); margin-right: 8px; animation: pulse 1.2s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: .25; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .rstate.busy .grow::before { animation: none; } }
+.act { font: inherit; font-size: 12.5px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--ink); cursor: pointer; }
+.act:hover { border-color: var(--accent); }
+.act.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .act.primary { color: #10131a; } }
+/* The lines a sentence restates, under every sentence at once. */
+.xcmp { display: none; font: 13.5px/1.5 var(--sans); border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 4px 0 10px; }
+.xcmp .xl { margin: 0 0 4px; }
+body.cmp .prose:not(.exact) .xcmp { display: block; }
+.cmpbox { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+body[data-aud="exact"] .cmpbox { visibility: hidden; }
+/* The proofs of the file, to jump to. */
+#toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; }
+#toc .head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+#toc .head b { color: var(--ink); font-weight: 600; }
+#toc input { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--ink); margin-left: auto; min-width: 160px; }
+#toc ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; max-height: 170px; overflow: auto; }
+#toc li button { font: 12.5px/1.3 var(--mono); padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+#toc li button:hover { border-color: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); flex: none; }
+.dot.ok { background: var(--ok); border-color: var(--ok); }
+.dot.busy { background: var(--accent); border-color: var(--accent); }
+.dot.bad { background: var(--bad); border-color: var(--bad); }
+/* A proof with no steps to explain: written as one term, or unfinished. */
+#toc li button.na { color: var(--muted); border-style: dashed; }
+#toc li button.na .dot { display: none; }
+[hidden] { display: none !important; }
 
 details.steps > summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 2px 0; }
 .step { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--panel); }
@@ -122,6 +174,8 @@ details.steps > summary { cursor: pointer; font-size: 13px; color: var(--muted);
 <header class="top">
   <h1>ProofLens</h1>
   <span class="meta" id="meta"></span>
+  <label class="cmpbox" title="Under every sentence, the lines of the Exact reading it restates: built from Lean's goals, with no model.">
+    <input type="checkbox" id="cmp"> Show exact lines</label>
   <div class="seg" role="group" aria-label="Reading level">
     <button data-aud="mathematician">Mathematician</button>
     <button data-aud="lean_learner">Learning Lean</button>
@@ -132,14 +186,24 @@ details.steps > summary { cursor: pointer; font-size: 13px; color: var(--muted);
 <div class="trust" id="trust"></div>
 <main>
   <section id="source" aria-label="Lean source"></section>
-  <section id="proofs" aria-label="Explanations"></section>
+  <section aria-label="Explanations">
+    <nav id="toc" aria-label="Proofs in this file" hidden></nav>
+    <div id="proofs"></div>
+  </section>
 </main>
 
 <script id="data" type="application/json">__DATA__</script>
 <script>
-const DATA = JSON.parse(document.getElementById('data').textContent);
+let DATA = JSON.parse(document.getElementById('data').textContent);
 const AUDS = ['mathematician', 'lean_learner', 'undergraduate'];  // written by the model
 const MODES = [...AUDS, 'exact'];  // 'exact' is assembled from Lean's goals, with no model
+const READER = {mathematician: 'Mathematician', lean_learner: 'Learning Lean', undergraduate: 'Undergraduate'};
+// Inside the desktop app the page can ask for a proof to be explained; a saved file cannot.
+const IN_APP = !!DATA.app && window.parent !== window;
+const tell = msg => {
+  if (IN_APP) window.parent.postMessage(Object.assign({prooflens: true}, msg), location.origin);
+};
+let aud = 'mathematician';  // the reading in view
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -155,7 +219,7 @@ const checkLabel = f => (f.source === 'rule' ? 'Automatic check: ' : 'Model revi
 
 /* ---------- header ---------- */
 document.getElementById('meta').textContent = DATA.file + ' · ' + DATA.lean;
-const hasAny = Object.keys(DATA.explanations).length > 0;
+const hasAny = () => Object.values(DATA.explanations).some(e => Object.keys(e.subproofs || {}).length > 0);
 const FROM_LEAN = '<b>From Lean:</b> the statements, every step, and the goals before and after each step. ';
 function trustHtml(aud) {
   if (aud === 'exact') {
@@ -163,15 +227,20 @@ function trustHtml(aud) {
       'No AI model wrote or reworded any of it, so it reads stiffly and keeps Lean\'s own names and notation. ' +
       'It says what each step did to the goal, not why the author chose it. Click a line to see the step in the Lean source.';
   }
-  return FROM_LEAN + (hasAny
+  return FROM_LEAN + (hasAny()
     ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> the explanations, which restate the <b>Exact</b> reading ' +
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
       'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
       'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
+      (Object.values(DATA.explanations).some(e => e.overview)
+        ? '<b>In short</b>, above a longer proof, is the model\'s summary of it, checked the same way; a sentence of it that did not pass is left out. ' +
+          'It is the least reliable text here: in the audits about one summary sentence in 12 was marked wrong (one in 25 beyond doubt), three times the rate of the sentences about single steps. ' : '') +
       'A sentence that passed can still be wrong: click it to see the Lean steps and the exact lines it restates.'
     : DATA.pending
-      ? 'The explanations are being written and will appear here proof by proof. The <b>Exact</b> reading is ready now.'
-      : 'No explanations have been generated for this file yet. The <b>Exact</b> reading needs none.');
+      ? 'The explanations are being written and will appear here part by part. The <b>Exact</b> reading is ready now.'
+      : IN_APP
+        ? 'Nothing has been explained in this file yet: press <b>Explain this proof</b> on a proof below. The <b>Exact</b> reading needs no model and is ready now.'
+        : 'No explanations have been generated for this file yet. The <b>Exact</b> reading needs none.');
 }
 
 /* ---------- source pane ---------- */
@@ -195,7 +264,7 @@ function goalsPre(goals) {
   return el('pre', null, goals.map(g => g.pretty).join('\n\n'));
 }
 
-function stepEl(node, expl) {
+function stepEl(node, expl, t) {
   const wrap = el('div', 'step');
   wrap.dataset.id = node.id;
   const row = el('div', 'row');
@@ -244,7 +313,7 @@ function stepEl(node, expl) {
 
   if (node.children.length) {
     const kids = el('div', 'kids');
-    node.children.forEach(c => kids.appendChild(nodeEl(c, expl)));
+    node.children.forEach(c => kids.appendChild(nodeEl(c, expl, t)));
     wrap.appendChild(kids);
   }
   return wrap;
@@ -252,15 +321,8 @@ function stepEl(node, expl) {
 
 // Under a model-written sentence: the lines of the Exact reading it restates, so the
 // reader can compare the two. Clicking the sentence again takes them away.
-function showLines(p, span, lines, exact) {
-  const old = p.querySelector('.xnote');
-  const same = old && old.shownFor === span;
-  if (old) old.remove();
-  if (same || !lines || !lines.length) return;
-  const note = el('div', 'xnote');
-  note.shownFor = span;
-  note.appendChild(el('div', 'xhead', 'This sentence restates these lines of the Exact reading (from Lean\'s goals, no model):'));
-  lines.forEach(n => {
+function lineRows(box, lines, exact) {
+  (lines || []).forEach(n => {
     const item = exact[n];
     if (!item) return;
     const row = el('div', 'xl');
@@ -268,12 +330,173 @@ function showLines(p, span, lines, exact) {
     const text = el('span');
     text.innerHTML = proseHtml(item.text);
     row.appendChild(text);
-    note.appendChild(row);
+    box.appendChild(row);
   });
-  p.appendChild(note);
+  return box;
+}
+function showLines(p, span, lines, exact) {
+  const old = p.querySelector('.xnote');
+  const same = old && old.shownFor === span;
+  if (old) old.remove();
+  // With the lines under every sentence already, there is nothing to add.
+  if (same || !lines || !lines.length || document.body.classList.contains('cmp')) return;
+  const note = el('div', 'xnote nomath');
+  note.shownFor = span;
+  note.appendChild(el('div', 'xhead', 'This sentence restates these lines of the Exact reading (from Lean\'s goals, no model):'));
+  p.appendChild(lineRows(note, lines, exact));
 }
 
-function subproofEl(node, expl, isRoot) {
+// The sub-proofs of a proof, outermost first.
+function subproofsOf(t) {
+  const found = [];
+  (function walk(node, isSub) {
+    if (isSub) found.push(node);
+    node.children.forEach(c => walk(c, c.isSubproof));
+  })(t.root, true);
+  return found;
+}
+// How much of one reading of a proof has been written: 'all', 'some' or 'none'.
+function written(t, a) {
+  const expl = DATA.explanations[t.id];
+  const subs = subproofsOf(t);
+  const n = subs.filter(s => expl && expl.subproofs[s.id] && Array.isArray(expl.subproofs[s.id][a])).length;
+  return n === subs.length ? 'all' : n ? 'some' : 'none';
+}
+const waitingFor = (t, a) => !!DATA.app && (DATA.app.waiting[t.id] || []).includes(a);
+const writingNow = (t, a) => !!DATA.app && !!DATA.app.now && DATA.app.now[0] === t.id && DATA.app.now[1] === a;
+
+// One reading of one proof as text (Markdown, formulas in $...$), to paste elsewhere.
+function readingText(t, a) {
+  const expl = DATA.explanations[t.id];
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const label = a === 'exact' ? 'Exact reading: from Lean\'s goals by fixed rules, no model'
+    : READER[a] + ' reading' + (DATA.model ? ', written by ' + DATA.model : '') + ', checked against Lean\'s goals';
+  const out = ['**' + t.name + '** (' + label + '; ProofLens)', '', '```lean', t.statement, '```', ''];
+  const over = a !== 'exact' && expl && expl.overview && expl.overview[a];
+  const gone = over && over.length ? ((expl.overview.dropped || {})[a] || 0) : 0;
+  if (over && over.length) out.push('**In short.** ' + over.map(x => x.text).join(' ')
+    + (gone ? ' (' + gone + (gone === 1 ? ' sentence' : ' sentences') + ' of this summary left out: not passed.)' : ''), '');
+  (function walk(node, isRoot) {
+    const sp = expl && expl.subproofs[node.id];
+    const title = a !== 'exact' && sp && sp.title ? sp.title : isRoot ? 'Proof' : cap(node.label || 'Part of the proof');
+    out.push((isRoot ? '### ' : '#### ') + title, '');
+    const code = x => x.lean ? '`' + x.lean.split('\n')[0] + '` ' : '';
+    if (a === 'exact') node.exact.forEach(x => out.push('- ' + code(x) + x.text));
+    else if (sp && Array.isArray(sp[a])) {
+      out.push(sp[a].map(x => x.exact ? '[Exact line: ' + code(x) + x.text + ']' : x.text).join(' '));
+    } else out.push('(Not written.)');
+    out.push('');
+    (function kids(n) { n.children.forEach(c => c.isSubproof ? walk(c, false) : kids(c)); })(node);
+  })(t.root, true);
+  return out.join('\n').trim() + '\n';
+}
+async function copyText(text, button) {
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch (e) {
+    const area = el('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(area);
+    area.select();
+    try { ok = document.execCommand('copy'); } catch (e2) {}
+    area.remove();
+  }
+  const label = button.textContent;
+  button.textContent = ok ? 'Copied' : 'Could not copy';
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
+
+// The size of a proof, counted from Lean's record.
+function shapeText(t) {
+  const sh = t.shape;
+  if (!sh || !sh.steps) return '';
+  const n = (k, one, many) => k + ' ' + (k === 1 ? one : many);
+  const bits = [n(sh.steps, 'step', 'steps') + (sh.parts > 1 ? ' in ' + sh.parts + ' parts' : '')];
+  if (sh.searches) bits.push(n(sh.searches, 'step is', 'steps are') + ' found by an automatic tactic');
+  if (sh.lemmas.length) bits.push('names ' + n(sh.lemmas.length, 'library lemma', 'library lemmas') + ': ' +
+    sh.lemmas.slice(0, 6).map(l => '`' + l + '`').join(', ') + (sh.lemmas.length > 6 ? ', …' : ''));
+  return bits.join(' · ');
+}
+// The overview of a proof: a few sentences a model wrote, each checked against the lines of
+// the Exact reading it cites. A sentence that did not pass is not shown at all. In the audit
+// these sentences were wrong about three times as often as the sentences about single steps
+// (6 in 152), so the summary is closed until the reader opens it, and says so.
+function overviewEl(t, expl) {
+  const over = expl && expl.overview;
+  if (!over || !AUDS.some(a => Array.isArray(over[a]) && over[a].length)) return null;
+  const wrap = el('details', 'over byaud ' + AUDS.filter(a => Array.isArray(over[a]) && over[a].length).join(' '));
+  const head = el('summary', 'nomath', 'In short ');
+  head.appendChild(el('span', 'less', '· the model\'s summary of the whole proof, less reliable than the steps below'));
+  wrap.appendChild(head);
+  AUDS.forEach(a => {
+    if (!Array.isArray(over[a]) || !over[a].length) return;
+    const p = el('p', 'prose ' + a);
+    over[a].forEach(s => {
+      const span = el('span', 'sent');
+      span.innerHTML = proseHtml(s.text);
+      span.addEventListener('mouseenter', () => highlight(s.steps, false));
+      span.addEventListener('mouseleave', () => restore());
+      span.addEventListener('click', () => { pin(span, s.steps); showLines(p, span, s.lines, t.root.exact); });
+      p.appendChild(span);
+      p.appendChild(document.createTextNode(' '));
+      p.appendChild(lineRows(el('div', 'xcmp nomath'), s.lines, t.root.exact));
+    });
+    // A summary with a sentence taken out can read oddly ("both cases" with no cases named): say why.
+    const gone = (over.dropped || {})[a] || 0;
+    if (gone) p.appendChild(el('span', 'gap nomath', gone === 1
+      ? '(One sentence of this summary did not pass its check and is left out.)'
+      : '(' + gone + ' sentences of this summary did not pass their check and are left out.)'));
+    wrap.appendChild(p);
+  });
+  return wrap;
+}
+
+// What one reading of a proof needs said above it: that it is being written, that it can
+// be asked for, and the buttons that go with it.
+function stateRow(t, a) {
+  const row = el('div', 'rstate ' + a);
+  const how = a === 'exact' ? 'all' : written(t, a);
+  const expl = DATA.explanations[t.id];
+  const failed = a !== 'exact' && ((expl && expl.failed && expl.failed[a]) || (!expl && (DATA.failed || {})[t.id]));
+  let text = '';
+  const ask = (label, again, primary) => {
+    const b = el('button', 'act' + (primary ? ' primary' : ''), label);
+    b.addEventListener('click', () => { b.disabled = true; tell({type: 'explain', id: t.id, reader: a, again}); });
+    return b;
+  };
+  const buttons = [];
+  if (how === 'all') {
+    const copy = el('button', 'act', 'Copy this reading');
+    copy.title = 'As text, with formulas in $...$, to paste into notes or a document';
+    copy.addEventListener('click', () => copyText(readingText(t, a), copy));
+    buttons.push(copy);
+    if (IN_APP && a !== 'exact') {
+      const again = ask('Write again', true, false);
+      again.title = 'Have the model write this reading of this proof anew';
+      buttons.push(again);
+    }
+  } else if (writingNow(t, a)) {
+    row.classList.add('busy');
+    text = 'This reading is being written now' + (how === 'some' ? '; the parts already written are below.' : '.');
+  } else if (waitingFor(t, a)) {
+    row.classList.add('busy');
+    text = 'This reading is waiting its turn to be written.';
+  } else {
+    text = failed ? 'The model could not write this reading (' + failed + ').'
+      : how === 'some' ? 'Only part of this reading has been written.'
+      : DATA.pending && !DATA.app ? 'This reading is being written…'
+      : 'This reading has not been written yet.';
+    if (IN_APP) buttons.push(ask(failed ? 'Try again' : how === 'some' ? 'Write the rest' : 'Explain this proof', false, true));
+  }
+  row.appendChild(el('span', 'grow', text));
+  buttons.forEach(b => row.appendChild(b));
+  return row;
+}
+
+function subproofEl(node, expl, isRoot, t) {
   const wrap = el('div', 'sub');
   wrap.dataset.sub = node.id;
   const sp = expl && expl.subproofs[node.id];
@@ -281,7 +504,7 @@ function subproofEl(node, expl, isRoot) {
   const plain = isRoot ? (node.acted.length ? 'Proof' : 'Tactic blocks inside the proof')
     : (node.label || 'Part of the proof');
   const h = el('h3');
-  h.appendChild(el('span', 't-model', sp ? sp.title : plain));
+  h.appendChild(el('span', 't-model', sp && sp.title ? sp.title : plain));
   h.appendChild(el('span', 't-exact', plain.charAt(0).toUpperCase() + plain.slice(1)));
   if (!isRoot && node.head) h.appendChild(el('code', null, node.head.split('\n')[0]));
   wrap.appendChild(h);
@@ -303,70 +526,87 @@ function subproofEl(node, expl, isRoot) {
     wrap.appendChild(p);
   }
 
-  if (sp) {
-    AUDS.forEach(aud => {
-      const p = el('p', 'prose ' + aud);
-      sp[aud].forEach((s, i) => {
-        const steps = s.steps.length ? s.steps : [node.id];
-        const findings = (expl.findings || []).filter(
-          f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
-        if (s.exact) {
-          // The model's sentence for this step did not pass a check, or was missing:
-          // the line of the Exact reading is shown instead. It needs no flag.
-          const box = el('span', 'sent xin nomath');
-          box.appendChild(el('span', 'xtag', 'Exact line'));
-          if (s.lean) box.appendChild(el('code', 'lean', s.lean));
-          const text = el('span');
-          text.innerHTML = proseHtml(s.text);
-          box.appendChild(text);
-          box.title = 'Shown from the Exact reading, because the model\'s sentence for this line ' +
-            'was missing or did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
-          box.addEventListener('mouseenter', () => highlight(steps, false));
-          box.addEventListener('mouseleave', () => restore());
-          box.addEventListener('click', () => pin(box, steps));
-          p.appendChild(box);
-          return;
-        }
-        const span = el('span', 'sent');
-        span.innerHTML = proseHtml(s.text);
-        span.dataset.steps = steps.join(',');
-        if (findings.length) {
-          span.classList.add('flag');
-          span.title = findings.map(checkLabel).join('\n');
-        }
-        span.addEventListener('mouseenter', () => highlight(steps, false));
-        span.addEventListener('mouseleave', () => restore());
-        span.addEventListener('click', () => { pin(span, steps); showLines(p, span, s.lines, node.exact); });
-        p.appendChild(span);
-        p.appendChild(document.createTextNode(' '));
-        findings.forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
-      });
-      (expl.findings || [])
-        .filter(f => f.subproof === node.id && f.audience === aud && f.item === 0)
-        .forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
-      wrap.appendChild(p);
+  AUDS.forEach(aud => {
+    if (!sp || !Array.isArray(sp[aud])) {
+      // This part has no sentences for this reader (yet). The proof's card says why.
+      wrap.appendChild(el('p', 'none byaud ' + aud,
+        (writingNow(t, aud) || waitingFor(t, aud) || (DATA.pending && !DATA.app)
+          ? 'The explanation of this part is being written…' : 'This part is not explained for this reader.') +
+        ' The steps below are Lean\'s own record.'));
+      return;
+    }
+    const p = el('p', 'prose ' + aud);
+    sp[aud].forEach((s, i) => {
+      const steps = s.steps.length ? s.steps : [node.id];
+      const findings = (expl.findings || []).filter(
+        f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
+      if (s.exact) {
+        // The model's sentence for this step did not pass a check, or was missing:
+        // the line of the Exact reading is shown instead. It needs no flag.
+        const box = el('span', 'sent xin nomath');
+        box.appendChild(el('span', 'xtag', 'Exact line'));
+        if (s.lean) box.appendChild(el('code', 'lean', s.lean));
+        const text = el('span');
+        text.innerHTML = proseHtml(s.text);
+        box.appendChild(text);
+        box.title = 'Shown from the Exact reading, because the model\'s sentence for this line ' +
+          'was missing or did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
+        box.addEventListener('mouseenter', () => highlight(steps, false));
+        box.addEventListener('mouseleave', () => restore());
+        box.addEventListener('click', () => pin(box, steps));
+        p.appendChild(box);
+        return;
+      }
+      const span = el('span', 'sent');
+      span.innerHTML = proseHtml(s.text);
+      span.dataset.steps = steps.join(',');
+      if (findings.length) {
+        span.classList.add('flag');
+        span.title = findings.map(checkLabel).join('\n');
+      }
+      span.addEventListener('mouseenter', () => highlight(steps, false));
+      span.addEventListener('mouseleave', () => restore());
+      span.addEventListener('click', () => { pin(span, steps); showLines(p, span, s.lines, node.exact); });
+      p.appendChild(span);
+      p.appendChild(document.createTextNode(' '));
+      if (s.lines && s.lines.length) p.appendChild(lineRows(el('div', 'xcmp nomath'), s.lines, node.exact));
+      findings.forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
     });
-  } else {
-    const failure = (DATA.failed || {})[node.id.split('.')[0]];
-    wrap.appendChild(el('p', 'none model', failure
-      ? 'The model could not explain this proof (' + failure + '). The steps below are Lean\'s own record. "Explain again" retries it.'
-      : DATA.pending
-      ? 'The explanation of this part is being written… The steps below are Lean\'s own record.'
-      : hasAny
-        ? 'No explanation was produced for this part. The steps below are Lean\'s own record.'
-        : 'Explanation not generated yet. The steps below are Lean\'s own record.'));
-  }
+    (expl.findings || [])
+      .filter(f => f.subproof === node.id && f.audience === aud && f.item === 0)
+      .forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
+    wrap.appendChild(p);
+  });
 
   const det = el('details', 'steps');
   det.open = !sp;
   det.appendChild(el('summary', null, 'Lean steps (' + node.children.length + ')'));
-  node.children.forEach(c => det.appendChild(nodeEl(c, expl)));
+  // The steps fold away; the parts the text calls "treated separately" do not. They are the
+  // rest of the explanation, and stand below it, in the order of the proof.
+  const outer = laterParts, mine = laterParts = [];
+  node.children.forEach(c => det.appendChild(nodeEl(c, expl, t)));
+  laterParts = outer;
   wrap.appendChild(det);
+  mine.forEach(part => wrap.appendChild(subproofEl(part, expl, false, t)));
   return wrap;
 }
 
-function nodeEl(node, expl) {
-  return node.isSubproof ? subproofEl(node, expl, false) : stepEl(node, expl);
+let laterParts = [];  // the parts met among the steps now being listed, to be set out after them
+function nodeEl(node, expl, t) {
+  if (!node.isSubproof) return stepEl(node, expl, t);
+  laterParts.push(node);
+  const line = el('div', 'step elsewhere');
+  const row = el('div', 'row');
+  row.appendChild(el('pre', null, (node.head || node.label || '').split('\n')[0]));
+  row.appendChild(el('span', 'tog', 'set out below'));
+  row.addEventListener('click', () => {
+    const part = line.closest('.thm').querySelector('[data-sub="' + CSS.escape(node.id) + '"]');
+    if (part) part.scrollIntoView({behavior: 'smooth', block: 'center'});
+  });
+  row.addEventListener('mouseenter', () => highlight([node.id], false));
+  row.addEventListener('mouseleave', () => restore());
+  line.appendChild(row);
+  return line;
 }
 
 const STATUS = {
@@ -376,7 +616,7 @@ const STATUS = {
   error: ['bad', 'Lean reports an error'],
 };
 const proofsEl = document.getElementById('proofs');
-DATA.theorems.forEach(t => {
+function cardEl(t) {
   const card = el('article', 'thm');
   card.id = t.id;
   const h = el('h2', null, t.name);
@@ -395,13 +635,101 @@ DATA.theorems.forEach(t => {
       'This proof is written as a term, not as tactic steps. Lean records goals only for the tactic blocks ' +
       'inside the term, so what follows covers those blocks and is not the whole argument.'));
   }
-  if (t.root) card.appendChild(subproofEl(t.root, DATA.explanations[t.id], true));
-  else if (t.status === 'term') {
+  if (t.root) {
+    if (t.status === 'verified') {
+      const shape = shapeText(t);
+      if (shape) card.appendChild(el('p', 'shape')).innerHTML = proseHtml(shape);
+      MODES.forEach(a => card.appendChild(stateRow(t, a)));
+      const over = overviewEl(t, DATA.explanations[t.id]);
+      if (over) card.appendChild(over);
+    }
+    card.appendChild(subproofEl(t.root, DATA.explanations[t.id], true, t));
+  } else if (t.status === 'term') {
     card.appendChild(el('p', 'none',
       'This proof is written as a single term, without tactic steps, so there are no intermediate goals to show yet.'));
   }
-  proofsEl.appendChild(card);
-});
+  return card;
+}
+DATA.theorems.forEach(t => proofsEl.appendChild(cardEl(t)));
+
+/* ---------- the proofs of the file, to jump to ---------- */
+const tocEl = document.getElementById('toc');
+let tocFilter = '';
+function drawToc() {
+  tocEl.hidden = DATA.theorems.length < 4;
+  if (tocEl.hidden) return;
+  if (!tocEl.firstChild) {
+    const head = el('div', 'head');
+    head.appendChild(el('b', null, 'Proofs in this file'));
+    head.appendChild(el('span', 'count'));
+    if (DATA.theorems.length > 12) {
+      const find = el('input');
+      find.type = 'search';
+      find.placeholder = 'Find a proof by name';
+      find.addEventListener('input', () => { tocFilter = find.value.trim().toLowerCase(); drawToc(); });
+      head.appendChild(find);
+    }
+    tocEl.append(head, el('ul'));
+  }
+  const model = aud !== 'exact';
+  let ready = 0, steps = 0;
+  const items = DATA.theorems.map(t => {
+    const li = el('li');
+    li.hidden = !!tocFilter && !t.name.toLowerCase().includes(tocFilter);
+    const b = el('button');
+    const can = t.status === 'verified' && t.root;
+    const state = !can ? (t.status === 'error' ? 'bad' : '')
+      : !model || written(t, aud) === 'all' ? 'ok'
+      : writingNow(t, aud) || waitingFor(t, aud) ? 'busy' : '';
+    if (state === 'ok') ready++;
+    if (can) steps++;
+    else if (state !== 'bad') b.className = 'na';
+    b.appendChild(el('span', 'dot ' + state));
+    b.appendChild(document.createTextNode(t.name));
+    b.title = !can ? STATUS[t.status][1] + (t.status === 'term' ? ' (a term: nothing to explain step by step)' : '')
+      : state === 'ok' ? 'This reading is written' : state === 'busy' ? 'Being written, or waiting its turn' : 'Not written for this reader yet';
+    b.addEventListener('click', () => document.getElementById(t.id).scrollIntoView({block: 'start', behavior: 'smooth'}));
+    li.appendChild(b);
+    return li;
+  });
+  tocEl.querySelector('.count').textContent = steps + ' with steps to explain' +
+    (steps < DATA.theorems.length ? ' (of ' + DATA.theorems.length + ')' : '') + ' · ' + ready + ' with this reading';
+  tocEl.querySelector('ul').replaceChildren(...items);
+}
+
+/* ---------- updates, inside the app ---------- */
+function typeset(root) {
+  if (!window.renderMathInElement) return;
+  root.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model').forEach(p => renderMathInElement(p, {
+    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, ignoredClasses: ['nomath']}));
+}
+// Everything a proof's card is drawn from: a card is redrawn only when this changes, so a
+// proof being read is left alone while another is being written.
+const signature = t => JSON.stringify([
+  DATA.explanations[t.id] || null, (DATA.failed || {})[t.id] || null, DATA.app ? null : DATA.pending,
+  DATA.app ? [DATA.app.waiting[t.id] || null, DATA.app.now && DATA.app.now[0] === t.id ? DATA.app.now[1] : null] : null]);
+// Called by the app when there is something new. False: this page cannot take it, load anew.
+window.prooflensUpdate = async version => {
+  const res = await fetch('/page-data?v=' + version, {cache: 'no-store'});
+  if (!res.ok) return false;
+  const next = await res.json();
+  if (next.file !== DATA.file || next.theorems.length !== DATA.theorems.length ||
+      next.theorems.some((t, i) => t.id !== DATA.theorems[i].id)) return false;
+  const before = {};
+  DATA.theorems.forEach(t => { before[t.id] = signature(t); });
+  DATA = next;
+  DATA.theorems.forEach(t => {
+    if (signature(t) === before[t.id]) return;
+    const old = document.getElementById(t.id);
+    if (pinned && old.contains(pinned.span)) { pinned = null; paint(null); }
+    const card = cardEl(t);
+    old.replaceWith(card);
+    typeset(card);
+  });
+  document.getElementById('trust').innerHTML = trustHtml(aud);
+  drawToc();
+  return true;
+};
 
 /* ---------- highlighting ---------- */
 let pinned = null;  // {span, steps}
@@ -443,25 +771,42 @@ sourceEl.addEventListener('click', e => {
 });
 
 /* ---------- reading level ---------- */
-function setAud(aud) {
+function setAud(next) {
+  aud = next;
   document.body.dataset.aud = aud;
   document.querySelectorAll('.seg button').forEach(
     b => b.setAttribute('aria-pressed', String(b.dataset.aud === aud)));
   document.getElementById('trust').innerHTML = trustHtml(aud);
+  drawToc();
+  // The app writes the reading in view first.
+  if (aud !== 'exact') tell({type: 'reader', reader: aud});
 }
 document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
   setAud(b.dataset.aud);
   try { localStorage.setItem('prooflens-aud', b.dataset.aud); } catch (e) {}
 }));
-let saved = null;
-try { saved = localStorage.getItem('prooflens-aud'); } catch (e) {}
-// With no model-written text to show, open on the reading that needs none.
-setAud(!hasAny && !DATA.pending ? 'exact' : MODES.includes(saved) ? saved : 'mathematician');
+let saved = null, compare = false;
+try {
+  saved = localStorage.getItem('prooflens-aud');
+  compare = localStorage.getItem('prooflens-cmp') === '1';
+} catch (e) {}
+const cmpBox = document.getElementById('cmp');
+function setCompare(on) {
+  cmpBox.checked = on;
+  document.body.classList.toggle('cmp', on);
+  if (on) document.querySelectorAll('.xnote').forEach(n => n.remove());
+}
+cmpBox.addEventListener('change', () => {
+  setCompare(cmpBox.checked);
+  try { localStorage.setItem('prooflens-cmp', cmpBox.checked ? '1' : '0'); } catch (e) {}
+});
+setCompare(compare);
+// With no model-written text to show, a saved page opens on the reading that needs none.
+// In the app it opens on a model's reading, where a proof can be asked for.
+setAud(!hasAny() && !DATA.pending && !IN_APP ? 'exact' : MODES.includes(saved) ? saved : 'mathematician');
 </script>
 <script defer src="__KATEX__/katex.min.js"></script>
 <script defer src="__KATEX__/contrib/auto-render.min.js"
-  onload="document.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model').forEach(p => renderMathInElement(p, {
-    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false,
-    ignoredClasses: ['nomath'] }))"></script>
+  onload="typeset(document)"></script>
 </body>
 </html>

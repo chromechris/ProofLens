@@ -30,9 +30,10 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
-from .model import Document, Node, Theorem, quoted_traps
+from .model import Document, Node, Theorem, _goal_line, _one_line, quoted_traps
+from .stopping import Stopped
 
-PROMPT_VERSION = "12"
+PROMPT_VERSION = "17"
 AUDIENCES = ("mathematician", "lean_learner", "undergraduate")
 MAX_LINES_PER_ITEM = 5
 LINES_PER_PIECE = 3  # a sentence for more lines than that is asked for again in pieces of this size
@@ -57,12 +58,29 @@ now proved.
 N separate things remain to be proved, as listed. A label such as zero, succ, inl or left is \
 only Lean's name for a goal. It does not say that some variable is zero or a successor: what \
 the goal is about is the claim given for it.
-- "(inside the step of line k)": the line is one of the steps written inside the step of \
+""" + "{label_note}" + """- "(inside the step of line k)": the line is one of the steps written inside the step of \
 line k, for example the proof of a fact that line k adds.
+- "(its steps are set out separately below)": how that block proves its claim is told in \
+another part. To say that the claim "is proved separately" or "is treated separately" is to \
+say the same.
 - "the step names the known fact h : F": the author's step refers to the fact F by the name \
 h, and F is what h says at that point. The line does not say how the step uses F.
 - Text between backticks is Lean notation for a formula or a name.
 - A name with a prime, such as n', is a variable of its own. It is not n.
+"""
+
+# How the writer is to use the note on where labelled goals come from. The reviewer is given
+# the note but not this paragraph: with it ("you may say so") it let through 12 of 23
+# sentences that auditors had found wrong, without it 15.
+LABEL_NOTE = """\
+- "WHERE THE LABELLED GOALS COME FROM": for a labelled goal, the step that made it and the \
+goal that step acted on. This is what tells you which variable a case is about. The step \
+`induction n with`, acting on `0 + n = n`, made the goals `zero` and `succ`: they are the \
+base case $n = 0$ and the step from $k$ to $k + 1$ of an induction on $n$, and you may say \
+so. Where the step names no variable, as `rintro (_ | _)` does not, compare the goal it \
+acted on with the claim of the labelled goal to see what was replaced by what, and say \
+that, or name no variable. The step `constructor`, acting on `A ↔ B`, made the goals `mp`, \
+to prove `A → B`, and `mpr`, to prove `B → A`.
 """
 
 BASE = """\
@@ -76,13 +94,17 @@ proved. They are reliable but stiff, and they use Lean's notation.
 Your job is to restate those lines for the reader described below. You are a translator, \
 not an author: the lines decide what is said, you decide how to say it for this reader.
 
-""" + HOW_TO_READ + """
+""" + HOW_TO_READ.replace("{label_note}", LABEL_NOTE) + """
 Rules, which matter more than style:
 - Say what the lines say and nothing else. Do not add a claim, a reason, a case, or an \
 intermediate result that is not in the lines you are restating.
 - Do not interpret. Do not say why a step works, what it is "based on", or what kind of \
-argument it is (an induction, a base case, an induction hypothesis, a contradiction) unless \
-the line itself says so. If you know a more usual proof of this statement, do not describe it.
+argument it is (an induction, a base case, an induction hypothesis) unless the line itself \
+says so. If you know a more usual proof of this statement, do not describe it.
+- You may say in which case a step happens, by the fact the lines give for that case: where \
+a split gives one goal the known fact `hnm : m < n`, the steps on that goal happen "in the \
+case $m < n$". Describe a case only by such a fact, or by what the note on where the \
+labelled goals come from tells you, never by a guess from its label.
 - Keep every formula exactly: the same variables, the same two sides, the same relation, \
 the same numbers, and every part of it, including a condition such as "n' + 1 < n \\to". \
 Only the notation changes. Keep n' and n apart: write $n'$ for n'.
@@ -101,9 +123,15 @@ READERS = {
 Your reader is a research mathematician who does not know Lean. Write as in a paper: \
 concise, standard mathematical prose, with routine verifications stated briefly. Use no \
 Lean vocabulary at all: no tactic names, no Lean identifiers, no names of hypotheses, no \
-mention of goals or Lean. Write formulas in ordinary notation, not Lean's: for a list, \
-$|xs|$ and not xs.length; $n + 1$ and not n.succ. Where a line has False, say that a \
-contradiction is derived.""",
+mention of goals or Lean. Write formulas in ordinary notation, not Lean's:
+  `x : ℕ` is "a natural number $x$", or $x \\in \\mathbb{N}$;
+  `↑n` is $n$ (leave the arrow out; but where a line's note says that a `/` or a `-` rounds, \
+say in words which numbers are whole and which division is meant); `a * b` is $ab$ or $a \\cdot b$; `a % b` is $a \\bmod b$;
+  `a ∣ b` is $a \\mid b$; `n !` is $n!$; `n.succ` is $n + 1$; `xs.length` is $|xs|$;
+  `a.gcd b` is $\\gcd(a, b)$; `f x` is $f(x)$; `fun x => e` is $x \\mapsto e$;
+  `∑ i ∈ range n, f i` is $\\sum_{i < n} f(i)$;
+  a name from Lean's library that has no usual symbol, such as `n.descFactorial k`, is $\\operatorname{descFactorial}(n, k)$.
+Where a line has False, say that a contradiction is derived.""",
     "lean_learner": """\
 Your reader is comfortable with the mathematics and is learning Lean. For each step, name \
 the tactic and any lemma it uses, exactly as written in "[step: ...]" and between \
@@ -112,8 +140,15 @@ backticks, for example `intro h`, and say what it does to the goal, as the line 
 Your reader is a first- or second-year undergraduate who does not know Lean. Take small \
 steps and say in plain words what each one achieves. Use no Lean vocabulary at all: no \
 tactic names, no Lean identifiers, no names of hypotheses, no mention of goals or Lean. \
-Write formulas in ordinary notation, not Lean's: for a list, $|xs|$ and not xs.length; \
-$n + 1$ and not n.succ. Where a line has False, say that a contradiction is derived.""",
+Write formulas in ordinary notation, not Lean's:
+  `x : ℕ` is "a natural number $x$", or $x \\in \\mathbb{N}$;
+  `↑n` is $n$ (leave the arrow out; but where a line's note says that a `/` or a `-` rounds, \
+say in words which numbers are whole and which division is meant); `a * b` is $ab$ or $a \\cdot b$; `a % b` is $a \\bmod b$;
+  `a ∣ b` is $a \\mid b$; `n !` is $n!$; `n.succ` is $n + 1$; `xs.length` is $|xs|$;
+  `a.gcd b` is $\\gcd(a, b)$; `f x` is $f(x)$; `fun x => e` is $x \\mapsto e$;
+  `∑ i ∈ range n, f i` is $\\sum_{i < n} f(i)$;
+  a name from Lean's library that has no usual symbol, such as `n.descFactorial k`, is $\\operatorname{descFactorial}(n, k)$.
+Where a line has False, say that a contradiction is derived.""",
 }
 
 FORMAT = """\
@@ -123,7 +158,9 @@ Format of your answer:
 - Each item has "lines": the numbers of the lines it restates. Usually that is one line. \
 Two or three consecutive lines may share an item when they belong together, such as a \
 step and the steps inside it.
-- Every line that has a "[step: ...]" must be restated by some item.
+- Every line that has a "[step: ...]" must be restated by some item. Restate the other \
+lines too: they say what is given and what is to be proved at that point, and the reader \
+needs that.
 - Write mathematics in LaTeX between dollar signs, for example $a \\le b + c$, translating \
 Lean notation into ordinary mathematical notation. Inside the dollar signs use LaTeX \
 commands only (\\land, \\lor, \\to, \\exists, \\forall, \\le, \\in, \\subseteq, \\cap, \\circ, \
@@ -166,25 +203,79 @@ You check one sentence from an explanation of a Lean 4 proof against the lines i
 supposed to restate. The lines were read off Lean's own record by fixed rules and are \
 correct. The sentence was written by a language model for a human reader and may be wrong.
 
-""" + HOW_TO_READ + """
-The sentence is allowed to be shorter or vaguer than its lines, to use ordinary \
-mathematical notation, and to say what a lemma listed under LEMMA STATEMENTS states. It is \
-not allowed to say anything the lines do not say. In particular it is "not_supported" if:
-- a formula differs from the line's: another variable (n in place of n'), another relation \
-or direction, another number, a side or a condition left out or added;
-- it presents as known or proved something the lines only say remains to be proved, or the \
-reverse;
-- it describes a case differently from the claim the line gives for that case (for example \
-"the case n = 0" when the line's claim for that case contains "0 < n");
-- it adds a reason, an assumption, an interpretation or a kind of argument (induction, \
-induction hypothesis, contradiction, "because ... is false") that the lines do not contain;
-- it says how an automatic step reached its result when the line says no intermediate \
-steps are recorded.
+""" + HOW_TO_READ.replace("{label_note}", "") + """
+With the lines you may be given WHAT IS KNOWN WHERE THESE LINES START: the facts Lean has \
+on record at that point and the claim still to be proved there. It is as reliable as the \
+lines. You may also be given LEMMA STATEMENTS: what the lemmas named in the lines say.
+
+Your question is only this: does the sentence say something mathematically different from \
+the lines, from what is known, and from the lemma statements? Wording is not your concern. \
+The sentence is written for a reader who does not read Lean, so it is meant to sound \
+different from the lines.
+
+All of the following are fine, and none of them is a reason for "not_supported":
+- other words for the same thing: "assume", "suppose" or "we have" for a line that adds a \
+known fact; "it suffices to prove" or "the claim reduces to" for a line that replaces the \
+claim; "is treated separately" or "details below" for "its steps are set out separately \
+below"; "follows by routine computation" for a step that finishes a proof;
+- ordinary notation in place of Lean's: $n!$ for `n !`, $\\gcd(a, b)$ for `a.gcd b`, \
+$c \\bmod b$ for `c % b`, a number written without Lean's arrow ↑, $\\lfloor n / 3 \\rfloor$ \
+for a `/` that a line's note says rounds down;
+- being shorter or vaguer than the lines: leaving out a step inside a step, a name, a \
+label, the lemma used, or something that is "no longer available";
+- saying where the step happens by a fact listed under WHAT IS KNOWN: "in the case \
+$m < n$" when `m < n` is a known fact there; or stating the claim that is to be proved there;
+- calling a known fact that cannot hold, such as `a < a` or `False`, a contradiction;
+- saying what a lemma listed under LEMMA STATEMENTS states.
+
+The sentence is "not_supported" only if some words in it do one of these:
+- give a formula that differs from the one in the lines: another variable (n in place of \
+n'), another relation or direction, another number, a side or a condition left out or added;
+- present as known or proved something the lines say remains to be proved, or the reverse;
+- describe a case by a condition that is neither in the line for that case nor a fact \
+known there (for example "the case n = 0" when the claim for that case contains "0 < n");
+- give a fact, a reason, a lemma or a kind of argument (induction, induction hypothesis) \
+that is not in the lines, not in what is known and not in the lemma statements;
+- say how an automatic step reached its result when the line says no intermediate steps \
+are recorded.
+
+Look hardest at these three things. Most wrong sentences are wrong in one of them.
+
+1. Reasons. Where the sentence says why something holds ("since", "because", "by", "from", \
+"using", "as"), every fact it gives as a reason must be in the lines, in what is known, or \
+in a lemma statement, as that same formula. A line that "finishes the proof" or "proves ... \
+outright" gives no reasoning beyond the known facts it names: a sentence that supplies an \
+inequality on the way, a chain of steps, or a choice of a value for it is not_supported, \
+however plausible the mathematics.
+
+2. Which claim. The claim the sentence says is proved, or is left to prove, must be the claim \
+of these lines, formula for formula. Compare them part by part. A formula taken from another \
+place in the proof is not_supported. So is a claim told in words that change what it is \
+about: a line whose formula has no sum in it is not about "the value of the sum".
+
+3. Cases and directions. "The case where n is a successor", "n = n' + 1", "the forward \
+direction": only if the lines, what is known, or the note WHERE THE LABELLED GOALS COME FROM \
+say so. A label such as `succ`, `zero`, `mp`, `mpr`, `inl` is only Lean's name for a goal. \
+It does not say which variable was split, nor which direction of an equivalence the goal \
+is. Only the step named in that note says it, and only for the variable or the claim that \
+step itself names. Where several lines are restated at once, \
+each thing the sentence says must be true of the line it comes from: a goal that is proved \
+on the side ("To prove: X ... Proves X outright") is not what the claim before it "reduces to".
+
+Words that only order the telling ("first", "next", "then", "finally", "in the first \
+case") are not claims, and neither is a remark that the details are treated separately. \
+Do not hold them against the sentence.
 
 Answer with:
-- "says": the mathematical claims the sentence makes, listed plainly.
-- "check": each of those claims compared with the lines.
-- "verdict": "supported" or "not_supported".
+- "claims": every separate thing the sentence states, one entry each: every formula it \
+gives as proved, as known, as left to prove or as a reason; every reason; every statement \
+of which case or which direction. For each entry give "claim" (the words or formula, copied \
+from the sentence), "found" ("line" if these lines say it, "known" if it is under WHAT IS \
+KNOWN, "lemma" if a lemma statement says it, "note" if it follows from the note on where \
+the labelled goals come from, "nowhere" if none of them does, or says something \
+different), and "evidence" (the words of the line, the known fact, the lemma or the note \
+that say it; empty for "nowhere").
+- "verdict": "not_supported" if any entry is "nowhere", otherwise "supported".
 - "problem": for "not_supported", one sentence saying what the lines say instead; \
 otherwise an empty string.
 """
@@ -230,18 +321,108 @@ REWRITE_SCHEMA = {
 REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
-        "says": {"type": "string"},
-        "check": {"type": "string"},
+        "claims": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"claim": {"type": "string"},
+                           "found": {"type": "string", "enum": ["line", "known", "lemma", "note", "nowhere"]},
+                           "evidence": {"type": "string"}},
+            "required": ["claim", "found", "evidence"], "additionalProperties": False}},
         "verdict": {"type": "string", "enum": ["supported", "not_supported"]},
         "problem": {"type": "string"},
     },
-    "required": ["says", "check", "verdict", "problem"],
+    "required": ["claims", "verdict", "problem"],
     "additionalProperties": False,
 }
 
 
 def system_prompt(audience: str) -> str:
     return "\n".join([BASE, READERS[audience], "", FORMAT])
+
+
+# ---------------------------------------------------------------------------
+# The overview: how a proof goes, in a few sentences, before the step-by-step account
+# ---------------------------------------------------------------------------
+
+OVERVIEW = "overview"  # stands where a part's id stands, in the order of work and in events
+OVERVIEW_VERSION = "3"
+OVERVIEW_MIN_STEPS = 6  # a shorter proof is its own overview: one of it would only say it twice
+OVERVIEW_MAX_ITEMS = 4
+
+OVERVIEW_BASE = """\
+You are part of ProofLens, a tool that explains Lean 4 proofs to human readers.
+
+Lean has already checked the proof, so its correctness is not in question. You are given \
+the proof as numbered lines. The lines were read off Lean's own record by fixed rules: each \
+says exactly what one step did to what is known and to what remains to be proved. They are \
+reliable but stiff, and they use Lean's notation.
+
+Your job is to write a short overview of the proof for the reader described below: the \
+route it takes, told before the step-by-step account. Say what is to be proved, how the \
+proof is divided (the cases or the separate goals, as the lines list them), which facts it \
+establishes on the way, and what finishes it. Leave the detail of single steps out. You are \
+still a translator and not an author: the lines decide what is said.
+
+""" + HOW_TO_READ.replace("{label_note}", LABEL_NOTE) + """
+Rules, which matter more than style:
+- Every sentence is read off the lines it cites. Do not add a claim, a reason, a case, or an \
+intermediate result that is not in those lines.
+- Do not interpret. Do not say why a step works or what kind of argument the proof is (an \
+induction, a proof by contradiction) unless the lines say so, or the note on where the \
+labelled goals come from does. If you know a more usual proof of this statement, do not \
+describe it: describe this one.
+- Where you say the proof splits, give the cases or goals as the line lists them, all of \
+them, each by the fact or the claim the line gives for it and never by a guess from its label.
+- Keep every formula you give exactly: the same variables, the same two sides, the same \
+relation, the same numbers. Only the notation changes. Keep n' and n apart: write $n'$ for n'.
+- Keep the direction. A line that replaces the claim A by B becomes "it suffices to prove \
+B" or "the claim reduces to B". Never write that B holds, follows or has been shown.
+- A line saying Lean records no intermediate steps: say only that the claim follows by \
+routine simplification, arithmetic or computation. Do not say how or why.
+- A line ending "its steps are set out separately below": say what that block proves, not how.
+- Do not name a method for a step (reflexivity, induction, contradiction, substitution, \
+"by definition") unless the line names it. A line saying that a goal or a direction "is \
+proved by this step itself", or that a step "finishes the proof", gives no method: say \
+only that it is proved.
+- You may leave any step out. You may not say that something is all the proof does when \
+the lines have more.
+"""
+
+OVERVIEW_FORMAT = """\
+Format of your answer:
+- "items": two to four items, in the order of the proof. One item is one sentence, two at most.
+- Each item has "lines": the numbers of all the lines that sentence is read off. A sentence \
+about a split cites the line of the split and the lines of the cases it mentions.
+- Write mathematics in LaTeX between dollar signs, for example $a \\le b + c$, translating \
+Lean notation into ordinary mathematical notation. Inside the dollar signs use LaTeX \
+commands only (\\land, \\lor, \\to, \\exists, \\forall, \\le, \\in, \\subseteq, \\cap, \\circ, \
+\\cdot, \\sum), never raw symbols such as ∧ or →.
+- Your answer is JSON, so every LaTeX backslash must be written twice inside a string: \
+"$a \\\\le b$".
+"""
+
+OVERVIEW_TASK = """\
+Write the overview of this proof for the reader described above: two to four sentences, \
+each citing the lines (1 to {last}) it is read off."""
+
+OVERVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "lines": {"type": "array", "items": {"type": "integer"}},
+                    "text": {"type": "string"},
+                },
+                "required": ["lines", "text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["items"],
+    "additionalProperties": False,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +456,35 @@ class Sheet:
     facts: set[str] = frozenset()  # the author's names for known facts (hn, ih): Lean's labels
     labels: set[str] = frozenset()  # Lean's labels for goals (succ, inl, refine_1)
     objects: set[str] = frozenset()  # names of variables, which are mathematics and not labels
+    plain: object = None  # Lean's text put as the sheet shows it (n' for n✝)
+    # For a labelled goal (by Lean's id for it): the step that made it, and the note saying so.
+    origin: dict = None
+
+    def known(self, numbers: list[int]) -> str:
+        """What Lean records as known, and as still to prove, where the first step among these
+        lines starts: the goal it acts on, in full. "" where the lines state that very goal."""
+        for n in numbers:
+            line = self.lines[n - 1]
+            if not line["lean"]:
+                return ""  # a line that states a goal: the sentence has it before it
+            node = self.nodes.get(line["steps"][0])
+            acted = node.focus()[0] if node is not None else []
+            if acted:
+                more = f" (the first of the {len(acted)} goals the step acts on)" if len(acted) > 1 else ""
+                text = _goal_line(acted[0], None)
+                return (self.plain(text) if self.plain else text) + more
+        return ""
+
+    def origins(self, numbers: list[int]) -> list[str]:
+        """The notes on where the labelled goals of these lines come from."""
+        found = []
+        for n in numbers:
+            node = self.nodes.get(self.lines[n - 1]["steps"][0])
+            for g in (node.goals_before + node.goals_after) if node is not None else ():
+                note = (self.origin or {}).get(g["id"])
+                if note and note[1] not in found:
+                    found.append(note[1])
+        return found
 
     def step_lines(self) -> list[int]:
         """Numbers (from 1) of the lines that are about a step and must be restated."""
@@ -285,6 +495,70 @@ class Sheet:
 
     def quote(self, numbers: list[int]) -> str:
         return "\n".join(f"  line {n}: {self.shown[n - 1]}" for n in numbers)
+
+
+def label_origins(root: Node) -> dict[str, tuple[Node, dict | None]]:
+    """For every labelled goal of a proof, by Lean's id for it: the step that made a goal
+    with that label, and the goal that step acted on (None where it acted on several).
+    Read off Lean's record of the goals before and after each step, nothing else: a goal
+    keeps the origin of the goal it grew out of for as long as the label stays the same."""
+    origin: dict[str, tuple[Node, dict | None] | None] = {}
+
+    def visit(node: Node, parent: Node | None) -> None:
+        for g in node.goals_before:
+            if g.get("tag") and g["id"] not in origin:
+                # First met here, made by no step before this one: it is one of the goals
+                # of the enclosing step (`induction n with` and its alternatives).
+                acted = parent.focus()[0] if parent is not None and parent.kind != "proof" else []
+                same = [a for a in acted if a.get("tag") == g["tag"]]
+                if parent is None or parent.kind == "proof":
+                    origin[g["id"]] = None
+                elif same:
+                    origin[g["id"]] = origin.get(same[0]["id"])
+                else:
+                    origin[g["id"]] = (parent, acted[0] if len(acted) == 1 else None)
+        acted, produced, _ = node.focus()
+        for g in produced:
+            if g.get("tag") and g["id"] not in origin:
+                same = [a for a in acted if a.get("tag") == g["tag"]]
+                origin[g["id"]] = origin.get(same[0]["id"]) if same else (
+                    node, acted[0] if len(acted) == 1 else None)
+        for child in node.children:
+            visit(child, node)
+
+    visit(root, None)
+    return {k: v for k, v in origin.items() if v is not None}
+
+
+# What some of Mathlib's words mean, for a model that would otherwise guess: it told
+# `MonovaryOn x y` as "monotone in opposite directions", and `diag 1 i`, one entry, as "the
+# identity matrix". Each is Mathlib's own definition put in words. A term is explained only
+# where it occurs, so that no other sheet gets longer.
+_TERMS = {
+    "Monovary": "`Monovary f g` (and `MonovaryOn f g s`, for indices in s): whenever g i < g j, also "
+                "f i ≤ f j. So f and g vary in the SAME direction.",
+    "Antivary": "`Antivary f g` (and `AntivaryOn f g s`, for indices in s): whenever g i < g j, "
+                "f j ≤ f i. So f and g vary in OPPOSITE directions.",
+    "Antitone": "`Antitone f` (and `AntitoneOn f s`, on the set s): whenever a ≤ b, f b ≤ f a. So f is "
+                "non-increasing.",
+    "StrictAnti": "`StrictAnti f` (and `StrictAntiOn f s`, on the set s): whenever a < b, f b < f a. So f "
+                  "is strictly decreasing.",
+    "diag": "`diag A i`: the single diagonal entry A i i of the matrix A, not a matrix. `diag A` is the "
+            "list of all diagonal entries, so `diag 1` has every entry equal to 1.",
+}
+
+
+def _terms_used(text: str) -> list[str]:
+    """The explanations of the terms that occur in `text`."""
+    found = []
+    for name, meaning in _TERMS.items():
+        if name == "diag":
+            used = "Matrix" in text and re.search(r"(?<![\w.])(?:Matrix\.)?diag(?![\w.])", text)
+        else:
+            used = re.search(rf"(?<![A-Za-z_]){name}(?:On)?(?![A-Za-z_])", text)
+        if used:
+            found.append(meaning)
+    return found
 
 
 def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
@@ -314,15 +588,44 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     lemmas = {l: consts[l]["type"] for l in sorted(
         {l for line in lines for l in nodes[line["steps"][0]].lemmas if l in consts})}
     tail = []
+    # Which step made each labelled goal of this part, and from which goal: what tells
+    # "the case n = 0" of an induction on n from a goal that merely carries the label `zero`.
+    part_goals = [g for n in sub.walk() for g in n.goals_before + n.goals_after] + ([base] if base else [])
+    made = label_origins(thm.root)
+    by_step: dict[str, tuple[Node, dict | None, list[str]]] = {}
+    for g in part_goals:
+        if g["id"] in made:
+            step, source = made[g["id"]]
+            tags = by_step.setdefault(step.id, (step, source, []))[2]
+            if g["tag"] not in tags:
+                tags.append(g["tag"])
+    origin = {}
+    for step, source, tags in by_step.values():
+        named = ", ".join(f"`{t}`" for t in tags)
+        acted_on = f", acting on the goal `{_one_line(source['target'])}`" if source else ""
+        head_line = step.head.splitlines()[0].strip()
+        note = (f"{named}: {'a goal' if len(tags) == 1 else 'goals'} made by the step "
+                f"`{head_line}`{acted_on}.")
+        for g in part_goals:
+            if g["id"] in made and made[g["id"]][0] is step:
+                origin[g["id"]] = (head_line, note)
+    if by_step:
+        tail += ["", "WHERE THE LABELLED GOALS COME FROM (from Lean's record):"]
+        tail += list(dict.fromkeys("  " + note for _, note in origin.values()))
     if lemmas:
         tail += ["", "LEMMA STATEMENTS (what the lemmas named in these steps say):"]
         tail += [f"  {name} : {statement}" for name, statement in lemmas.items()]
+    terms = _terms_used("\n".join([*shown, *lemmas.values()]))
+    if terms:
+        tail += ["", "WHAT SOME WORDS MEAN (Mathlib's definitions):"] + ["  " + t for t in terms]
 
     # Lean marks a variable it named itself with a dagger: n✝ beside n. A model drops
     # the dagger and merges the two, so it is shown the name with a prime instead.
     everything = "\n".join([*head, *shown, *tail])
     primed = set(_DAGGER_RE.findall(everything))
-    mark = "'" if not any(f"{name}'" in everything for name in primed) else "''"
+    # (As a name of its own: the n' of "Lean's record" is not a variable.)
+    mark = "'" if not any(re.search(r"(?<![A-Za-z0-9_'])" + re.escape(name) + r"'(?![A-Za-z'])", everything)
+                          for name in primed) else "''"
 
     def plain(text: str) -> str:
         text = _DAGGER_RE.sub(lambda m: m.group(1) + mark, text)
@@ -337,7 +640,7 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     numbers = set(_NUMBER_RE.findall(content.translate(_SUB_SUPER)))
     # The names in the goals of this part: which are labels for facts and goals, which variables.
     facts, labels, objects = set(), set(), set()
-    goals = [g for n in sub.walk() for g in n.goals_before + n.goals_after] + ([base] if base else [])
+    goals = part_goals
     for g in goals:
         if g.get("tag"):
             labels.update(g["tag"].split("."))  # inr.inl
@@ -345,7 +648,8 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
             if "✝" not in h["name"] and "._@." not in h["name"]:
                 name = h["name"].translate(_SUB_SUPER)  # h₁ is written h_1 or h1 in LaTeX
                 (facts if h.get("isProp") else objects).add(name)
-    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects)
+    origin = {gid: (step, plain(note)) for gid, (step, note) in origin.items()}
+    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin)
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +686,7 @@ _SIMPLE_FORMULA_RE = re.compile(r"[A-Za-z0-9'<>=≤≥≠+\-*!. ]+")
 # "for all $n$", "for any natural number $n > 0$", "\forall n": the variable quantified over.
 _FOR_ALL_RE = re.compile(r"(?:\bfor (?:all|any|every|each) (?:[A-Za-z-]+ ){0,4}\$\s*|\\forall\s*(?:\\?\{)?\s*)"
                          r"([A-Za-z]'?)(?![A-Za-z'\\])")
-_LIMIT_WORDS_RE = re.compile(r"Tendsto|atTop|atBot")
+_LIMIT_WORDS_RE = re.compile(r"Tendsto|atTop|atBot|\\(?:text|operatorname|mathrm)\{\s*(?:top|bot)\s*\}")
 
 
 def _fixed_variables(quoted: str) -> set[str]:
@@ -404,6 +708,8 @@ def _fixed_variables(quoted: str) -> set[str]:
     return used - owned
 
 
+# A line break in a formula that has no lines, or a backslash that belongs to nothing.
+_STRAY_BREAK_RE = re.compile(r"\\\\|\\/")
 # LaTeX commands the page's renderer (KaTeX) displays. A command outside this list
 # is almost always a slip (\rin for \in) and would show as a red error.
 LATEX_COMMANDS = set("""
@@ -441,6 +747,26 @@ goal bound he his her has have had how here hence hold holds help half high hand
 """.split())
 _LEAN_ONLY_LABELS = frozenset("ih IH inl inr mp mpr refl succ cons nil intro".split())
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
+# b \text{gcd } c: Lean's `b.gcd c` carried into a formula, a name between its two arguments.
+_INFIX_NAME_RE = re.compile(r"[\w)']\s*\\(?:text|operatorname|mathrm)\{\s*([A-Za-z]+)\s*\}\s*(?=[A-Za-z0-9\\])")
+_FLOOR_RE = re.compile(r"\\lfloor(.*?)\\rfloor")
+_SUM_ARROW_RE = re.compile(r"\\(?:sum|prod|bigcup|bigcap)\s*_\{[^{}]*?\\to(?![A-Za-z])")
+_BARE_TEXT_RE = re.compile(r"\\(?:text|operatorname)(?![A-Za-z])(?!\s*\{)")
+_ROUND_RE = re.compile(r"\\(?:text|operatorname|mathrm)\{\s*round\s*\}")
+# A change of the claim, said of the claim: "the claim m < n is replaced by", "the claim reduces to".
+_CLAIM_CHANGED_RE = re.compile(
+    r"\b(?:claim|goal)\b[^.]{0,80}?\b(?:is|are|gets?)\s+(?:replaced|rewritten|transformed|changed|reduced)\b|"
+    r"\b(?:claim|goal)\b[^.$]{0,30}\b(?:reduces|becomes|turns into)\b|\bit (?:now )?suffices to\b", re.I)
+# A fact said to be new: "is added to the known facts", "adds the fact".
+_FACT_ADDED_RE = re.compile(
+    r"\b(?:is|are)\s+(?:now\s+)?added\s+(?:to\s+the\s+(?:known\s+)?facts|as\s+(?:a\s+)?(?:new\s+)?(?:known\s+)?facts?)", re.I)
+_GENERALIZING_RE = re.compile(r"\bgeneralizing\s+((?!with\b)[A-Za-z_][\w']*(?:\s+(?!with\b)[A-Za-z_][\w']*)*)")
+_SUCCESSOR_RE = re.compile(r"\$\s*([^$]{1,15}?)\s*\$\s+is\s+(?:a|the)\s+successor\b")
+_INFIX_WORDS = frozenset("and or if then else in mod is for where with to of not iff div such that on at as by "
+                         "when otherwise are implies".split())
+# An algebraic structure a sentence may name, and the classes of Lean's library that give one.
+_STRUCTURES = {"ring": r"(?<![Ss]emi)Ring", "semiring": "Semiring", "field": "Field", "group": "Group",
+               "monoid": "Monoid", "module": "Module", "vector space": "Module|VectorSpace"}
 _SHEET_WORDS_RE = re.compile(r"\b(?:sub)?blocks?\b|\bsubgoals?\b", re.I)
 
 
@@ -478,6 +804,75 @@ def _skeleton(formula: str) -> str:
     """The letters and digits of a formula, to tell whether a sentence's LaTeX and a line's
     Lean are the same formula whatever the notation: `2 ^ (n / 3)` and `2^{\\lfloor n/3 \\rfloor}`."""
     return re.sub(r"[^A-Za-z0-9]", "", re.sub(r"\\[A-Za-z]+", "", formula))
+
+
+_IMAGE_RE = re.compile(r"image|range|\bmap\b|''|⁻¹'|↑\(", re.I)
+_THEN_PROVED_RE = re.compile(
+    r"(?:suffic|reduc)[^.]*(?:\.\s+This(?: claim| inequality| equality| statement)?|, which|, and this)\s+"
+    r"(?:follows|holds|is (?:proved|proven|immediate|routine|shown|true))", re.I)
+_RELATION_RE = re.compile(r"[=≠<≤>≥∣⊆⊂]")
+_BETWEEN_RE = re.compile(r"[,:→↔⇒⇔∧∨¬↦⊢|;]")
+
+
+def _divisions(code: str) -> set[tuple[str, str]]:
+    """The pairs A, B with A ∣ B (or A ⊆ B) in a formula in Lean's symbols, inside brackets
+    too, each side as its skeleton."""
+    pairs, texts = set(), [code]
+    while texts:
+        depth, outer, inner = 0, [], []
+        for ch in texts.pop():
+            if ch in ")]}⟩":
+                depth = max(0, depth - 1)
+                if depth == 0:
+                    texts.append("".join(inner))
+                    inner = []
+            if depth:
+                inner.append(ch)
+            # What stands in brackets belongs to its side but does not split it.
+            outer.append(ch if not depth or not (_RELATION_RE.match(ch) or _BETWEEN_RE.match(ch)) else " ")
+            if ch in "([{⟨":
+                depth += 1
+        for piece in _BETWEEN_RE.split("".join(outer)):
+            sides = [_skeleton(side) for side in _RELATION_RE.split(piece)]
+            signs = _RELATION_RE.findall(piece)
+            pairs.update((a, b) for a, sign, b in zip(sides, signs, sides[1:]) if a and b and sign in "∣⊆")
+    return pairs
+
+
+def _mixed_division(sh: Sheet, text: str) -> str:
+    """An "A divides B" (or "A is contained in B") in the sentence that this part of the proof
+    has nowhere, though it has A and B, each in another such fact: the left side of one fact
+    put with the right side of another. "" if there is none.
+
+    Only these two relations. For = and ≤ the same test rejects right sentences: a reader is
+    rightly told that $n^{k+1} = n^k \\cdot n$, which no line of the proof says."""
+    known = set()
+    for code in re.findall(r"`([^`]+)`", sh.text):
+        known |= _divisions(code)
+    sides = {side for pair in known for side in pair}
+    joined = re.sub(r"\$\s+divides\s+\$", r" \\mid ", text)
+    for formula in _MATH_RE.findall(joined):
+        plain = _plain_code(re.sub(r"\\(?:mid|vert)(?![A-Za-z])", "∣", formula.strip("$")))
+        for a, b in _divisions(plain):
+            if min(len(a), len(b)) >= 3 and a != b and a in sides and b in sides and (a, b) not in known:
+                return formula.strip("$").strip()
+    return ""
+
+
+_QUOTED_FACT_RE = re.compile(r"`([^\W\d][\w'✝₀-₉]*) : ([^`]+)`")
+
+
+def _misquoted_fact(sh: Sheet, text: str) -> str:
+    """A fact quoted as Lean code under its name (`h : P`) that the part has under that name
+    with something else after the colon. "" if every such quotation is right."""
+    def bare(code: str) -> str:
+        return re.sub(r"[\s()↑]", "", code).replace("'", "✝")
+
+    record = bare(sh.text)
+    for name, fact in _QUOTED_FACT_RE.findall(text):
+        if f"{name} :" in sh.text and bare(f"{name}:{fact}") not in record:
+            return f"{name} : {fact}"
+    return ""
 
 
 def _ways_to_quote(step: str) -> set[str]:
@@ -605,6 +1000,8 @@ def _function_powers(text: str, sh: Sheet) -> str:
     return _MATH_RE.sub(lambda maths: _FUNCTION_POWER_RE.sub(fix, maths.group(0)), text)
 
 
+# A set given by listing one element that is a function's value: #\{f(j)\}, not #\{j \in s \mid ...\}.
+_SIZE_OF_ONE_RE = re.compile(r"\\#\s*\\\{\s*([A-Za-z]\w*(?:\([^(){},|:\\]*\)|_\w|_\{\w+\}))\s*\\\}")
 _UPRIGHT_RE = re.compile(r"(\\(?:text|textit|textrm|mathrm|mathit|operatorname)\{)([^{}]*)\}")
 
 
@@ -616,6 +1013,7 @@ def _names_in_maths(text: str, sh: Sheet) -> str:
     named = sorted({n for n in (*sh.facts, *sh.labels, *sh.objects, *sh.lemmas)
                     if any(len(part) > 1 and not part.isdigit() for part in n.split("_")[1:])},
                    key=len, reverse=True)
+    lone = re.search(r"#\{[^|{}]*\}|card \(?\{|Set\.ncard|encard", sh.text)
 
     def fix(found: re.Match) -> str:
         maths = found.group(0)
@@ -634,6 +1032,9 @@ def _names_in_maths(text: str, sh: Sheet) -> str:
             out.append(maths[at:start] + "\\#\\{" + maths[start + 3:end] + "\\}")
             at = end + 1
         maths = "".join(out) + maths[at:]
+        # Lean's `#(f j)`, the size of the set f j, told as #{f(j)}, the size of a set of one element.
+        if not lone:
+            maths = _SIZE_OF_ONE_RE.sub(r"\\#(\1)", maths)
         for name in named:
             maths = re.sub(r"(?<![\\A-Za-z0-9_{.])" + re.escape(name) + r"(?![A-Za-z0-9_'])",
                            lambda _: "\\text{" + name + "}", maths)
@@ -646,19 +1047,30 @@ def _names_in_maths(text: str, sh: Sheet) -> str:
 def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> str:
     """Everything fixed code does to a sentence a model wrote, given the lines it restates
     (numbered from 1). Doing it twice changes nothing."""
-    return _names_in_maths(_function_powers(_whole_quotes(_fix_latex(text, audience), sh, lines), sh), sh)
+    # The arrow of a cast, ↑n, is noise to a reader who does not know Lean, except in a part
+    # where a division or a subtraction rounds: there the arrows are what tells `↑n / ↑d`, an
+    # exact quotient, from `n / d`, a rounded one.
+    quoted = " ".join(sh.shown[n - 1] for n in lines)
+    kinds = quoted_traps(quoted.replace("'", "✝"), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
+    casts = not kinds & {"natDiv", "intDiv", "mixedDiv", "natSub", "otherSub", "divZero"}
+    text = _names_in_maths(_function_powers(_whole_quotes(_fix_latex(text, audience, casts), sh, lines), sh), sh)
+    # Lean's ⊔ and ⊓ (join and meet) come back as \uplus and the like: signs of other operations.
+    if "⊔" in sh.text and "⊎" not in sh.text:
+        text = re.sub(r"\\uplus(?![A-Za-z])", r"\\sqcup", text)
+    return text
 
 
-def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
+def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) -> list[str]:
     """What fixed rules find wrong with one sentence, given the lines it restates.
-    `item` is {"lines": [numbers from 1], "text"}."""
+    `item` is {"lines": [numbers from 1], "text"}. `many`: the sentence is one of an
+    overview, which may draw on any number of lines."""
     lines, text, maths = item["lines"], item["text"], _MATH_RE.findall(item["text"])
     if not lines:
         return ["It does not say which lines it restates."]
     if len(text) > MAX_ITEM_CHARS or re.search(r'"(lines|items|title|text|content)"\s*:', text):
         return ["This is not one or two sentences."]  # e.g. a whole answer pasted into one item
     found = []
-    if len(lines) > MAX_LINES_PER_ITEM:
+    if len(lines) > MAX_LINES_PER_ITEM and not many:
         found.append(f"It restates {len(lines)} lines at once. Restate at most three lines in one "
                      "item, so that each step is said clearly.")
     about = [n for n in lines if sh.lines[n - 1]["lean"]]
@@ -689,11 +1101,12 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
     # the altered fact then reads as what remains to be proved.
     if about and all("the claim is unchanged" in sh.lines[n - 1]["text"] for n in about) \
             and not any(mark in sh.lines[n - 1]["text"].lower() for n in about for mark in changes_claim) \
-            and re.search(
+            and (_CLAIM_CHANGED_RE.search(text) or re.search(
             r"\b(?:simplif\w*|reduc\w*|chang\w*|transform\w*|rewrit\w*|turn\w*)\s+the\s+(?:claim|goal)\b|"
-            r"\b(?:claim|goal)\b[^.$]{0,30}\b(?:becomes?|is now|turns? into|simplifies|reduces)\b", text, re.I):
-        found.append("It says the claim changes. In these lines the claim is unchanged: what changes "
-                     "is a known fact. Say that the known fact now reads as the line gives it.")
+            r"\b(?:claim|goal)\b[^.$]{0,30}\b(?:becomes?|is now|turns? into|simplifies|reduces)\b", text, re.I)):
+        found.append("It says the claim changes, or that it suffices to prove something else. In these "
+                     "lines the claim is unchanged: what changes is a known fact. Say that the known "
+                     "fact now reads as the line gives it.")
     # A variable given another kind of number than the line gives it: `R : NNReal` told as
     # a real number, `k : ℤ` as a natural number.
     declared = {}
@@ -844,10 +1257,121 @@ def sentence_problems(sh: Sheet, audience: str, item: dict) -> list[str]:
             found.append("It uses Lean's labels (" + ", ".join(labels) + "), which this reader does "
                          "not know. State the fact itself in place of its name, and describe a "
                          "case by what is assumed in it.")
+        # Only a name the lines have in Lean's dotted form: `Fin n`, "divides" and the like are
+        # ordinary writing, and no slip.
+        between = sorted({m.group(1) for formula in maths for m in _INFIX_NAME_RE.finditer(formula)
+                          if m.group(1).lower() not in _INFIX_WORDS
+                          and re.search(r"\." + re.escape(m.group(1)) + r"(?![A-Za-z0-9_])", sh.text)})
+        if between:
+            found.append("A formula has a name written between the two things it is applied to ("
+                         + ", ".join(between) + "), which is Lean's way: `b.gcd c`. Write it as a "
+                         "function of both, $\\gcd(b, c)$ or $\\operatorname{f}(b, c)$, and keep "
+                         "what comes after it outside: `a ^ b.gcd c - 1` is $a^{\\gcd(b, c)} - 1$.")
         sheet_words = sorted({w.lower() for w in _SHEET_WORDS_RE.findall(_MATH_RE.sub(" ", text))})
         if sheet_words:
             found.append("It speaks of the proof's text (" + ", ".join(sheet_words) + "). Speak of the "
                          "argument: \"this part of the argument\", \"it remains to prove\".")
+    # `AddCommMonoidWithOne R` told as "a ring R": a condition the theorem does not have.
+    if not re.search(r"[ℝℚℂℤ]", sh.text):
+        given = sorted(set(re.findall(r"inst[^:`]* : ([A-Z][A-Za-z]+)", sh.text)))
+        for word, classes in _STRUCTURES.items():
+            if re.search(rf"\b{word}s?\b", text, re.I) and given \
+                    and not re.search(classes, sh.text) and not re.search(rf"\b{word}s?\b", sh.text, re.I):
+                found.append(f"It speaks of a {word}. Nothing in this part is given as a {word}: the "
+                             "lines have " + ", ".join(f"`{c}`" for c in given) + ". Name the "
+                             "structure as the lines have it, or do not name it.")
+    # "a c + b d divides a d + b c" told with the divisor of the other case.
+    mixed = _mixed_division(sh, text)
+    if mixed:
+        found.append(f"It says ${mixed}$. No line says that: its two sides come from two different "
+                     "facts. Copy each fact from its own line, both sides.")
+    misquoted = _misquoted_fact(sh, text)
+    if misquoted:
+        found.append(f"It quotes `{misquoted}`. The lines have another statement under that name: copy "
+                     "it letter for letter, or say it in words.")
+    # `MonovaryOn x y`: x and y go the same way.
+    if re.search(r"\bopposite (?:directions?|ways?|senses?|monotonicity)\b", text, re.I) \
+            and "Monovary" in sh.text and "Antivary" not in sh.text:
+        found.append("It speaks of opposite directions. The lines have `Monovary` or `MonovaryOn`, which "
+                     "says that the two functions vary in the same direction.")
+    # The image of a set under a map, where no line has a map applied to a set.
+    if re.search(r"\bthe image of\b", text, re.I) and not _IMAGE_RE.search(sh.text):
+        found.append("It speaks of the image of something, and no line has one. Name the set the line "
+                     "names, without \"the image of\".")
+    # `suffices B`: the steps inside show that B is enough. "It suffices to prove B. This
+    # follows by simplification" reads as if B were proved already.
+    if any("prove the earlier claim" in sh.lines[n - 1]["text"] for n in about) and _THEN_PROVED_RE.search(text):
+        found.append("After saying what it suffices to prove it goes on \"this follows\", which reads as if "
+                     "the new claim were proved here. These lines prove only that the new claim is "
+                     "enough. Say \"it suffices to prove B, because B gives the earlier claim by routine "
+                     "simplification\", or stop after \"it suffices to prove B\".")
+    if any("prove the earlier claim" in sh.lines[n - 1]["text"] for n in about) \
+            and re.search(r"\bequivalent\b", text, re.I):
+        found.append("It calls the two claims equivalent. These lines prove one direction only: that the "
+                     "new claim is enough for the earlier one. Say \"it suffices to prove\".")
+    # The theorem's own claim, told as the first thing the proof shows.
+    if many and 1 in lines and re.search(r"\b(?:begins|starts) by (?:showing|proving|establishing)\b", text, re.I):
+        found.append("It says the proof begins by showing what line 1 gives as the claim to be proved. "
+                     "That is what the whole proof is for: say \"the aim is to show\".")
+    # "The fact F is added to the known facts" where the lines add nothing: F was given, and
+    # the step only names it.
+    quoted_lines = " ".join(sh.lines[n - 1]["text"] for n in lines)
+    if _FACT_ADDED_RE.search(text) and not re.search(
+            r"\badds the known fact|\bNew here\b|\bintroduces\b|\bBesides what\b", quoted_lines, re.I):
+        found.append("It says a fact is added to the known facts. These lines add none: a fact the "
+                     "step names was known already. Say that the step uses that fact, or leave it out.")
+    # `induction k generalizing n`: the statement is proved for every n at each stage. A model
+    # reads "generalizing" as its opposite and writes "for a fixed n".
+    general = [v for m in _GENERALIZING_RE.finditer(sh.text) for v in m.group(1).split()]
+    if general and re.search(r"\bfixed\b", text, re.I):
+        found.append("It calls a variable fixed. The induction here generalizes "
+                     + ", ".join(f"${v}$" for v in dict.fromkeys(general)) + ": at each stage the "
+                     "statement is proved for every value of it. Say \"for all\" of it, or do not "
+                     "say how it is treated.")
+    # `IsCoprime a b` (some u·a + v·b = 1) told as gcd(a, b) = 1: another statement, and in a
+    # general ring one that need not even make sense.
+    if "IsCoprime" in sh.text and not re.search(r"gcd", sh.text, re.I) \
+            and any(re.search(r"\\gcd|\\operatorname\{gcd\}|\\text\{gcd\}", f) for f in maths):
+        found.append("It writes $\\gcd(a, b) = 1$ for `IsCoprime a b`. The lines have no gcd: "
+                     "`IsCoprime a b` says that $ua + vb = 1$ for some $u$, $v$, which is not the same "
+                     "in a general ring. Say that $a$ and $b$ are coprime.")
+    # "the case where n is a successor": which variable a goal labelled `succ` is about is not
+    # in the lines, and the guess is often the wrong one (the split was on k).
+    guessed = _SUCCESSOR_RE.search(text)
+    if guessed and "successor" not in sh.text and not any(
+            re.search(r"(?<![A-Za-z0-9_'])" + re.escape(guessed.group(1).strip()) + r"(?![A-Za-z0-9_'])", step)
+            for step, _ in (sh.origin or {}).values()):
+        found.append(f"It says that ${guessed.group(1)}$ is a successor. The lines do not say which "
+                     "variable a goal labelled `succ` is about, and it is often another one. Say "
+                     "\"in the successor case\" without naming a variable, or describe the case "
+                     "by the facts and the claim the line gives.")
+    # `↑x` told as "⌊x⌋": a rounding where the lines have a number read as an integer or a real.
+    if "⌊" not in sh.text:
+        floors = sorted({m.group(1).strip() for formula in maths for m in _FLOOR_RE.finditer(formula)
+                         if not re.search(r"/|\\(?:frac|div|sqrt|log)", m.group(1))})
+        if floors:
+            found.append("It writes a rounding down, $\\lfloor " + floors[0] + " \\rfloor$, where nothing "
+                         "is divided. The lines' `↑x` is the number x itself, read as an integer or a "
+                         "real number, not a rounding: write $x$ or $\\uparrow x$.")
+    if any(_SUM_ARROW_RE.search(m) for m in maths):
+        found.append("A formula has an arrow under a sum or union sign ($\\sum_{i \\to s}$). For "
+                     "\"i in s\" write $\\sum_{i \\in s}$.")
+    if any(_BARE_TEXT_RE.search(m) for m in maths):
+        found.append("A formula has \\text with no braces after it; it will not display. Write "
+                     "relations as LaTeX commands ($\\le$, $\\in$) and words as \\text{...}.")
+    if any(_STRAY_BREAK_RE.search(m) and "\\begin{" not in m for m in maths):
+        found.append("A formula has a stray line break (two backslashes) or a backslash before a "
+                     "slash; it will not display as meant. Write every sign as one LaTeX command, "
+                     "for example $x \\in s$.")
+    if text.count("$") % 2 or any(len(re.findall(r"(?<!\\)\{", m)) != len(re.findall(r"(?<!\\)\}", m))
+                                  for m in maths):
+        found.append("The dollar signs or the braces of a formula do not match; it will not "
+                     "display. Put each formula between its own pair of dollar signs, and keep "
+                     "words outside them.")
+    if any(_ROUND_RE.search(m) for m in maths):
+        found.append("It writes \"round\" for a division that rounds down. \"Round\" reads as "
+                     "rounding to the nearest whole number, which is another number: write "
+                     "$\\lfloor b / a \\rfloor$, or say that the division rounds down.")
     raw = sorted({ch for m in maths for ch in m if ord(ch) > 126})
     if raw:
         found.append("The mathematics contains raw symbols (" + " ".join(raw) + "); write them as "
@@ -996,7 +1520,73 @@ def _drop_step_labels(text: str) -> str:
     return text
 
 
-def _fix_latex(text: str, audience: str | None = None) -> str:
+_UPRIGHT = r"\\(?:text|mathrm|operatorname)"
+_NAMES = r"[A-Za-z]\w*'*(?:\s*,\s*[A-Za-z]\w*'*)*"
+_COLON = r"(?::|" + _UPRIGHT + r"\{\s*:\s*\})"
+_NOT_A_MAP = r"(?!\s*(?:\\to|\\rightarrow|\\hookrightarrow|\\times|\\mapsto|\^|\[|\())"
+# (2 : ℚ), (n : ℝ): a number or a variable read as a rational, real or complex number.
+_READ_AS_RE = re.compile(r"\(\s*(-?\d+(?:\.\d+)?|[A-Za-z]\w*'*)\s*" + _COLON + r"\s*\\mathbb\{[QRC]\}\s*\)")
+# \forall (n : ℕ), \exists k : ℕ: after a quantifier the colon says what the variable ranges over.
+_SET = r"(\\mathbb\{[NZQRC]\}|\\(?:alpha|beta|gamma|iota|kappa)(?![A-Za-z]))"
+_BINDER_RE = re.compile(r"(\\(?:forall|exists)\s*)\(\s*(" + _NAMES + r")\s*" + _COLON + r"\s*" + _SET + r"\s*\)")
+_TYPED_RE = re.compile(r"(?<![\w\\(])(" + _NAMES + r")\s*" + _COLON + r"\s*" + _SET + _NOT_A_MAP)
+_RANGE_RE = re.compile(r"([A-Za-z]\w*)\s*(?:\\in|\\text\{\s*in\s*\})\s*(?:" + _UPRIGHT + r"\{(?:Finset\.)?range\s*\}\s*(.+)|"
+                       + _UPRIGHT + r"\{(?:Finset\.)?range\s+(\w+)\s*\})\s*")
+_CAST_RE = re.compile(r"\\uparrow\s*(?=(\(|[A-Za-z0-9\\]))")
+_ROUNDS_RE = re.compile(r"/|-|\\bmod|\\%|\\frac|\\div|\\sqrt|\\lfloor")
+
+
+def _closing(text: str, start: int, opening: str, closing: str) -> int:
+    """Where the bracket opened at `start` closes; -1 if it never does."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += (text[i] == opening) - (text[i] == closing)
+        if depth == 0:
+            return i
+    return -1
+
+
+def _ordinary_notation(math: str, casts: bool) -> str:
+    """Lean's way of writing things, where there is an ordinary way that says exactly the
+    same, for a reader who does not know Lean. Doing it twice changes nothing. `casts`:
+    also leave out the arrow of a cast, ↑n."""
+    math = _BINDER_RE.sub(r"\1\2 \\in \3", math)
+    math = _READ_AS_RE.sub(r"\1", math)
+    math = _TYPED_RE.sub(r"\1 \\in \2", math)
+
+    # \sum_{i \in \text{range } n}: Lean's `range n` is 0, 1, ..., n - 1.
+    out, at = [], 0
+    while (start := math.find("_{", at)) >= 0:
+        end = _closing(math, start + 1, "{", "}")
+        if end < 0:
+            break
+        ranged = _RANGE_RE.fullmatch(math[start + 2:end].strip())
+        bound = (ranged.group(2) or ranged.group(3) or "").strip() if ranged else ""
+        if bound.startswith("(") and _closing(bound, 0, "(", ")") == len(bound) - 1:
+            bound = bound[1:-1].strip()
+        if bound and re.fullmatch(r"(?:[\w'\s+().^]|\\cdot)+", bound):  # a number, not a set built on
+            out.append(math[at:start] + f"_{{{ranged.group(1)} < {bound}}}")
+        else:
+            out.append(math[at:end + 1])
+        at = end + 1
+    math = "".join(out) + math[at:]
+    if not casts:
+        return math
+
+    # ↑n is n itself, read as another kind of number. The arrow stays only where what it is
+    # applied to rounds or truncates (↑(a / b), ↑(a - b)): there it says the rounding came first.
+    out, at = [], 0
+    for m in _CAST_RE.finditer(math):
+        keep = False
+        if m.group(1) == "(":
+            end = _closing(math, m.end(), "(", ")")
+            keep = end < 0 or bool(_ROUNDS_RE.search(math[m.end():end + 1]))
+        out.append(math[at:m.start()] + (math[m.start():m.end()] if keep else ""))
+        at = m.end()
+    return "".join(out) + math[at:]
+
+
+def _fix_latex(text: str, audience: str | None = None, casts: bool = False) -> str:
     """Undo a JSON accident: a model that writes "\\text" or "\\frac" with a single
     backslash has it read as a tab or form feed followed by "ext" or "rac"."""
     for char, letter in (("\t", "t"), ("\b", "b"), ("\f", "f"), ("\r", "r")):
@@ -1004,7 +1594,8 @@ def _fix_latex(text: str, audience: str | None = None) -> str:
     # The same for "\\nu", "\\neq" and friends, which turn into a line break inside maths.
     text = _MATH_RE.sub(lambda m: re.sub(r"\n(?=[a-z])", r"\\n", m.group(0)), text)
     # The opposite accident: one backslash too many ("\\\\text"), a line break to LaTeX.
-    text = _MATH_RE.sub(lambda m: re.sub(r"\\\\(?=[A-Za-z])", r"\\", m.group(0)), text)
+    text = _MATH_RE.sub(lambda m: re.sub(r"(?:\\){2,}(?=[A-Za-z])", r"\\", m.group(0)), text)
+    text = _MATH_RE.sub(lambda m: re.sub(r"\\text\{\s*(\\[A-Za-z]+)\s*\}", r" \1 ", m.group(0)), text)
     text = _MATH_RE.sub(lambda m: _remainders(m.group(0)), text)
     # "\text{in}" for membership displays as the letters "in" run into their neighbours.
     text = _MATH_RE.sub(lambda m: re.sub(r"\\text\{in ?\}", r"\\in ", m.group(0)), text)
@@ -1016,6 +1607,7 @@ def _fix_latex(text: str, audience: str | None = None) -> str:
     if audience and audience != "lean_learner":
         # Lean's `2 * m` for a product, where this reader expects a dot.
         text = _MATH_RE.sub(lambda m: re.sub(r"(?<=[\w)}\]'|]) ?\* ?(?=[\w(\\|])", r" \\cdot ", m.group(0)), text)
+        text = _MATH_RE.sub(lambda m: _ordinary_notation(m.group(0), casts), text)
     # Step ids belong in "lines"; a model sometimes echoes them, or the sheet's labels, into the prose.
     text = re.sub(r"\s*[\[(]t\d+(?:\.\d+)*[\])]", "", text)
     text = _drop_step_labels(text)
@@ -1039,17 +1631,30 @@ def review_sentence(backend, sh: Sheet, item: dict) -> str:
     problem it reports, or "" if it finds none. It is shown nothing but the sentence,
     those lines, the goal the part opens with, and the lemmas the lines name."""
     context = ""
-    if 1 not in item["lines"] and not sh.lines[0]["lean"]:
-        context = f"FOR CONTEXT ONLY, what this part of the proof starts from:\n  {sh.shown[0]}\n\n"
+    known = sh.known(item["lines"])
+    if known:
+        context = f"WHAT IS KNOWN WHERE THESE LINES START (from Lean's record):\n  {known}\n\n"
+    elif 1 not in item["lines"] and not sh.lines[0]["lean"]:
+        context =f"FOR CONTEXT ONLY, what this part of the proof starts from:\n  {sh.shown[0]}\n\n"
+    came = sh.origins(item["lines"])
+    if came:
+        context += "WHERE THE LABELLED GOALS COME FROM (from Lean's record):\n" + "\n".join(
+            "  " + note for note in came) + "\n\n"
     named = {name: s for name, s in sh.lemmas.items()
              if any(name in sh.nodes[sh.lines[n - 1]["steps"][0]].lemmas for n in item["lines"])}
     if named:
         context += "LEMMA STATEMENTS:\n" + "\n".join(f"  {n} : {s}" for n, s in named.items()) + "\n\n"
+    terms = _terms_used("\n".join([known, *sh.quote(item["lines"]).split("\n"), *named.values()])
+                        + ("\nMatrix" if "Matrix" in sh.text else ""))
+    if terms:
+        context += "WHAT SOME WORDS MEAN (Mathlib's definitions):\n" + "\n".join("  " + t for t in terms) + "\n\n"
     reply = backend.complete(REVIEW_SYSTEM, "", [{"role": "user", "content": REVIEW_TASK.format(
         context=context, lines=sh.quote(item["lines"]), text=item["text"])}], REVIEW_SCHEMA)
     if reply.get("verdict") != "not_supported":
         return ""
-    return _fix_latex(str(reply.get("problem") or reply.get("check") or "")) or "not supported by its lines"
+    nowhere = [c.get("claim", "") for c in reply.get("claims") or [] if isinstance(c, dict) and c.get("found") == "nowhere"]
+    said = reply.get("problem") or (f"The lines do not say this: {nowhere[0]}" if nowhere else "")
+    return _fix_latex(str(said)) or "not supported by its lines"
 
 
 def _exact_item(sh: Sheet, number: int) -> dict:
@@ -1172,8 +1777,76 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     return {"title": answer["title"], "items": items}, findings
 
 
-class Cancelled(ExplainError):
+class Cancelled(ExplainError, Stopped):
     pass
+
+
+def wants_overview(thm: Theorem) -> bool:
+    """Whether a proof is long enough for an overview to say anything its steps do not."""
+    if thm.root is None or thm.pieces:
+        return False  # of a term proof Lean records only the tactic blocks, not the route
+    return thm.shape()["steps"] >= OVERVIEW_MIN_STEPS
+
+
+def parts_of(thm: Theorem) -> list[str]:
+    """What is written for one reader of `thm`, in order: the overview, then every part."""
+    return ([OVERVIEW] if wants_overview(thm) else []) + [sub.id for sub in thm.subproofs()]
+
+
+def _overview_hash(key: str, thm: Theorem, consts: dict) -> str:
+    parts = [key, OVERVIEW_VERSION, OVERVIEW_BASE, OVERVIEW_FORMAT, OVERVIEW_TASK, REVIEW_SYSTEM, REVIEW_TASK,
+             *READERS.values(), sheet(thm, thm.root, consts).text]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def explain_overview(backend, thm: Theorem, audience: str, consts: dict,
+                     should_stop=lambda: False) -> tuple[list[dict], int]:
+    """The overview of a proof for one reader: (sentences, how many were dropped).
+
+    Each sentence cites lines of the proof's Exact reading and is checked against them like
+    any other, by the fixed rules and by the reviewing model, with one rewrite. A sentence
+    that does not pass is left out: the step-by-step account below it says the same in full,
+    so nothing is lost, and an overview may come out shorter than asked or empty."""
+    sh = sheet(thm, thm.root, consts)
+    system = "\n".join([OVERVIEW_BASE, READERS[audience], "", OVERVIEW_FORMAT])
+    turns = [{"role": "user", "content": OVERVIEW_TASK.format(last=len(sh.lines))}]
+    try:
+        answer = _clean(backend.complete(system, sh.text, turns, OVERVIEW_SCHEMA), sh, audience)
+    except AnswerError:
+        return [], 0
+
+    def check(item: dict) -> str:
+        by_rule = sentence_problems(sh, audience, item, many=True)
+        if by_rule:
+            return " ".join(by_rule)
+        try:
+            return review_sentence(getattr(backend, "checker", backend), sh, item)
+        except AnswerError as e:
+            return f"This sentence could not be checked ({e})."
+
+    kept, dropped = [], 0
+    for item in answer["items"][:OVERVIEW_MAX_ITEMS]:
+        if should_stop():
+            raise Cancelled("stopped")
+        problem = check(item)
+        if problem and item["lines"]:
+            try:
+                reply = backend.complete(
+                    "\n".join([OVERVIEW_BASE, READERS[audience], "", REWRITE_FORMAT]), sh.text,
+                    [{"role": "user", "content": REWRITE_TASK.format(
+                        lines=sh.quote(item["lines"]), text=item["text"], problem=problem)}], REWRITE_SCHEMA)
+            except AnswerError:
+                reply = {}
+            again = {"lines": item["lines"],
+                     "text": _settled(str(reply.get("text", "")), sh, item["lines"], audience)}
+            if again["text"] and not check(again):
+                item, problem = again, ""
+        if problem:
+            dropped += 1
+            continue
+        steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
+        kept.append({"text": item["text"], "steps": steps, "lines": [n - 1 for n in item["lines"]]})
+    return kept, dropped
 
 
 def print_report(event: dict) -> None:
@@ -1195,24 +1868,59 @@ def print_report(event: dict) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+def missing_parts(entry: dict | None, thm: Theorem, audiences=AUDIENCES) -> list[tuple[str, str]]:
+    """The (part, reader) pairs of `thm` that `entry` has no reading for yet, in the order
+    they are written: one reader at a time, so that the reading someone is waiting for is
+    whole before the next is begun."""
+    saved = (entry or {}).get("subproofs", {})
+    over = (entry or {}).get("overview", {})
+    return [(part, audience) for audience in audiences for part in parts_of(thm)
+            if not isinstance((over if part == OVERVIEW else saved.get(part, {})).get(audience), list)]
+
+
 def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
-                    should_stop=lambda: False) -> dict:
-    subproofs: dict[str, dict] = {}
-    findings: list[dict] = []
-    for sub in thm.subproofs():
-        entry: dict = {"title": ""}
-        for audience in AUDIENCES:
-            if should_stop():
-                raise Cancelled("stopped")
-            started = time.monotonic()
-            answer, found = explain_subproof(backend, thm, sub, audience, consts, should_stop)
-            report({"type": "part", "subproof": sub.id, "audience": audience,
+                    should_stop=lambda: False, audiences=AUDIENCES, entry: dict | None = None,
+                    checkpoint=lambda: None) -> dict:
+    """Write the readings of `thm` that `entry` lacks, for the readers in `audiences`, and
+    return the entry. `checkpoint` is called after every part: a run that is stopped keeps
+    what it wrote, and the next one goes on from there."""
+    entry = {} if entry is None else entry
+    entry.setdefault("subproofs", {})
+    entry.setdefault("findings", [])
+    subs = {sub.id: sub for sub in thm.subproofs()}
+    failed = {a: m for a, m in entry.pop("failed", {}).items() if a not in audiences}
+    for sub_id, audience in missing_parts(entry, thm, audiences):
+        if should_stop():
+            raise Cancelled("stopped")
+        started = time.monotonic()
+        if sub_id == OVERVIEW:
+            sentences, dropped = explain_overview(backend, thm, audience, consts, should_stop)
+            over = entry.setdefault("overview", {})
+            over["hash"] = _overview_hash(_key(backend), thm, consts)
+            over[audience] = sentences
+            over.setdefault("dropped", {})[audience] = dropped
+            checkpoint()
+            report({"type": "part", "theorem": thm.id, "subproof": OVERVIEW, "audience": audience,
                     "seconds": time.monotonic() - started})
-            entry[audience] = answer["items"]
-            entry["title"] = entry["title"] or answer["title"]
-            findings += [dict(f, subproof=sub.id, audience=audience) for f in found]
-        subproofs[sub.id] = entry
-    return {"subproofs": subproofs, "findings": findings}
+            continue
+        try:
+            answer, found = explain_subproof(backend, thm, subs[sub_id], audience, consts, should_stop)
+        except AnswerError as e:
+            # One part the model could not handle: the other parts are requests of their own.
+            failed[audience] = str(e)
+            entry["failed"] = failed
+            checkpoint()
+            continue
+        part = entry["subproofs"].setdefault(sub_id, {"title": ""})
+        part[audience] = answer["items"]
+        part["title"] = part.get("title") or answer["title"]
+        entry["findings"] += [dict(f, subproof=sub_id, audience=audience) for f in found]
+        checkpoint()
+        report({"type": "part", "theorem": thm.id, "subproof": sub_id, "audience": audience,
+                "seconds": time.monotonic() - started})
+    if failed:
+        entry["failed"] = failed
+    return entry
 
 
 def _key(backend) -> str:
@@ -1233,6 +1941,10 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     right from the lines (`_function_powers`), and a line that no saved sentence covers
     is shown as it stands (earlier versions showed only the lines about steps). Doing it
     again changes nothing."""
+    over = entry.get("overview")
+    if over is not None and (not wants_overview(thm)
+                             or over.get("hash") != _overview_hash(entry.get("key", ""), thm, consts)):
+        del entry["overview"]  # not wanted for so short a proof, or written under other instructions
     for sub in thm.subproofs():
         saved = entry["subproofs"].get(sub.id)
         if not saved:
@@ -1286,15 +1998,24 @@ def explainable(doc: Document) -> list[Theorem]:
 
 def explain_document(doc: Document, out_path: Path, backend, force: bool = False,
                      only: str | list[str] | None = None, report=print_report,
-                     should_stop=lambda: False) -> dict:
+                     should_stop=lambda: False, audiences=None) -> dict:
     """Explain every verified tactic proof in `doc`, reusing unchanged results in `out_path`.
 
-    `report` receives progress events; `should_stop` is polled between model
-    requests so a caller (the app) can cancel a run.
+    `audiences` names the readers to write for (all of them by default), in that order. A
+    saved explanation that lacks one of them is completed, not begun again, and `force`
+    rewrites only the readers named. `report` receives progress events; `should_stop` is
+    polled while the model works so a caller (the app) can cancel a run, and what was
+    written by then is kept.
     """
-    previous = {}
+    for part in {id(b): b for b in (backend, getattr(backend, "writer", None),
+                                    getattr(backend, "checker", None))}.values():
+        if hasattr(part, "should_stop"):
+            part.should_stop = should_stop  # so that it need not finish its answer first
+    audiences = tuple(a for a in (audiences or AUDIENCES) if a in AUDIENCES)
+    previous, previous_failed = {}, {}
     if out_path.exists():
-        previous = json.loads(out_path.read_text(encoding="utf-8")).get("theorems", {})
+        saved = json.loads(out_path.read_text(encoding="utf-8"))
+        previous, previous_failed = saved.get("theorems", {}), saved.get("failed", {})
 
     prepared = False
     result = {"model": backend.name, "theorems": {}, "failed": {}}
@@ -1304,28 +2025,37 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
         out_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
     todo = explainable(doc)
-
-    def keep_unreached() -> None:
-        # A run that stops early must not throw away saved work on later theorems.
-        for t in todo:
-            if t.id in previous:
-                result["theorems"].setdefault(t.id, previous[t.id])
+    # A run that stops early, however it stops, must not throw away saved work on the
+    # theorems it did not reach: they are in the result from the start.
+    for t in todo:
+        if t.id in previous:
+            result["theorems"][t.id] = previous[t.id]
 
     for index, thm in enumerate(todo, 1):
         digest = _hash(_key(backend), thm, doc.consts)
         cached = previous.get(thm.id)
         # `only`: one theorem's name, or several; an id (`t3`) names one of several of a name.
         skip = only is not None and not ({thm.name, thm.id} & ({only} if isinstance(only, str) else set(only)))
-        if cached and (skip or (cached.get("hash") == digest and not force)):
-            if cached.get("hash") == _hash(cached.get("key", ""), thm, doc.consts):
-                cached = brought_up_to_date(cached, thm, doc.consts)  # not one kept for a proof since changed
-            result["theorems"][thm.id] = cached
-            if not skip:
-                save()
-                report({"type": "theorem_done", "name": thm.name, "index": index,
-                        "total": len(todo), "flagged": len(cached["findings"]), "reused": True})
-            continue
+        if cached and cached.get("hash") == _hash(cached.get("key", ""), thm, doc.consts):
+            cached = brought_up_to_date(cached, thm, doc.consts)  # not one kept for a proof since changed
         if skip:
+            if cached:
+                result["theorems"][thm.id] = cached
+            if thm.id in previous_failed:
+                result["failed"][thm.id] = previous_failed[thm.id]
+            continue
+        entry = cached if cached and cached.get("hash") == digest else None
+        if entry is not None and force:
+            # Written again for the readers asked for; what another reader has is kept.
+            for part in [*entry["subproofs"].values(), entry.get("overview", {})]:
+                for audience in audiences:
+                    part.pop(audience, None)
+            entry["findings"] = [f for f in entry["findings"] if f.get("audience") not in audiences]
+        if entry is not None and not missing_parts(entry, thm, audiences):
+            result["theorems"][thm.id] = entry
+            save()
+            report({"type": "theorem_done", "theorem": thm.id, "name": thm.name, "index": index,
+                    "total": len(todo), "flagged": len(entry["findings"]), "reused": True})
             continue
         try:
             if not prepared:
@@ -1333,32 +2063,30 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
                 backend.prepare()
                 prepared = True
                 result["model"] = backend.name
-            report({"type": "theorem_start", "name": thm.name, "index": index,
+            report({"type": "theorem_start", "theorem": thm.id, "name": thm.name, "index": index,
                     "total": len(todo), "model": backend.name})
-            entry = explain_theorem(backend, thm, doc.consts, report, should_stop)
-        except Cancelled:
-            keep_unreached()
+            entry = {} if entry is None else entry
+            entry.update(hash=digest, key=_key(backend), model=backend.name)
+            result["theorems"][thm.id] = entry
+            # Saved after every part, so an interrupted run keeps its work.
+            explain_theorem(backend, thm, doc.consts, report, should_stop, audiences, entry, checkpoint=save)
+        except Stopped:  # between two requests (Cancelled) or in the middle of one
             save()
             raise
-        except AnswerError as e:
-            # One proof the model could not handle. Note it and go on to the next:
-            # the others are independent requests.
-            result["failed"][thm.id] = str(e)
-            save()
-            report({"type": "theorem_failed", "name": thm.name, "index": index,
-                    "total": len(todo), "error": str(e)})
-            continue
         except BackendError as e:
-            keep_unreached()
             save()
             raise ExplainError(f"{thm.name}: {e}") from e
-        entry["hash"] = digest
-        entry["key"] = _key(backend)
-        entry["model"] = backend.name
-        result["theorems"][thm.id] = entry
-        save()  # after every theorem, so an interrupted run keeps its work
-        report({"type": "theorem_done", "name": thm.name, "index": index, "total": len(todo),
-                "flagged": len(entry["findings"])})
+        if entry.get("failed"):
+            # Some part the model could not handle. Note it and go on to the next proof.
+            error = "; ".join(dict.fromkeys(entry["failed"].values()))
+            result["failed"][thm.id] = error
+            save()
+            report({"type": "theorem_failed", "theorem": thm.id, "name": thm.name, "index": index,
+                    "total": len(todo), "error": error})
+            continue
+        save()
+        report({"type": "theorem_done", "theorem": thm.id, "name": thm.name, "index": index,
+                "total": len(todo), "flagged": len(entry["findings"])})
 
     save()
     return result

@@ -15,6 +15,10 @@ this machine: Lean checks the proof and a local model (through Ollama) writes
 the prose. No account or API key is needed, and the Exact reading needs no
 model either.
 
+It is a Windows desktop program with an installer (see [Setup](#setup)); the
+same pipeline can be run from the command line. A reading can be saved as a
+PDF, a web page, LaTeX or Markdown.
+
 ## How it stays faithful to Lean
 
 Lean's kernel checks the formal proof; nothing can check English the same way.
@@ -42,6 +46,14 @@ ProofLens therefore never explains the source text directly. Instead:
    sentence which lines it restates. (Asked to explain real proofs from the
    raw trace, the model misread the structure of arguments and was wrong in
    one sentence in thirteen; see "Tried on real proofs".)
+
+   With the lines it is given, for every goal Lean has labelled (`zero`,
+   `succ`, `mp`, `inl`), which step made that goal and which goal the step
+   acted on: "`zero`, `succ`: goals made by the step `induction n with`,
+   acting on the goal `0 + n = n`". This is read off Lean's own numbering of
+   the goals before and after each step. A label alone does not say which
+   variable a case is about, and a model that guesses says "n" where the
+   split was on k.
 4. **Check every sentence** (same file), each on its own against the lines it
    restates:
    - by fixed rules, with no model involved: a line that works backwards is
@@ -52,22 +64,48 @@ ProofLens therefore never explains the source text directly. Instead:
      is not made a real number); a function that tends to infinity is not said
      to converge; an induction on a known fact is not told as an induction on
      a variable; a variable that is fixed in the lines is not given a "for
-     all"; no number appears that the sub-proof does not contain; a variable
-     Lean keeps apart (`n✝` beside `n`) is not merged; formulas are valid;
+     all", and one that an induction generalizes (`induction k generalizing
+     n`) is not called fixed; a fact a step only uses is not said to be
+     "added to the known facts"; `IsCoprime a b` is not written as
+     gcd(a, b) = 1 where the lines have no gcd; no number appears that the
+     sub-proof does not contain; a variable
+     Lean keeps apart (`n✝` beside `n`) is not merged; a goal labelled
+     `succ` is not told as "the case where n is a successor" unless the step
+     that made the goal names n (`induction n`); a number read as an integer (`↑x`)
+     is not written as a rounding; formulas are valid and will display;
      and for readers who do not know Lean: no Lean jargon or limit notation,
      no `False` for a contradiction, no `n.succ` or `xs.length`, no names of
      hypotheses (`hn`) or of goals (`inl`), no natural-number division
      written as an ordinary fraction and no natural-number square root
-     written as `√`; and for the reader learning Lean: a step is quoted as it
-     is written, and a rule of a rewrite is not called a tactic;
-   - by a second model request that is shown only the sentence and its lines
-     and reports anything the lines do not say.
+     written as `√`, no name written between its arguments as Lean writes
+     `b.gcd c`; no algebraic structure the theorem does not assume ("a ring"
+     for `AddCommMonoidWithOne`); and for the reader learning Lean: a step is
+     quoted as it is written, and a rule of a rewrite is not called a tactic;
+   - by a second model request that is shown the sentence, its lines, what
+     the lemmas named in them state, where the labelled goals of those lines
+     come from, and what Lean has on record where those lines start (the
+     known facts and the claim still to be proved). It
+     lists every separate thing the sentence states (each formula, each
+     reason, each statement of which case or which direction) and says for
+     each where it is found: in a line, among the known facts, in a lemma
+     statement, in the note on the labelled goals, or nowhere. One "nowhere" and the sentence fails. Without the
+     known facts it turned down most correct sentences that said where a
+     step happens ("in the case m < n"); given them but asked for a single
+     verdict, it let too many wrong sentences through. See "Fewer lines of
+     Lean for readers who do not know it".
+
+   Fixed code also puts Lean's notation into the ordinary one where the two
+   say exactly the same, for the two readers who do not know Lean: `n : ℕ` as
+   membership, a sum over `range n` as a sum over `i < n`, `*` as a product
+   dot, and `↑n` as `n` (but in a part where a division or a subtraction
+   rounds, every arrow stays: there they tell an exact quotient from a
+   rounded one).
 
    A sentence that fails gets one rewrite. If that fails too, the sentence is
    dropped and the exact line is shown in its place, as is any line the model
    left out. That includes the lines that state a goal, which the model is
-   allowed to leave out: a part that opens without its goal uses facts the
-   reader was never given. The same happens when the model gives no usable
+   asked to restate but may leave out: a part that opens without its goal
+   uses facts the reader was never given. The same happens when the model gives no usable
    answer at all (cut off, or not in the form asked for): the lines that
    answer was needed for are shown exactly, and the rest of the proof keeps
    its sentences.
@@ -77,10 +115,16 @@ ProofLens therefore never explains the source text directly. Instead:
    reused, a formula such as `\cos x^2` for Lean's `cos x ^ 2` is put right
    from the lines, and any line no saved sentence covers is added as it
    stands.
+
+   Each part of a proof is restated and checked for one reader at a time,
+   and saved as soon as it is done. A proof can so have one reading and not
+   yet the others, a run that is stopped keeps every part it finished, and
+   the next run writes only what is missing.
 5. **Render** (`prooflens/render.py`, `viewer.html`). One HTML page: Lean source
    on the left, explanations on the right. Clicking a sentence highlights the
    Lean it describes, and shows the exact lines it restates and the goals Lean
-   reported there.
+   reported there. **Show exact lines** puts those lines under every sentence
+   at once, so a reading can be checked against Lean's record at a glance.
 
 Only proofs Lean fully accepts are explained. Proofs with errors or `sorry` are
 shown but marked and left unexplained.
@@ -500,12 +544,13 @@ On the 24 real proofs:
   AI models of the same family as the writer here, told nothing about who
   wrote the sentences but possibly sharing its blind spots. By that measure
   and on these proofs, two wrong in 816 is about one in 400.
-- Since this was measured the Exact lines of three of the 36 proofs have
-  changed (`abs_mul_le_one`, `imo1964_q1a`, `bertrand_main_inequality`: what
-  their calc links state, and a note on division). Claude's readings of
-  those three are out of date and are left out of a page until it is run on
-  them again; the local model's were written anew. Claude has not been run
-  on the second set of proofs at all.
+- Since this was measured, what the writer and the reviewer are told has
+  changed (see "Fewer lines of Lean for readers who do not know it"), and
+  the Exact lines of three of the 36 proofs with it. Every reading Claude
+  wrote is so out of date: it is left out of a page until Claude is run
+  again, and the figures in this comparison are for the instructions as
+  they then were. The local model's readings were written anew. Claude has
+  not been run on the second set of proofs at all.
 
 ### Tried on proofs it was not tuned for
 
@@ -717,6 +762,101 @@ seed, from the 1,532 that none of the rounds had taken.
   the statements of a `do` block are now kept as `;`, and an auditor who
   compared all 26 blocks of that proof with Lean's print found nothing.
 
+### Fewer lines of Lean for readers who do not know it
+
+Where a sentence fails its checks the page shows the exact line in its
+place. That is safe, and of little use to a reader who does not know Lean:
+after the rounds above the mathematician's and the undergraduate's readings
+showed such a line for about one step in four. Two things caused most of
+them. The reviewer saw only the lines a sentence restates, so it turned down
+correct sentences that said where a step happens ("in the case m < n"). And
+the writer could not say what a case is about, because Lean's label for a
+goal (`succ`, `inl`) does not say it, so it guessed or was told not to.
+
+Three changes were made, described in "How it stays faithful to Lean": the
+sheet says which step made each labelled goal and from what goal; the
+reviewer is given that and the facts Lean has on record where the lines
+start, and must say for every separate claim of a sentence where it is
+found; and fixed code puts Lean's notation into the ordinary one where the
+two say exactly the same. All 49 proofs (the 12 samples and both sets of
+real proofs) were then explained again and audited blind, twice:
+
+| | Exact lines shown: mathematician | learning Lean | undergraduate | Sentences | Wrong |
+|---|---|---|---|---|---|
+| Before | 112 (24%) | 40 (8%) | 107 (22%) | 1,161 | see below |
+| Reviewer given the known facts, asked for one verdict | 44 (10%) | 26 (5%) | 25 (5%) | 1,321 | 23 (1.7%) |
+| Reviewer asked claim by claim, and told where labelled goals come from | 88 (19%) | 20 (4%) | 76 (16%) | 1,220 | 16 (1.3%) |
+
+- The loose reviewer of the second row removed most exact lines and let
+  wrong sentences through with them: 11 in 670 on the first set, where the
+  audit before had found 3 in 586. The strict one of the third row is what
+  ProofLens now uses. It gives back about half of what the loose one gained
+  and is wrong less often.
+- By set, as it now stands: the samples 189 sentences, none wrong; the
+  first set of real proofs 618, 9 wrong (1.5%); the second set 413, 7 wrong
+  (1.7%). Imprecise sentences on the first set went from 89 to 49, mostly
+  Lean notation that is no longer shown.
+- Where the wrong sentences came from was checked one by one against the
+  readings before this round. Of the 16, 13 stand where the earlier reading
+  had a correct, more cautious sentence, and only 2 where it showed an exact
+  line. So the errors did not come in through the places the exact lines
+  left: they came with the freer wording the writer is now allowed (a case
+  told by what it is about, a lemma told by what it says).
+- The first set's earlier figure, 3 in 586, was reached after several rounds
+  of rules written against those very sentences. Explained anew under new
+  instructions, the same proofs came out at 9 in 618, the level of the
+  second set. That is the fairer figure for this model and design: between
+  one and two sentences in a hundred, on proofs of either set.
+- Four kinds of error in that audit were ones a fixed rule can catch, and
+  now does: a fact a step only uses told as "added to the known facts", an
+  induction that generalizes a variable told as one "for a fixed n",
+  `IsCoprime` written as gcd = 1, and a changed fact told as the claim being
+  replaced. Run over all 1,220 saved sentences, the four rules reject the 5
+  sentences the auditors had marked wrong for these reasons and no other.
+  The four proofs those sentences are in were explained again and audited
+  again: 140 sentences, 1 wrong, where the same four proofs had 6 wrong in
+  145. None of the six came back. The one is new, in another sentence (a
+  product taken over the set `t'` where the goal has `t`), and 5 more steps
+  of these proofs are shown as exact lines (28 against 23). With those four
+  proofs as they now stand the 49 proofs have 11 sentences marked wrong in
+  1,215; but that is a figure for sentences the rules were written
+  against, and the 16 in 1,220 is the one to go by.
+- What the reviewer still misses are reasons a sentence makes up: why a
+  one-line `exact` term proves its goal, or a "since A, B" between two facts
+  the proof does not connect. No rule tried so far catches those without
+  turning down good sentences as well.
+
+**Time.** One part of a proof, for one reader, takes the local model about
+23 seconds (a request to write, then one to check each sentence), much the
+same for each of the three readers: 121 minutes for the 49 proofs, or two
+and a half minutes a proof. Nothing in a part depends on another reader's
+part, so the parts are now written one reader at a time and each is saved
+as it is done. One reading of a proof is there in about 50 seconds, and the
+app writes only the reading in view unless asked for all three (see "The
+desktop app").
+
+Where that time goes, measured with `tools/timing.py` for the mathematician's
+reading:
+
+| | five sample proofs | one proof of 83 steps in 16 parts |
+|---|---|---|
+| Writing and repairing | 46 s | 128 s |
+| Checking each sentence | 71 s | 251 s |
+| Rewriting what failed | 13 s | 74 s |
+| All of it | 129 s | 457 s |
+| ProofLens's own code | 0.1 s | 0.5 s |
+
+More than half is the check, which is what the accuracy rests on, so it was
+left as it is. What was cut is waste: about one answer in fifty used to fall
+into repeating itself (`\textstyle \textstyle …`) until it hit the length
+limit, and was then asked for again with the model loaded anew. The cause was
+the grammar (see [What the pipeline adds to the
+model](#what-the-pipeline-adds-to-the-model)); it is gone, and an answer that
+repeats itself is now ended within a few seconds. The long proof took 576
+seconds before and 457 after, a small one that had looped on one part went
+from minutes to 28 seconds, and proofs where nothing had looped take as long
+as they did. Each is one run of a model whose speed varies a little.
+
 So the honest figures are these. Four times the Exact reading had false
 lines on proofs of kinds its rules had not met: 2 in 244, then 3 in 373, 18
 in 502 and 5 in 683, each time from a few general faults (a keyword, a step
@@ -724,31 +864,251 @@ on several goals, a whole mode of Lean, a fix that overreached), and none
 after those were fixed. The fifth time, on proofs drawn at random, no step
 was told wrongly in 411 lines and one proof had its formulas misquoted.
 Every kind of tactic step in these 51 files has been read by an auditor in
-at least one proof. Other files will have other kinds. The local
-model was wrong in about one sentence in 50 on proofs it had not been tuned
-for, three times its rate on the first set, and rules did not bring that
-down: each run trades the errors a rule removes for new ones elsewhere.
+at least one proof. Other files will have other kinds.
 
-So for real proofs with the local model, as things stand: on the proofs the
-rules were written against, about one model-written sentence in 150 to 200
-was found wrong in the latest audits, against one in 27 in the first run; on
-other proofs, about one in 50. Nothing on the page marks which. With this
+The local model's sentences, in the latest audit of all 49 proofs: 16 wrong
+in 1,220. None of them is in the 12 sample proofs; on the real proofs it is
+9 in 618 for the first set and 7 in 413 for the second, against one in 27
+in the first run of all. The lower figure once given for the first set (one
+in 150 to 200) held for readings that several rounds of rules had been
+fitted to. Written anew under new instructions those proofs came out like
+the others, and each round has shown the same: a rule removes the errors it
+was written for, and a new run makes a few new ones elsewhere.
+
+So for real proofs with the local model, as things stand: expect between one
+and two model-written sentences in a hundred to be wrong, and about one step
+in six of the mathematician's and the undergraduate's reading (one in 25
+for the reader learning Lean) to be shown as Lean's exact line because no
+sentence for it passed. (In the latest run fewer steps needed that; see
+below.) Nothing on the page marks which sentence is the wrong one. With this
 model and this design that looks like the level to expect, not one more fix
-away from zero. Take it as the result of audits by AI models that do not
-always agree, on a model whose output varies. Read the three
-model-written readings as a guide to what a proof is doing, click a sentence
-to see the exact lines it stands for, and rely on the Exact reading (and the
-goals under each step) for what the proof actually does.
+away from zero. Take it as the result of audits by
+AI models that do not always agree, on a model whose output varies: when the
+mathematician's reading of the second set was audited once more, unchanged,
+for the comparison under [Where ProofLens stands](#where-prooflens-stands),
+the auditors marked 3 of its 118 sentences wrong, two of which had passed
+before. The same reading written anew, twice, under the next round's rules
+had 5 marked in 134 and 2 in 133: 7 in 267, or 2.6%, one of them beyond
+doubt. That is the same rate; what improved is that Lean's exact line had to
+stand in 46 times and not 68. The summaries above longer proofs are less reliable than this (see
+[The proof in short](#the-proof-in-short)). Read
+the three model-written readings as a guide to what a proof is doing, turn
+on **Show exact lines** (or click a sentence) to see the lines it stands
+for, and rely on the Exact reading (and the goals under each step) for what
+the proof actually does.
+
+### The proof in short
+
+A reading that goes step by step does not say how the proof as a whole
+goes. Two things above each proof do.
+
+**A line counted from Lean's record**, with no model involved: "8 steps in 2
+parts · 4 steps are found by an automatic tactic · names 1 library lemma:
+`le_or_gt`". Every proof has it.
+
+**In short**: two to four sentences by the model on the route the proof
+takes, for a proof of six steps or more (24 of the 49 proofs here; a shorter
+proof's summary only said the proof twice). It is made the way the step
+sentences are, and held to the same check. The model is shown the Exact
+reading of the proof's top level and must cite, for each sentence, the lines
+it is read off; it may leave steps out but may add nothing, name no method
+the lines do not name, and must give cases as the line lists them. Each
+sentence then goes to the fixed rules and to the reviewer, gets one rewrite
+if it fails, and is **left out** if it fails again: there is no exact line
+to put in the place of a summary. Where that happened the page says so
+under the summary, since what is left can read oddly without it.
+
+It was audited blind like everything else (`build/audit17/results.txt`), and
+it is the least reliable text ProofLens shows:
+
+| | Sentences kept | Dropped by the check | Wrong, per the auditors |
+|---|---|---|---|
+| First set and samples (15 proofs) | 95 | 33 | 3 |
+| Second set (9 proofs) | 57 | 17 | 3 |
+| All | 152 | 50 | 6 (3.9%) |
+
+The six sit in 4 of the 24 proofs. A wrong formula in the
+summary (the second case of `imo2001_q6` given with the first case's
+divisor, for two readers; a premise of the last step of `imo1977_q6`
+misquoted), cases named by the wrong thing (once), and an interpretation the
+lines do not carry: `x` and `y` "monotone in opposite directions" where both
+are antitone, for two readers, while the third reader's summary has it
+right. The reviewer passed all six. The auditors' other common remark was
+about summaries that stop early or lean on a sentence that was dropped.
+
+A rule was tried for the first kind (a relation stated in a sentence must
+stand in the lines with the same two sides) and not kept: it caught two of
+the three, and would have rejected 26 of the 152 summary sentences and 226
+of the 1,215 step sentences, nearly all of them correct
+(`build/round17/dry_formula.py`).
+
+**A second round on the same errors** (`build/round18/results.txt`). First,
+were those sentences wrong? Five judges, each on their own, read the nine
+sentences marked in the two audits of that round (six summary sentences and
+three step sentences) mixed with nine unmarked ones, without being told
+which was which. All five called six of the nine wrong, three of the five
+called two more wrong, and none called the ninth wrong, only imprecise. The
+nine unmarked ones were passed by all five. So the audits find what is
+there, and about a third of what they mark is a matter of how strictly one
+reads.
+
+Then the causes: the meaning of words such as `Monovary` is now given to the
+model with the lines, and fixed rules turn down the divisor of one case
+stated in the other, "opposite directions" for `Monovary`, and "it suffices
+to prove B, which follows". All summaries were written anew under them and
+audited, and the old ones were read again under the same instructions, which
+this time asked for doubtful cases as well:
+
+| Summary sentences | Kept | Marked wrong | of these, beyond doubt |
+|---|---|---|---|
+| Before | 152 | 12 (8%) | 5 (3%) |
+| After | 144 | 13 (9%) | 6 (4%) |
+
+**No better.** The errors the rules were written for went, all but one that
+slipped past inside a quotation of Lean code. One that no rule covers
+(`f n' < f (n'+1)` where the step has `f n' < n'+1`) came back word for
+word. And new ones took the place of the rest: a reason given for the step
+after the one it belongs to, a hypothesis said to be "established". Three
+more rules were added after that audit (a
+fact quoted as Lean code under its name must be that fact; a one-way step is
+not an equivalence; a summary may not "begin by showing" the theorem
+itself). Among all saved sentences each objects only to marked ones, but
+what they change has not been audited. About one summary sentence in 12
+marked wrong, one in 25 beyond doubt, is the figure to go by.
+
+So the summary is shown closed, under the heading "In short · the model's
+summary of the whole proof, less reliable than the steps below", and opens
+with a click; the page's note on what to trust gives the figure. Read it to
+find your way into a long proof, and check it against the steps before
+relying on it. Writing it costs about 20 seconds per proof and reader with
+the local model. It is saved under its own hash, so adding it did not cause
+any reading to be written again.
+
+## Where ProofLens stands
+
+Other programs that put Lean proofs into words, as their own pages and
+papers describe them (looked up in December 2026; none of them was run here):
+
+| Program | What it reads | Who writes the text | How the text is checked | Published figures |
+|---|---|---|---|---|
+| Miller and Massot's informalizer (talks, 2023 to 2025) | Lean's elaborated proof, proof terms included | fixed rules, no model | by construction | none; the program is not public |
+| Hattori, Matsuzaki and Fujiwara (INLG 2025) | each tactic with the goals before and after | templates per tactic, then GPT-4.1-mini | not checked by the program | 1,242 steps of 38 proofs scored by one rater, an author, not blind: 89% correct, 5% misinformation; 53% correct without the templates |
+| `lean-explain` (2026) | the goal before each tactic | any hosted or local model | each step must cite source lines; leaked Lean names cause one repair; optional review pass | a model as judge, on 15 statements |
+| `lean_proof_explainer` (2026) | goals before and after | a model | a second model rebuilds the proof from the explanation and Lean compiles that | none yet |
+| LeanExplain (VS Code, 2026) | the proof state in the editor | a hosted model | not checked | none |
+| Herald, FormL4, TheoremLlama (2024, 2025) | Mathlib proofs, to make training data | a model | FormL4: 60 samples checked by hand, 72% right | as stated |
+| Informath (2026) | Lean, Agda and Rocq through Dedukti | grammars, no model | by construction | statements and definitions; proofs not yet |
+| **ProofLens** | every tactic with all goals before and after, the lemmas used, and what Lean elaborated where the notation hides it | fixed rules for the Exact reading; a local model restates it for three readers | every sentence against the exact lines it cites, by fixed rules and by a second model pass; a sentence that fails twice is replaced by the exact line | below |
+
+What ProofLens does that none of these describes: it keeps a complete
+reading that no model wrote, has the model restate that reading rather than
+explain the proof, checks each sentence against the very lines it claims to
+restate, and puts the exact line in place of a sentence that does not pass.
+The nearest is `lean-explain`, which checks that each step cites source
+lines and repairs leaked identifiers. None of the others says it runs on
+Windows; ProofLens is a Windows program with an installer, and by default
+nothing leaves the computer.
+
+What the others do that ProofLens does not: Miller and Massot's informalizer
+works from proof terms as well as tactics and writes fluent prose with no
+model at all, where ProofLens has no steps for a proof written as a term and
+its model-free reading is stiff; Hattori and others summarize long
+proofs recursively and compare the result with a textbook's key points;
+`lean_proof_explainer` tests an explanation by rebuilding the proof from it,
+a check of completeness that ProofLens has no equivalent of; Informath
+writes in four languages.
+
+On figures: there is no shared benchmark for the faithfulness of proofs put
+into words, so the numbers in the table are not comparable with one another
+or with ProofLens's. The closest in kind to the audits here is Hattori's
+step scoring. The audits here are stricter in one way (the auditor does not
+know what the program is or how the text was made, and reads every sentence
+against Lean's raw goals) and weaker in another: the auditors are AI models,
+not people, they do not always agree with one another, and nobody outside
+this project has repeated them.
+
+### What the pipeline adds to the model
+
+The question a table of other programs cannot answer is what ProofLens adds
+to its own model. So the same local model (`gemma4:12b`) was given the same
+thirteen proofs (the second set, of proofs ProofLens was not tuned for), with
+the Lean source alone and the instruction to explain the proof faithfully,
+step by step, for the mathematician: no record of the goals, no exact
+reading to restate, no checks (`build/round17/baseline.py`). Its 120
+sentences and the 118 of ProofLens's own mathematician reading of those
+proofs were then audited the same day, by the same kind of auditor under the
+same instructions, against Lean's raw goals. The auditors were not told
+which text came from where.
+
+| | Sentences | Wrong | |
+|---|---|---|---|
+| The model on the Lean source alone | 120 | 35 | 29% |
+| ProofLens, same model | 118 | 3 | 2.5% |
+
+Nine of the baseline's 35 are in one proof and are not the model's
+mathematics: it wrote LaTeX with single backslashes inside JSON, and the
+constrained output then turned `\in` into `\notin`, `\le` into `\neq` and
+`\sum` into `\bigcup` throughout. Leaving that proof out of both columns:
+26 wrong in 105 against 2 in 108. (ProofLens's writer worked under the same
+constraint then, and the fixed rules and the reviewer read what came out. It
+has since been cured at the source: the grammar the local model writes under
+no longer allows a lone backslash.)
+
+The rest is what one would fear from a model explaining a proof it has only
+read: for `imo1977_q6` a passage of nine sentences that keeps restarting
+the argument, denies the inequality the proof rests on and argues
+from an invented one; for `Nat.xgcdAux_P` a wrong definition of the property
+being proved, a wrong recursion and algebra that is in no step ("essentially
+unrelated to the actual proof", as the auditor put it); a `≤` link told as
+strict where equality can hold; the reason "because `d ≤ a`" given for a
+step that needs `d ≤ b`. Eight of the thirteen baseline explanations have a
+wrong sentence, and five have three or more; of ProofLens's thirteen, three
+have one each.
+
+What this costs: ProofLens shows 49 of those proofs' steps as Lean's exact
+line, where no sentence passed, and the baseline shows prose everywhere; and
+the baseline takes seconds per proof where ProofLens takes a minute or more.
+What the comparison is not: thirteen proofs, one reader, one run of a model
+whose output varies, audited by AI models. Two of ProofLens's three wrong
+sentences here had passed the audit of the round before, and both auditors
+said they could be read as merely loose; the audits do not agree with one
+another to better than that. The difference between the two columns is far
+larger than that disagreement.
 
 ## Setup
 
-1. Install Lean (the `elan` version manager), from PowerShell:
+**The desktop app.** Run `ProofLens-Setup.exe`. It installs ProofLens for you
+alone, in `%LOCALAPPDATA%\Programs\ProofLens`, with a Start-menu shortcut (and
+one on the desktop if you leave the box ticked); it needs no administrator
+rights, and ProofLens can be removed again under Settings, Apps, Installed
+apps. Removing it keeps the readings it saved. If you would rather not run an
+installer, `ProofLens-win64.zip` is the same program as a folder: unpack it
+anywhere and start `ProofLens.exe`. Both files are made by
+`packaging\build.ps1` and land in `dist\`.
+
+The first screen lists, under **On this computer**, what ProofLens needs and
+whether it is there, with a button for whatever is missing:
+
+| Needed | If it is missing |
+|---|---|
+| Lean | **Install Lean** downloads Lean's own installer (`elan`, from `elan.lean-lang.org`) and runs it for your user account. About a minute. |
+| Ollama, which runs the model | **Get Ollama** opens its download page: Ollama has its own installer, with terms of its own to accept, so that step is yours. If Ollama is installed and only not running, **Start Ollama** starts it. |
+| The model (`gemma4:12b`, about 8 GB) | **Download the model** fetches it through Ollama and shows how far it is; it can be stopped and taken up again. |
+| Mathlib (optional, several GB) | **Download Mathlib**, needed only for files that import it. |
+
+The Exact reading needs Lean alone, so ProofLens is of use before the model
+has arrived.
+
+**The command line** needs the same two things, installed by hand from
+PowerShell:
+
+1. Lean (the `elan` version manager):
 
    ```powershell
-   curl.exe -sSfL -o "$env:TEMP\elan-init.ps1" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.ps1; powershell -ExecutionPolicy Bypass -Command "& '$env:TEMP\elan-init.ps1' -NoPrompt 1"
+   curl.exe -sSfL -o "$env:TEMP\elan-init.ps1" https://elan.lean-lang.org/elan-init.ps1; powershell -ExecutionPolicy Bypass -Command "& '$env:TEMP\elan-init.ps1' -NoPrompt 1"
    ```
 
-2. Install [Ollama](https://ollama.com) and download the model (about 8 GB):
+2. [Ollama](https://ollama.com), and the model (about 8 GB):
 
    ```powershell
    ollama pull gemma4:12b
@@ -801,32 +1161,86 @@ module that does not exist, and breaking a project option.
 
 ## The desktop app
 
-`dist\ProofLens\ProofLens.exe` is a normal Windows program: open a `.lean`
-file and read the result. Lean's own steps and goals appear within seconds, and
-the explanations then arrive proof by proof.
+ProofLens is a normal Windows program: open a `.lean`
+file, or paste Lean code, and read the result. Lean's own steps and goals
+appear within seconds, and the explanations then arrive part by part, in the
+page as it stands: what you have open stays open.
 
 - **Open Lean file…** picks a file; recent files are listed on the start screen.
   `ProofLens.exe path\to\File.lean` opens one directly.
+- **Paste Lean code…** takes theorems with their proofs straight from the
+  clipboard, with no file to make first. Code that has no `import` line can
+  be given `import Mathlib` with one tick.
 - **Mathematician / Learning Lean / Undergraduate / Exact** at the top right
   switch the reading. Exact is ready as soon as Lean has checked the file.
-- **Model** lists the models Ollama has downloaded.
-- **Explain again** rewrites the explanations from scratch. Otherwise an
-  unchanged proof reuses its saved explanation, with no model needed.
-- If Lean, Ollama or the model is missing, the app says so and shows the
-  command that fixes it.
+- **The reading you are looking at is the one that gets written.** With the
+  default local model one reading of one proof takes about 50 seconds, and
+  all three take three times that, so the app writes the reading in view
+  and leaves the other two until you look at them: switch to one and it is
+  written then, for the same proofs. **Write: all three readings** goes on
+  to the other two unasked, the reading in view still first.
+- **A file with more than eight proofs is not explained whole unasked.**
+  Its Exact reading is there at once, the list at the top of the page jumps
+  to any proof, and **Explain this proof** on a proof has it explained
+  next. **Explain all** does what it says, and tells you first how long the
+  model will need. A file opened again starts from the proofs you chose
+  before.
+- The bar under the toolbar says which proof and reading is being written,
+  how many parts are left and roughly how long they will take. **Stop**
+  keeps every part written so far; **Continue** goes on from there. It
+  answers at once, also while Lean is still checking the file.
+- **Lean is asked once.** With Mathlib most of the first wait is Lean
+  loading the library (about 35 seconds for a five-line file). The result is
+  kept, so opening a file that has not changed takes a second or two. It is
+  checked anew when the file, the Lean version, Mathlib or ProofLens's
+  extractor changes, on **Explain again**, and always for a file inside a
+  Lake project, where another file may have changed.
+- Every part of a proof stands on the page, one below the other. Only the
+  raw tactics with their goals fold away, under **Lean steps**.
+- Under each proof's statement a line says what kind of proof it is, counted
+  from Lean's record with no model involved: how many steps, in how many
+  parts, how many of them automatic searches, and which lemmas it names. A
+  proof of six steps or more also gets **In short**, two to four sentences on
+  how the whole argument goes. It is closed until you click it, because it
+  is the least reliable text on the page (see
+  [The proof in short](#the-proof-in-short)).
+- **Show exact lines** puts under every sentence the lines of the Exact
+  reading it restates. **Copy this reading** copies one reading of one proof
+  as text, formulas in `$…$`, to paste into notes or a document.
+- **Export…** saves the reading in view, for every proof of the file that
+  has it, as one document: a PDF, a web page (one file, formulas typeset),
+  LaTeX or Markdown. The document says how it was made and by which model,
+  marks every line that is Lean's record standing in for a sentence that did
+  not pass its check, and ends each proof with its Lean source. The Exact
+  reading can be exported as well, and needs no model.
+- **Model** lists the models Ollama has downloaded. Choosing another does
+  not rewrite what is saved; **Explain again** (for the whole file) and
+  **Write again** (on one proof) do, for the reading in view.
+- If Lean, Ollama or the model is missing, the app says so, on the first
+  screen and above an open page, with the button that puts it in place
+  (see [Setup](#setup)).
 
-The app needs Lean and Ollama installed (see Setup); it does not bundle them.
-It keeps its settings, saved explanations and its own build of the Lean
+The app does not carry Lean, Ollama or the model inside it: they are large,
+they have their own installers and updates, and the app fetches or points to
+each. It keeps its settings, saved explanations and its own build of the Lean
 extractor in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
 talks only to Lean and to Ollama on this computer, and works offline.
 
-To rebuild the exe after changing the code:
+A PDF is printed by Edge or Chrome, whichever is installed, without opening
+a window; on a computer with neither, export the web page and print that.
+The LaTeX file is written for pdfLaTeX with `amsmath`, `amssymb` and `alltt`.
+
+To rebuild the app, its zip and the installer after changing the code:
 
 ```powershell
 .\packaging\build.ps1
 ```
 
-The whole `dist\ProofLens` folder is the app; move or copy it as one piece.
+This writes `dist\ProofLens\` (the app as a folder; move or copy it as one
+piece), `dist\ProofLens-win64.zip` (the same, zipped) and
+`dist\ProofLens-Setup.exe` (the installer, which carries the zip). The
+installer is `packaging\setup_app.py`: a small program of our own, so that
+building it needs nothing beyond what builds the app.
 To run the app from source instead: `.venv\Scripts\python -m prooflens.app`.
 
 ## The command line
@@ -848,9 +1262,16 @@ commands:
 | `show FILE` | print each sub-proof exactly as the model is shown it |
 | `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem) |
 | `render FILE` | only rebuild the page |
+| `export FILE --as pdf` | save one reading as a document: `pdf`, `html`, `tex` or `md`. `--reader` picks the reading (`exact` needs no model), `-o` the file |
 
-Explanations are cached per theorem, so re-running only redoes proofs whose
-trace, model or prompts changed.
+`--reader mathematician`, `--reader lean_learner` or `--reader undergraduate`
+(with `run` or `explain`) writes only that reading, in a third of the time;
+it can be given more than once, and a later run adds the readings a page
+does not have yet without writing the others again.
+
+Explanations are cached per theorem and per reader, and saved after every
+part, so re-running only writes what is missing or whose trace, model or
+prompts changed.
 
 ### Choosing the model
 
@@ -908,8 +1329,11 @@ real traces (the two sample files, one proof from Mathlib's Archive, and
 `tests/fixtures/Patterns.lean`, twenty-five small proofs with the steps that
 were read wrongly or loosely on the later sets of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
-the audit rules, the app's job runner and its local server against scripted
-stand-ins. The Claude backend is tested against a stand-in for the API, so no
+the audit rules, the overview, the app's job runner and its local server
+against scripted stand-ins; the exported documents, the model download
+(against a stand-in for Ollama) and the installer (into a temporary folder,
+with a made-up program) are checked as well. One test prints a PDF with the
+browser and is skipped where neither Edge nor Chrome is installed. The Claude backend is tested against a stand-in for the API, so no
 key is needed; four of those tests are skipped where the `anthropic` package
 is not installed.
 
@@ -939,3 +1363,29 @@ in `build/fresh/`.
   justified by a bare lemma name is shown as the author wrote it.
 - Automation (`simp`, `omega`, ...) is described by what it proved, not how:
   Lean does not record its internal reasoning in a readable form.
+- The app's own window has been driven through whole sessions, by an AI
+  model on one computer: the first screen, Start Ollama, a file opened
+  through the dialog, code pasted, Stop while Lean checks and while the
+  model writes, all the readings, a sentence clicked, the four kinds of
+  document saved through the dialog, the window closed and opened again. The
+  layout was looked at at 100%, 150% and 200%. No person who had not seen it
+  before has been watched using it.
+- Windows only. The installer has been run without its window, into a
+  folder of its own, and the installed copy then used through the app's local
+  interface (a file opened, the four kinds of document exported, code
+  pasted); its window, its shortcuts and its uninstaller are covered by
+  tests that build them out of sight in temporary folders. Clicking through
+  the installer by hand, the Start-menu entry and the entry under Installed
+  apps have not been tried: the tools this was built with cannot see them.
+  The installer is not signed, so Windows will ask before running it.
+- **Install Lean** in the app was tried against a folder set aside for it
+  (Lean's installer ran in 12 seconds and the tools were there afterwards),
+  not on a computer that had no Lean. **Start Ollama** was tried on this
+  computer; **Get Ollama** only opens a web page.
+- The exported LaTeX has not been compiled: no TeX is installed where
+  ProofLens was developed. The LaTeX of all 49 proofs, in two readings, was
+  checked for what can be checked by reading it (braces and environments
+  balance, every `$` has its partner, no symbol of Lean's is left outside
+  the table that typesets it). A symbol the table does not know is printed
+  as its code point in angle brackets, never dropped.
+- The model writes in English only.

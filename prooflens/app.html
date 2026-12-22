@@ -6,6 +6,7 @@
 <title>ProofLens</title>
 <style>
 :root {
+  color-scheme: light dark; /* scrollbars, lists and checkboxes follow the theme too */
   --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f23; --muted: #6a6f78; --line: #dedbd2;
   --code-bg: #f1efe8; --accent: #2f5fd0; --accent-ink: #ffffff; --accent-soft: #dfe8fb;
   --ok: #1d7a46; --warn: #9a5b00; --warn-bg: #fdeec9; --bad: #a6262b; --bad-bg: #fbe0e0;
@@ -35,6 +36,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
        background: var(--panel); border-bottom: 1px solid var(--line); }
 .bar .file { min-width: 0; flex: 1 1 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .bar .file b { color: var(--ink); font-weight: 600; }
+.bar #model { max-width: 190px; text-overflow: ellipsis; }
 .bar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 
 .notice { padding: 9px 14px; border-bottom: 1px solid var(--line); }
@@ -43,6 +45,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .notice code { display: block; margin-top: 4px; padding: 6px 8px; background: var(--panel); color: var(--ink);
                border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
 .progress { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.progress #message { flex: 1; min-width: 0; }
 .track { flex: 0 0 180px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .track i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .track.busy i { width: 35%; animation: slide 1.2s ease-in-out infinite alternate; }
@@ -63,34 +66,73 @@ iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
 .recent b { font-weight: 600; }
 .recent span { color: var(--muted); margin-left: 8px; font-size: 12.5px; overflow-wrap: anywhere; }
 .hint { color: var(--bad); min-height: 1.5em; margin: 4px 0 0; font-size: 13px; }
+.notice button { margin-left: 10px; }
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink);
+         padding: 18px 20px; width: min(760px, 92vw); }
+dialog::backdrop { background: rgba(0, 0, 0, .35); }
+dialog h2 { font-size: 17px; margin: 0 0 6px; }
+dialog p { color: var(--muted); margin: 0 0 10px; }
+dialog textarea { width: 100%; height: min(46vh, 420px); resize: vertical; font: 13px/1.5 var(--mono); padding: 10px;
+                  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+dialog .foot { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
+dialog .foot label { color: var(--muted); display: inline-flex; gap: 6px; align-items: center; margin-right: auto; }
+dialog .fields { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 12px 0 4px; }
+dialog .fields label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+dialog.small { width: min(520px, 92vw); }
+/* What the app needs on this computer, each with a button that puts it in place. */
+.setup { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.setup li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 9px 12px; }
+.setup li + li { border-top: 1px solid var(--line); }
+.setup .mark { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line);
+               display: inline-flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; }
+.setup li.ok .mark { border-color: var(--ok); background: var(--ok); color: var(--panel); }
+.setup li.missing .mark { border-color: var(--warn); }
+.setup li.busy .mark { border-color: var(--accent); animation: pulse 1.1s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .setup li.busy .mark { animation: none; } }
+.setup .what { flex: 1 1 260px; min-width: 0; }
+.setup .what small { display: block; color: var(--muted); font-size: 12.5px; }
+.setup .what small.bad { color: var(--bad); }
+.notice.ok { background: var(--accent-soft); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <div class="bar">
   <button class="primary" id="open">Open Lean file…</button>
+  <button id="paste" title="Explain Lean code without saving it as a file first">Paste Lean code…</button>
   <span class="file" id="file"></span>
+  <label title="The reading you are looking at is always written first. Writing only that one takes a third of the time.">Write
+    <select id="readers">
+      <option value="one">the reading in view</option>
+      <option value="all">all three readings</option>
+    </select></label>
   <label>Model <select id="model"></select></label>
-  <button id="again" title="Write the explanations again from scratch">Explain again</button>
-  <button id="stop" hidden>Stop</button>
+  <button id="all" hidden></button>
+  <button id="again" title="Have the model write the explanations of these proofs anew">Explain again</button>
+  <button id="export" title="One reading of this file as a PDF, a web page, LaTeX or Markdown" disabled>Export…</button>
 </div>
 <div id="notices"></div>
 <div class="progress" id="progress" hidden>
   <div class="track" id="track"><i></i></div><span id="message"></span>
+  <button id="stop">Stop</button>
 </div>
 <main>
   <section class="welcome" id="welcome">
     <h1>ProofLens</h1>
-    <p>Open a Lean 4 file. Lean checks every proof, then each one is explained three ways:
-      for a mathematician, for someone learning Lean, and for an undergraduate.
+    <p>Open a Lean 4 file, or paste Lean code. Lean checks every proof, then each one is explained
+      for the reader you choose: a mathematician, someone learning Lean, or an undergraduate.
       Every sentence stays linked to the Lean steps and goals it describes.
       A fourth reading, <b>Exact</b>, is built from Lean's goals alone, with no AI model.</p>
     <button class="primary" id="open2">Open Lean file…</button>
+    <button id="paste2">Paste Lean code…</button>
     <div class="row">
       <input type="text" id="path" placeholder="…or paste the full path of a .lean file" spellcheck="false">
       <button id="go">Open</button>
     </div>
     <p class="hint" id="hint"></p>
+    <h2>On this computer</h2>
+    <ul class="setup" id="setup"></ul>
     <div id="recentBox" hidden>
       <h2>Recent files</h2>
       <ul class="recent" id="recent"></ul>
@@ -98,11 +140,48 @@ iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
   </section>
   <iframe id="view" title="Explained proofs" hidden></iframe>
 </main>
+<dialog id="pasteBox">
+  <h2>Paste Lean code</h2>
+  <p>Whole theorems with their proofs, as they would stand in a <code>.lean</code> file, with the
+    <code>import</code> lines they need.</p>
+  <textarea id="pasteText" spellcheck="false" placeholder="theorem two_add (n : Nat) : 2 + n = n + 2 := by&#10;  omega"></textarea>
+  <p class="hint" id="pasteHint"></p>
+  <div class="foot">
+    <label id="pasteLib"><input type="checkbox" id="pasteImport"> It uses Mathlib: put <code>import Mathlib</code> on top if the code has no import</label>
+    <button id="pasteCancel">Cancel</button>
+    <button class="primary" id="pasteGo">Explain</button>
+  </div>
+</dialog>
+<dialog id="exportBox" class="small">
+  <h2>Export a reading</h2>
+  <p>One reading of this file's proofs as a document to keep or pass on. It says at its head how it
+    was made, and a line shown from Lean's record stays marked as one.</p>
+  <div class="fields">
+    <label>Reading <select id="exportReader">
+      <option value="mathematician">Mathematician</option>
+      <option value="lean_learner">Learning Lean</option>
+      <option value="undergraduate">Undergraduate</option>
+      <option value="exact">Exact (no model)</option>
+    </select></label>
+    <label>Format <select id="exportFormat">
+      <option value="pdf">PDF</option>
+      <option value="html">Web page (.html)</option>
+      <option value="tex">LaTeX (.tex)</option>
+      <option value="md">Markdown (.md)</option>
+    </select></label>
+  </div>
+  <p class="hint" id="exportHint"></p>
+  <div class="foot">
+    <label id="exportDone"></label>
+    <button id="exportShow" hidden>Show in folder</button>
+    <button id="exportCancel">Close</button>
+    <button class="primary" id="exportGo">Export…</button>
+  </div>
+</dialog>
 
 <script>
 const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
-const INSTALL_LEAN = 'curl.exe -sSfL -o "$env:TEMP\\elan-init.ps1" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.ps1; powershell -ExecutionPolicy Bypass -Command "& \'$env:TEMP\\elan-init.ps1\' -NoPrompt 1"';
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -117,19 +196,34 @@ async function api(path, body) {
 
 let state = null;      // last status from the server
 let shownVersion = -1; // which version of the page the frame shows
+let shownGeneration = -1; // ... and of which check of the file by Lean
+let messageShown = '', messageSince = 0; // what the progress line says, and since when
 let localError = '';   // a problem with the last thing the user tried
 
 const baseName = p => p.split(/[\\/]/).pop();
+// The reading the page last showed: it is the one written first.
+const readerInView = () => { try { return localStorage.getItem('prooflens-aud'); } catch (e) { return null; } };
+const minutes = seconds => seconds < 90 ? 'about a minute' : 'about ' + Math.round(seconds / 60) + ' minutes';
 
-async function openPath(path, force) {
+// Any request to the app: a refusal is shown, and the screen brought up to date.
+async function ask(path, body) {
   localError = '';
   try {
-    await api('/api/open', {path, force: !!force});
+    await api(path, body);
   } catch (e) {
     localError = e.message;
   }
   await refresh();
 }
+const openPath = (path, force) => ask('/api/open', {path, force: !!force, reader: readerInView()});
+
+// The page inside the frame asks for things: the reading it now shows, a proof to explain.
+window.addEventListener('message', e => {
+  const msg = e.data;
+  if (e.origin !== location.origin || !msg || msg.prooflens !== true || e.source !== $('view').contentWindow) return;
+  if (msg.type === 'reader') ask('/api/reader', {reader: String(msg.reader)});
+  if (msg.type === 'explain') ask('/api/explain', {ids: [String(msg.id)], again: !!msg.again, reader: String(msg.reader)});
+});
 
 async function pick() {
   localError = '';
@@ -155,8 +249,82 @@ function notice(kind, text, command) {
   return box;
 }
 
-function showPage(version) {
+// What ProofLens needs on this computer, and how each piece is put in place from here.
+function setupItems() {
+  const {checks, settings, setup} = state;
+  const running = what => setup.state === 'running' && setup.what === what;
+  const failed = what => setup.state === 'error' && setup.what === what ? setup.message : '';
+  const item = (key, ok, need, text, note, action) => ({
+    key, need, text, action: ok ? null : action,
+    state: ok ? 'ok' : running(key) ? 'busy' : 'missing',
+    note: running(key) ? setup.message : ok ? '' : note, error: ok ? '' : failed(key)});
+  const mathlibBusy = state.job.state === 'running' && /^(Mathlib:|Starting the Mathlib)/.test(state.job.message) && !state.job.proofs;
+  const items = [
+    item('lean', checks.lean, true,
+      checks.lean ? 'Lean is installed.' : 'Lean is not installed. ProofLens needs it to check proofs.',
+      'Lean\'s own installer is fetched from lean-lang.org and run. It takes about a minute and asks nothing.',
+      ['Install Lean', () => ask('/api/setup', {what: 'lean'})]),
+    checks.ollamaInstalled
+      ? item('ollama', checks.ollama, true,
+          checks.ollama ? 'Ollama is running.' : 'Ollama is installed but not running, so explanations cannot be written.',
+          'Lean\'s own steps and the Exact reading are shown either way.',
+          ['Start Ollama', () => ask('/api/setup', {what: 'ollama'})])
+      : item('ollama', false, true,
+          'Ollama is not installed. It runs the model that writes the explanations, on this computer.',
+          'Its download page opens in your browser. Install it; this line turns green by itself. ' +
+          'Lean\'s own steps and the Exact reading are shown either way.',
+          ['Get Ollama', () => ask('/api/setup', {what: 'ollama-page'})]),
+  ];
+  if (checks.ollama) items.push(item('model', checks.modelReady, true,
+    checks.modelReady ? 'The model ' + settings.model + ' is downloaded.'
+      : 'The model ' + settings.model + ' has not been downloaded.',
+    'A download of several gigabytes, done once. Or choose another model above.',
+    ['Download the model', () => ask('/api/setup', {what: 'model'})]));
+  const mathlib = item('mathlib', checks.mathlib, false,
+    checks.mathlib ? 'Mathlib is downloaded.' : 'Mathlib is not downloaded. Only files that import Mathlib need it.',
+    'A download of several gigabytes, done once and kept for every later file.',
+    checks.lean ? ['Download Mathlib', () => api('/api/download-mathlib', {}).then(refresh)] : null);
+  if (mathlibBusy) Object.assign(mathlib, {state: 'busy', note: state.job.message});
+  items.push(mathlib);
+  return items;
+}
+function setupButton(n) {
+  const btn = document.createElement('button');
+  btn.textContent = n.action[0];
+  btn.disabled = state.setup.state === 'running' || state.job.state === 'running';
+  btn.addEventListener('click', () => { btn.disabled = true; n.action[1](); });
+  return btn;
+}
+function setupRow(n) {
+  const li = document.createElement('li');
+  li.className = n.state;
+  const mark = document.createElement('span');
+  mark.className = 'mark';
+  mark.textContent = n.state === 'ok' ? '✓' : '';
+  const what = document.createElement('span');
+  what.className = 'what';
+  what.textContent = n.text;
+  if (n.error || n.note) {
+    const small = document.createElement('small');
+    small.textContent = n.error || n.note;
+    if (n.error) small.className = 'bad';
+    what.appendChild(small);
+  }
+  li.append(mark, what);
+  if (n.action && n.state !== 'busy') li.appendChild(setupButton(n));
+  return li;
+}
+
+async function showPage(version, generation) {
   const frame = $('view');
+  // The same file as before: the page takes in what is new and redraws only the proofs
+  // that changed, so whatever the reader has open stays as it is.
+  if (generation === shownGeneration) {
+    try {
+      if (frame.contentWindow.prooflensUpdate && await frame.contentWindow.prooflensUpdate(version)) return;
+    } catch (e) {}
+  }
+  shownGeneration = generation;
   // Keep the reader's place when the page is refreshed with a new explanation.
   let place = null;
   try {
@@ -188,16 +356,26 @@ function draw() {
     if (job.state === 'done' && job.summary) {
       const s = job.summary;
       summary = '  ·  ' + s.explained + ' of ' + s.proofs + ' proofs explained' +
-        (s.flagged ? ', ' + s.flagged + ' sentence' + (s.flagged === 1 ? '' : 's') +
-          ' replaced by Lean\'s exact line' : '');
+        (s.flagged ? ', ' + s.flagged + ' line' + (s.flagged === 1 ? '' : 's') +
+          ' shown as Lean\'s exact line' : '');
     }
     $('file').append(b, summary + '  ·  ' + job.file);
     $('file').title = job.file;
   }
+  // While Lean checks a file nothing else can be asked; while the model writes, anything can.
+  const checking = running && !job.proofs;
   $('open').disabled = $('open2').disabled = $('go').disabled = running;
-  $('again').disabled = running || !job.file;
-  $('stop').hidden = !running;
+  $('paste').disabled = $('paste2').disabled = running;
+  $('again').disabled = running || !job.file || !job.proofs || !job.proofs.wanted;
+  $('stop').disabled = job.stopping;
   $('model').disabled = running;
+  $('readers').value = settings.readers;
+  const more = job.proofs ? job.proofs.all - job.proofs.wanted : 0;
+  $('all').hidden = checking || !more;
+  if (more) {
+    $('all').textContent = 'Explain all ' + job.proofs.all + ' proofs';
+    $('all').title = 'For the reading in view: ' + minutes(job.proofs.allSeconds) + ' with this model';
+  }
   const models = checks.models.includes(settings.model) ? checks.models : [settings.model, ...checks.models];
   const wanted = models.join('|');
   if ($('model').dataset.list !== wanted) {
@@ -205,26 +383,29 @@ function draw() {
     $('model').replaceChildren(...models.map(m => {
       const o = document.createElement('option');
       o.value = m;
-      o.textContent = checks.models.includes(m) ? m : m + ' (not downloaded)';
+      // With Ollama not running nobody knows what is downloaded: say nothing then.
+      o.textContent = checks.models.includes(m) || !checks.ollama ? m : m + ' (not downloaded)';
       return o;
     }));
   }
   $('model').value = settings.model;
 
-  // Notices: what is missing, and what went wrong
+  $('export').disabled = checking || !job.proofs || !hasPage;
+
+  // What is missing on this computer: listed on the opening screen, and above an open page.
+  const needs = setupItems();
+  const rows = needs.map(setupRow);
+  const listed0 = needs.map(n => [n.key, n.state, n.text, n.note, n.error, n.action && n.action[0]].join('~')).join('|');
+  if ($('setup').dataset.drawn !== listed0) {
+    $('setup').dataset.drawn = listed0;
+    $('setup').replaceChildren(...rows);
+  }
   const notices = [];
-  if (!checks.lean) {
-    notices.push(notice('warn', 'Lean is not installed, and ProofLens needs it to check proofs. ' +
-      'Run this in PowerShell, then restart ProofLens:', INSTALL_LEAN));
-  }
-  if (!checks.ollama) {
-    notices.push(notice('warn', 'Ollama is not running, so explanations cannot be written. ' +
-      'Start the Ollama app (get it from ollama.com if it is not installed). ' +
-      'Lean\'s own steps and goals are shown either way.'));
-  } else if (!checks.modelReady) {
-    notices.push(notice('warn', 'The model "' + settings.model + '" has not been downloaded. ' +
-      'Run this in PowerShell, or choose another model:', 'ollama pull ' + settings.model));
-  }
+  if (hasPage) needs.filter(n => n.need && n.state !== 'ok').forEach(n => {
+    const box = notice(n.error ? 'bad' : 'warn', n.text + (n.state === 'busy' ? ' ' + n.note : n.error ? ' ' + n.error : ''));
+    if (n.action && n.state !== 'busy') box.appendChild(setupButton(n));
+    notices.push(box);
+  });
   if (job.state === 'needs_mathlib') {
     const box = notice('warn', job.error + ' It is a download of several gigabytes, done once and kept for every later file. ');
     const btn = document.createElement('button');
@@ -233,14 +414,42 @@ function draw() {
     box.appendChild(btn);
     notices.push(box);
   }
-  if (job.state === 'error' && job.error) notices.push(notice('bad', job.error));
-  if (job.state === 'stopped') notices.push(notice('warn', 'Stopped. Proofs explained so far are kept.'));
-  $('notices').replaceChildren(...notices);
+  // After a stop or a failure the same proofs can be taken up again; what was written is kept.
+  const resume = (box, label) => {
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.addEventListener('click', () => ask('/api/explain', {ids: []}));
+    box.appendChild(btn);
+    return box;
+  };
+  if (job.state === 'error' && job.error) {
+    const box = notice('bad', job.error);
+    notices.push(job.proofs && job.proofs.wanted ? resume(box, 'Try again') : box);
+  }
+  if (job.state === 'stopped') notices.push(resume(notice('warn', 'Stopped. What was written so far is kept.'), 'Continue'));
+  if (job.state === 'done' && job.proofs && job.proofs.all && !job.proofs.wanted) {
+    notices.push(notice('warn', 'This file has ' + job.proofs.all + ' proofs, too many to explain unasked (' +
+      minutes(job.proofs.allSeconds) + ' for one reading). Press "Explain this proof" on the ones you want, ' +
+      'or "Explain all" above. The Exact reading of every proof is ready now.'));
+  }
+  if (localError && hasPage) notices.push(notice('bad', localError));
+  // Redrawn only when something changed: a button being pressed must not be replaced under the pointer.
+  const drawn = notices.map(n => n.className + n.textContent).join('|') + state.setup.state + running;
+  if ($('notices').dataset.drawn !== drawn) {
+    $('notices').dataset.drawn = drawn;
+    $('notices').replaceChildren(...notices);
+  }
 
   // Progress
   $('progress').hidden = !running;
   if (running) {
-    $('message').textContent = job.message;
+    const parts = job.total > 0 ? '  ·  part ' + Math.min(job.done + 1, job.total) + ' of ' + job.total : '';
+    // With nothing to count, the time spent so far says that it is still going.
+    if (job.message !== messageShown) { messageShown = job.message; messageSince = Date.now(); }
+    const spent = Math.round((Date.now() - messageSince) / 1000);
+    $('message').textContent = job.stopping ? 'Stopping…' : job.message + parts +
+      (job.left ? '  ·  ' + minutes(job.left) + ' left' : '') +
+      (!job.total && spent >= 5 ? '  ·  ' + spent + ' s so far' : '');
     const known = job.total > 0 && job.done > 0;
     $('track').classList.toggle('busy', !known);
     $('track').firstElementChild.style.width = known ? (100 * job.done / job.total) + '%' : '';
@@ -251,12 +460,13 @@ function draw() {
   $('view').hidden = !hasPage;
   if (hasPage && job.version !== shownVersion) {
     shownVersion = job.version;
-    showPage(job.version);
+    showPage(job.version, job.generation);
   }
   $('hint').textContent = localError;
   $('open2').hidden = !hasDialog;
   $('recentBox').hidden = recent.length === 0;
-  $('recent').replaceChildren(...recent.map(path => {
+  const listed = recent.join('|') + running;
+  if ($('recent').dataset.drawn !== listed) $('recent').replaceChildren(...recent.map(path => {
     const li = document.createElement('li');
     const btn = document.createElement('button');
     const name = document.createElement('b');
@@ -269,6 +479,7 @@ function draw() {
     li.appendChild(btn);
     return li;
   }));
+  $('recent').dataset.drawn = listed;
 }
 
 async function refresh() {
@@ -280,7 +491,7 @@ async function refresh() {
 
 async function loop() {
   await refresh();
-  setTimeout(loop, state && state.job.state === 'running' ? 700 : 2500);
+  setTimeout(loop, state && (state.job.state === 'running' || state.setup.state === 'running') ? 700 : 2500);
 }
 
 $('open').addEventListener('click', pick);
@@ -288,8 +499,61 @@ $('open2').addEventListener('click', pick);
 $('go').addEventListener('click', () => openPath($('path').value));
 $('path').addEventListener('keydown', e => { if (e.key === 'Enter') openPath($('path').value); });
 $('again').addEventListener('click', () => state.job.file && openPath(state.job.file, true));
+$('all').addEventListener('click', () => ask('/api/explain', {ids: 'all', reader: readerInView()}));
 $('stop').addEventListener('click', () => api('/api/stop', {}).then(refresh));
 $('model').addEventListener('change', e => api('/api/settings', {model: e.target.value}).then(refresh));
+$('readers').addEventListener('change', e => api('/api/settings', {readers: e.target.value}).then(refresh));
+
+// Pasted code
+function openPaste() {
+  $('pasteHint').textContent = '';
+  $('pasteImport').checked = !!(state && state.checks.mathlib);
+  $('pasteBox').showModal();
+  $('pasteText').focus();
+}
+async function sendPaste() {
+  let text = $('pasteText').value;
+  if ($('pasteImport').checked && text.trim() && !/^\s*import\s/m.test(text)) text = 'import Mathlib\n\n' + text;
+  try {
+    await api('/api/paste', {text, reader: readerInView()});
+    $('pasteBox').close();
+  } catch (e) {
+    $('pasteHint').textContent = e.message;
+  }
+  await refresh();
+}
+// A reading as a document
+function openExport() {
+  const reader = readerInView();
+  if ([...$('exportReader').options].some(o => o.value === reader)) $('exportReader').value = reader;
+  $('exportHint').textContent = $('exportDone').textContent = '';
+  $('exportShow').hidden = true;
+  $('exportBox').showModal();
+}
+async function sendExport() {
+  $('exportHint').textContent = '';
+  $('exportDone').textContent = $('exportFormat').value === 'pdf'
+    ? 'Choose where to save it. Printing the PDF then takes a few seconds.' : 'Choose where to save it.';
+  $('exportShow').hidden = true;
+  $('exportGo').disabled = true;
+  try {
+    const {path} = await api('/api/export', {reader: $('exportReader').value, format: $('exportFormat').value});
+    $('exportDone').textContent = path ? 'Saved: ' + path : '';
+    $('exportShow').hidden = !path;
+  } catch (e) {
+    $('exportDone').textContent = '';
+    $('exportHint').textContent = e.message;
+  }
+  $('exportGo').disabled = false;
+}
+$('export').addEventListener('click', openExport);
+$('exportCancel').addEventListener('click', () => $('exportBox').close());
+$('exportGo').addEventListener('click', sendExport);
+$('exportShow').addEventListener('click', () => api('/api/reveal', {}));
+$('paste').addEventListener('click', openPaste);
+$('paste2').addEventListener('click', openPaste);
+$('pasteCancel').addEventListener('click', () => $('pasteBox').close());
+$('pasteGo').addEventListener('click', sendPaste);
 loop();
 </script>
 </body>

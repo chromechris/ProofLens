@@ -478,6 +478,8 @@ def audit_bundles(per_bundle: int = 5) -> None:
         for thm in doc.theorems:
             if (thm.id not in ids) if ids is not None else (thm.id not in saved):
                 continue
+            if tag() and thm.id not in saved:
+                continue  # a run kept beside the usual one: only what it has sentences for
             out = ["=" * 100, f"THEOREM {thm.name}   (file {name}.lean)", "LEAN SOURCE:",
                    doc.source.slice(thm.start, thm.end), ""]
             if thm.pieces:
@@ -524,7 +526,7 @@ def audit_bundles(per_bundle: int = 5) -> None:
                 for sub_id, sub in entry["subproofs"].items():
                     for aud in AUDIENCES:
                         out.append(f"  -- part {sub_id}, reader: {aud}")
-                        for item in sub[aud]:
+                        for item in sub.get(aud, []):  # a reading not written yet has nothing to audit
                             if item.get("exact"):  # a line of the Exact reading, audited above
                                 out.append(f"       (here the page shows the exact line about {item['steps'][0]})")
                                 continue

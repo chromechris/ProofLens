@@ -1318,6 +1318,21 @@ class Theorem:
     def subproofs(self) -> list[Node]:
         return [n for n in self.root.walk() if n.is_subproof] if self.root else []
 
+    def shape(self) -> dict | None:
+        """The size of the proof, counted from Lean's record: its steps (one rule of a
+        rewrite is not a step of its own), its parts, the steps that are searches by an
+        automatic tactic, and the library lemmas its steps name, in the order they come."""
+        if self.root is None:
+            return None
+        nodes = [n for n in self.root.walk() if n is not self.root]
+        lemmas = list(dict.fromkeys(l for n in nodes for l in n.lemmas))
+        return {
+            "steps": sum(1 for n in nodes if n.kind == "step" and not n.rule_of_rewrite and not n.synthetic),
+            "parts": len(self.subproofs()),
+            "searches": sum(1 for n in nodes if n.automation and n.is_leaf),
+            "lemmas": lemmas,
+        }
+
     def to_json(self) -> dict:
         return {
             "id": self.id,
@@ -1330,6 +1345,7 @@ class Theorem:
             "status": self.status,
             "pieces": self.pieces,
             "problems": self.problems,
+            "shape": self.shape(),
             "root": self.root.to_json(self.status == "verified") if self.root else None,
         }
 

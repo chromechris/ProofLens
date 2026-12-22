@@ -1,9 +1,13 @@
 """ProofLens command line.
 
   python -m prooflens run examples/Basics.lean      extract, explain, render
+  python -m prooflens run FILE.lean --reader undergraduate --only THEOREM
+                                                    one reading of one proof: the quickest way
   python -m prooflens extract FILE.lean             Lean -> build/FILE.trace.json
   python -m prooflens explain FILE.lean             trace -> build/FILE.explanations.json
   python -m prooflens render FILE.lean              trace (+ explanations) -> build/FILE.html
+  python -m prooflens export FILE.lean --as pdf     one reading as a document: pdf, html, tex or md
+                                                    (--reader exact needs no model; -o names the file)
   python -m prooflens show FILE.lean                print each part exactly as the model is shown it
   python -m prooflens setup-mathlib                 download Mathlib (once, several GB)
 
@@ -18,7 +22,8 @@ import sys
 from pathlib import Path
 
 from .backends import BackendError, make_backend
-from .explain import ExplainError, explain_document, sheet, valid_cached
+from .explain import AUDIENCES, ExplainError, explain_document, sheet, valid_cached
+from .export import FORMATS, ExportError, default_name, export
 from .extract import ExtractError, MathlibNeeded, extract, find_project, mathlib_dir, setup_mathlib
 from .model import build_document
 from .render import render
@@ -67,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="prooflens", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command",
-                        choices=["run", "extract", "explain", "render", "show", "setup-mathlib"])
+                        choices=["run", "extract", "explain", "render", "export", "show", "setup-mathlib"])
     parser.add_argument("file", type=Path, nargs="?", help="a .lean file")
     parser.add_argument("--no-explain", action="store_true", help="with 'run': skip the model")
     parser.add_argument("--force", action="store_true", help="re-explain even if nothing changed")
@@ -78,6 +83,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="have another model check the sentences, e.g. 'claude' or "
                              "'claude:claude-sonnet-5-5' beside a local model that writes them")
     parser.add_argument("--only", metavar="THEOREM", help="explain just this theorem")
+    parser.add_argument("--as", dest="kind", choices=list(FORMATS), default="pdf",
+                        help="with 'export': the format of the document (default: pdf)")
+    parser.add_argument("-o", "--output", type=Path, help="with 'export': the file to write")
+    parser.add_argument("--reader", action="append", choices=[*AUDIENCES, "exact"], metavar="READER",
+                        help="write only this reading (" + ", ".join(AUDIENCES) + "); may be given "
+                             "more than once. One reading takes a third of the time of all three, "
+                             "and the others can be added by a later run")
     parser.add_argument("--think", action="store_true",
                         help="experimental: let a local model reason before answering "
                              "(minutes per proof, and can fail on longer proofs)")
@@ -95,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.file is None:
         parser.error("this command needs a .lean file")
     paths = _paths(args.file)
+    if args.command != "export" and "exact" in (args.reader or []):
+        parser.error("the Exact reading is not written by a model: it is on every page, and 'export' can save it")
 
     try:
         if args.command in ("run", "extract"):
@@ -103,6 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         doc = _load_doc(args.file)
         if args.command in ("run", "extract"):
             _summary(doc)
+
+        if args.command == "export":
+            reader = (args.reader or [AUDIENCES[0]])[0]
+            written = export(doc, valid_cached(doc, paths["explanations"]), reader, args.kind,
+                             args.output or BUILD / default_name(doc, reader),
+                             katex_dir=Path(__file__).with_name("vendor") / "katex")
+            print(f"Wrote {written}", file=sys.stderr)
+            return 0
 
         if args.command == "show":
             for t in doc.theorems:
@@ -116,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 backend = make_backend(args.backend, args.model, think=args.think, checker=args.checker)
                 explain_document(doc, paths["explanations"], backend,
-                                 force=args.force, only=args.only)
+                                 force=args.force, only=args.only, audiences=args.reader)
             except (ExplainError, BackendError) as e:
                 if args.command == "explain":
                     raise
@@ -135,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     except MathlibNeeded as e:
         print(f"prooflens: {e}\nRun:  python -m prooflens setup-mathlib", file=sys.stderr)
         return 1
-    except (ExtractError, ExplainError, BackendError) as e:
+    except (ExtractError, ExplainError, BackendError, ExportError) as e:
         print(f"prooflens: {e}", file=sys.stderr)
         return 1
 

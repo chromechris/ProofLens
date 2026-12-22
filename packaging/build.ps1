@@ -1,4 +1,5 @@
-# Builds dist\ProofLens\ProofLens.exe. Run from anywhere:  .\packaging\build.ps1
+# Builds the app (dist\ProofLens\ProofLens.exe), the same as one zip (dist\ProofLens-win64.zip)
+# and its installer (dist\ProofLens-Setup.exe). Run from anywhere:  .\packaging\build.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -15,3 +16,12 @@ if (-not (Test-Path .venv\Scripts\python.exe)) {
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 Write-Host "Built $root\dist\ProofLens\ProofLens.exe"
+
+# The same folder as one file to pass on, and the installer that carries it.
+if (Test-Path dist\ProofLens-win64.zip) { Remove-Item dist\ProofLens-win64.zip }
+.\.venv\Scripts\python.exe -c "import shutil; shutil.make_archive('dist/ProofLens-win64', 'zip', 'dist/ProofLens')"
+if ($LASTEXITCODE -ne 0) { throw "Could not zip the app" }
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean `
+    --distpath dist --workpath build-app packaging\ProofLensSetup.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed on the installer" }
+Write-Host "Built $root\dist\ProofLens-Setup.exe"

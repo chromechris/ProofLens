@@ -20,5 +20,6 @@ a = Analysis(
     excludes=["anthropic", "pytest", "tkinter"],
 )
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ProofLens", console=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ProofLens", console=False,
+          icon=str(root / "packaging" / "ProofLens.ico"))
 coll = COLLECT(exe, a.binaries, a.datas, name="ProofLens")

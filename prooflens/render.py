@@ -43,10 +43,13 @@ KATEX_CDN = "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9"
 
 
 def render(doc: Document, explanations: dict | None, out_path: Path, pending: bool = False,
-           katex_base: str = KATEX_CDN) -> None:
+           katex_base: str = KATEX_CDN, app: dict | None = None) -> str:
     """`pending` marks a page shown while explanations are still being written.
     `katex_base` is where the page loads its maths renderer from: the public CDN for
-    a standalone file, or the app's own bundled copy."""
+    a standalone file, or the app's own bundled copy. `app` is given by the desktop app
+    alone: which readings are waiting to be written, and which one is being written now.
+    The page then offers to explain a proof, which a standalone file cannot do.
+    Returns the page's data as JSON: a page that is open takes its updates from that."""
     explanations = explanations or {}
     used = {l for t in doc.theorems if t.root for n in t.root.walk() for l in n.lemmas}
     data = {
@@ -59,6 +62,7 @@ def render(doc: Document, explanations: dict | None, out_path: Path, pending: bo
         "consts": {k: v for k, v in doc.consts.items() if k in used},
         "explanations": explanations.get("theorems", {}),
         "failed": explanations.get("failed", {}),
+        "app": app,
     }
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     html = TEMPLATE.read_text(encoding="utf-8")
@@ -66,3 +70,4 @@ def render(doc: Document, explanations: dict | None, out_path: Path, pending: bo
     html = html.replace("__TITLE__", Path(doc.file).name).replace("__DATA__", blob)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
+    return blob

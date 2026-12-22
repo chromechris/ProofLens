@@ -11,11 +11,16 @@ has to parse free-form text.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
+
+from .stopping import Stopped, when_stopped
 
 DEFAULT_BACKEND = "ollama"
 DEFAULT_OLLAMA_MODEL = "gemma4:12b"
@@ -56,6 +61,39 @@ def _ollama_host() -> str:
     return host.replace("0.0.0.0", "127.0.0.1").rstrip("/")
 
 
+# What the text fields of an answer may hold, in the spelling of JSON: any character, but a
+# backslash only as `\\` (one backslash of LaTeX) or before a quotation mark. JSON also has
+# `\t`, `\n` and the like, and a model held to valid JSON that has written one backslash
+# where two were due can only go on with one of those letters: it wants `\sum`, may not, and
+# writes `\textstyle` for ever, or `\notin` for `\in`, which is a wrong formula. After the
+# pair must come something LaTeX has a backslash before: given leave to go on otherwise, the
+# model wrote more backslashes, or `\/` for `\in`. Two pairs are LaTeX's line break, needed
+# only in a definition by cases, and there a space follows.
+PLAIN_TEXT = r'^([^"\\\x00-\x1f]|\\\\[A-Za-z {}()|#%&_$,;:!]|\\\\\\\\ [^"\\\x00-\x1f]|\\")*$'
+
+
+def whole_backslashes(schema):
+    """`schema` with every free text held to PLAIN_TEXT."""
+    if isinstance(schema, list):
+        return [whole_backslashes(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {key: whole_backslashes(value) for key, value in schema.items()}
+    if out.get("type") == "string" and "enum" not in out:
+        out["pattern"] = PLAIN_TEXT
+    return out
+
+
+def repeats_itself(text: str, longest: int = 80, least: int = 240) -> bool:
+    """Whether the end of `text` is one short piece over and over: at least six times, and
+    `least` characters of it. Spaces alone count too (a model that only indents)."""
+    for size in range(1, longest + 1):
+        span = max(6 * size, least)
+        if len(text) >= span and text[-span:-size] == text[-span + size:]:
+            return True
+    return False
+
+
 class OllamaBackend:
     def __init__(self, model: str | None = None, think: bool = False):
         self.model = model or DEFAULT_OLLAMA_MODEL
@@ -68,6 +106,63 @@ class OllamaBackend:
         self.cache_key = f"ollama/{self.model}/think={int(think)}"
         self._think: bool | None = None  # decided on first use
         self._capabilities: list[str] = []
+        # Set by whoever runs the work: asked, while the model writes, whether to give up.
+        self.should_stop = None
+
+    def _answer(self, payload: dict, timeout: float = 900) -> dict:
+        """One answer of the model, read as it is written. Writing ends early if `should_stop`
+        says so (Stopped is raised), or if the model has fallen into repeating itself (the
+        answer then counts as cut off). Closing the connection makes Ollama drop the request."""
+        where = urllib.parse.urlsplit(self.host)
+        kind = http.client.HTTPSConnection if where.scheme == "https" else http.client.HTTPConnection
+        conn = kind(where.netloc, timeout=timeout)
+        stopped = self.should_stop or (lambda: False)
+
+        def hang_up() -> None:
+            try:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+            except (OSError, AttributeError):
+                pass
+
+        content, reply, unchecked = "", {}, 0
+        try:
+            conn.connect()
+            with when_stopped(self.should_stop, hang_up):
+                conn.request("POST", where.path + "/api/chat", json.dumps({**payload, "stream": True}).encode("utf-8"),
+                             {"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    try:
+                        body = json.loads(body).get("error", body)
+                    except ValueError:
+                        pass
+                    raise BackendError(f"Ollama returned an error: {body}")
+                for line in resp:
+                    if not line.strip():
+                        continue
+                    reply = json.loads(line)
+                    if reply.get("error"):
+                        raise BackendError(f"Ollama returned an error: {reply['error']}")
+                    piece = reply.get("message", {}).get("content", "")
+                    content += piece
+                    unchecked += len(piece)
+                    if unchecked >= 200:
+                        unchecked = 0
+                        if repeats_itself(content):
+                            return {"done_reason": "length", "repeating": True, "message": {"content": content}}
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            if stopped():
+                raise Stopped() from None
+            raise BackendError(
+                f"could not reach Ollama at {self.host}. Start the Ollama app and try again.") from e
+        finally:
+            conn.close()
+        if not reply.get("done"):
+            if stopped():
+                raise Stopped()
+            raise BackendError("Ollama broke off in the middle of an answer. Try again.")
+        return {**reply, "message": {"content": content}}
 
     def _request(self, path: str, payload: dict | None = None, timeout: float = 900) -> dict:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -122,8 +217,7 @@ class OllamaBackend:
         payload = {
             "model": self.model,
             "messages": messages,
-            "format": schema,
-            "stream": False,
+            "format": whole_backslashes(schema),
             # An explanation is a few hundred tokens. The cap on the answer catches a
             # model that has fallen into repeating itself, long before the window fills.
             "options": {"temperature": 0, "num_ctx": num_ctx,
@@ -141,7 +235,15 @@ class OllamaBackend:
                 payload["think"] = bool(self._think)
         last_error = "no answer"
         for attempt in range(3):
-            reply = self._request("/api/chat", payload)
+            try:
+                reply = self._answer(payload)
+            except BackendError as e:
+                # Ollama stops a model that writes the same token over and over, and
+                # reports it as a server error. That is one answer gone wrong, not a
+                # server that cannot be used: it is treated like an answer cut off.
+                if "token repeat limit" not in str(e):
+                    raise
+                reply = {"done_reason": "length", "repeating": True}
             text = reply.get("message", {}).get("content", "")
             if reply.get("done_reason") == "length":
                 # The model ran out of room: its reasoning filled the window, or it got
@@ -150,8 +252,11 @@ class OllamaBackend:
                 # get more room, a different draw, and a penalty on repetition.
                 last_error = "the answer was cut off"
                 options = payload["options"]
-                options["num_ctx"] *= 2
-                options["num_predict"] *= 2
+                if not reply.get("repeating"):
+                    # (A larger window has the model loaded anew, which takes a while: only
+                    # where room is what was missing.)
+                    options["num_ctx"] *= 2
+                    options["num_predict"] *= 2
                 options.update(temperature=0.4, seed=attempt + 1, repeat_penalty=1.15)
                 continue
             try:

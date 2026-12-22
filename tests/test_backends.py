@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from prooflens.backends import (AnswerError, BackendError, ClaudeBackend, OllamaBackend,
-                                WithChecker, make_backend)
+from prooflens.backends import (PLAIN_TEXT, AnswerError, BackendError, ClaudeBackend, OllamaBackend,
+                                WithChecker, make_backend, repeats_itself, whole_backslashes)
 from prooflens.explain import ANSWER_SCHEMA, REVIEW_SCHEMA, explain_subproof
 from prooflens.model import build_document
 
@@ -171,3 +171,92 @@ def test_writer_writes_and_checker_checks():
     alone = Scripted("alone")
     explain_subproof(alone, thm, thm.root, "mathematician", doc.consts)
     assert (alone.writes, alone.checks) == (1, 3)
+
+
+def test_a_local_model_stuck_repeating_itself_is_asked_again_then_given_up_on():
+    class Stuck(OllamaBackend):
+        def __init__(self, good_after):
+            super().__init__("some-model")
+            self._think, self.sent, self.good_after = False, [], good_after
+
+        def _answer(self, payload, timeout=900):
+            self.sent.append(dict(payload["options"]))
+            if len(self.sent) <= self.good_after:
+                raise BackendError("Ollama returned an error: prediction aborted, token repeat limit reached")
+            return {"message": {"content": '{"ok": true}'}, "done_reason": "stop"}
+
+    once = Stuck(good_after=1)
+    assert once.complete("s", "c", [{"role": "user", "content": "q"}], {}) == {"ok": True}
+    assert once.sent[0]["temperature"] == 0 and once.sent[1]["repeat_penalty"] > 1  # the second try differs
+    always = Stuck(good_after=9)
+    with pytest.raises(AnswerError, match="cut off"):  # one answer lost, not the whole run
+        always.complete("s", "c", [{"role": "user", "content": "q"}], {})
+    assert len(always.sent) == 3
+
+    class Down(OllamaBackend):
+        def _answer(self, payload, timeout=900):
+            raise BackendError("could not reach Ollama at http://localhost:11434.")
+    down = Down("some-model")
+    down._think = False
+    with pytest.raises(BackendError, match="could not reach") as caught:
+        down.complete("s", "c", [{"role": "user", "content": "q"}], {})
+    assert not isinstance(caught.value, AnswerError)
+
+
+def test_a_text_can_only_hold_doubled_backslashes():
+    import re
+
+    ok = lambda raw: re.match(PLAIN_TEXT, raw) is not None  # noqa: E731
+    assert ok(r"$a \\le b$ and \"so\"") and ok(r"a \\\\ b") and ok("∀ x, plain")
+    for raw in (r"$2 \textstyle$", r"$x \notin A$", "a line\nbreak", 'a "quote', r"$x \\\\\\in A$",
+                r"$j \\\\/ s$", r"$j \\\\,// s$", r"$j \\/ s$"):  # what it wrote for `\in` when it might
+        assert not ok(raw), raw
+    held = whole_backslashes(ANSWER_SCHEMA)
+    assert held["properties"]["items"]["items"]["properties"]["text"]["pattern"] == PLAIN_TEXT
+    assert "pattern" not in ANSWER_SCHEMA["properties"]["title"]  # the original is left as it was
+    verdict = whole_backslashes(REVIEW_SCHEMA)["properties"]["verdict"]
+    assert "pattern" not in verdict and verdict["enum"]
+
+
+def test_endless_repetition_is_recognised_and_ordinary_text_is_not():
+    assert repeats_itself("We show that $2 " + r"\textstyle" * 40)
+    assert repeats_itself('{"title": "x",' + " " * 300)
+    assert not repeats_itself("The sum is $1 + 1 + 1 + 1 + 1 + 1$. " * 2)
+    assert not repeats_itself(r"$\begin{pmatrix} 0 & 0 & 0 \\ 0 & 0 & 0 \\ 0 & 0 & 0 \end{pmatrix}$" * 2)
+
+
+def test_an_answer_is_read_as_it_is_written_and_cut_when_it_repeats(monkeypatch):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    asked = []
+
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+            try:
+                if len(asked) == 1:
+                    for _ in range(100000):
+                        self.wfile.write(b'{"message": {"content": "over and "}}\n')
+                else:
+                    self.wfile.write(b'{"message": {"content": "{\\"ok\\": "}}\n{"message": {"content": "true}"}}\n'
+                                     b'{"message": {"content": ""}, "done": true, "done_reason": "stop"}\n')
+            except OSError:
+                pass  # the reader hung up, as it should
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OLLAMA_HOST", f"127.0.0.1:{server.server_address[1]}")
+    backend = OllamaBackend("m")
+    backend._think = False
+    assert backend.complete("s", "c", [{"role": "user", "content": "q"}], ANSWER_SCHEMA) == {"ok": True}
+    server.shutdown()
+    first, second = (a["options"] for a in asked)
+    assert second["num_ctx"] == first["num_ctx"]  # no larger window for a loop: the model stays loaded
+    assert asked[0]["stream"] is True and "pattern" in asked[0]["format"]["properties"]["title"]

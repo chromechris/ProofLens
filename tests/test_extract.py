@@ -70,13 +70,13 @@ def test_each_lean_version_gets_its_own_extractor_build(tmp_path, monkeypatch):
 
 
 class Ran:
-    """Stands in for subprocess.run: answers `lake setup-file` as told, and writes a trace
+    """Stands in for stopping.run: answers `lake setup-file` as told, and writes a trace
     for the extractor."""
 
     def __init__(self, setup=(0, '{"name": "My.File", "options": {"autoImplicit": false}}', ""), trace=None):
         self.setup, self.trace, self.commands = setup, trace or {"messages": []}, []
 
-    def __call__(self, command, **kwargs):
+    def __call__(self, command, should_stop=None, **kwargs):
         import json
         import types
         from pathlib import Path
@@ -90,9 +90,9 @@ class Ran:
 
 
 def in_project(tmp_path, monkeypatch, ran):
-    monkeypatch.setattr(extract, "build_extractor", lambda toolchain: tmp_path / "extractor.exe")
+    monkeypatch.setattr(extract, "build_extractor", lambda toolchain, should_stop=None: tmp_path / "extractor.exe")
     monkeypatch.setattr(extract, "_lake_env", lambda: ("lake", {}))
-    monkeypatch.setattr(extract.subprocess, "run", ran)
+    monkeypatch.setattr(extract.stopping, "run", ran)
     write(tmp_path / "Proj" / "lakefile.toml", 'name = "proj"\n')
     return write(tmp_path / "Proj" / "My" / "File.lean", "import My.Other\n")
 
@@ -154,3 +154,32 @@ def test_command_line_keeps_same_named_files_of_a_project_apart(tmp_path):
     two = write(tmp_path / "Proj" / "Order" / "Basic.lean", "")
     assert (output_name(one), output_name(two)) == ("Proj.Algebra.Basic", "Proj.Order.Basic")
     assert output_name(write(tmp_path / "Loose" / "Basic.lean", "")) == "Basic"  # as before
+
+
+def test_unchanged_file_is_not_checked_twice_and_a_changed_one_is(tmp_path, monkeypatch):
+    ran = Ran()
+    in_project(tmp_path, monkeypatch, ran)
+    home = tmp_path / "mathlib"
+    write(home / "lean-toolchain", "leanprover/lean4:v4.36.0")
+    write(home / "lake-manifest.json", "{}")
+    file, trace = write(tmp_path / "Loose.lean", "import Mathlib\n"), tmp_path / "out" / "trace.json"
+    env = extract.LeanEnv("mathlib", home, "leanprover/lean4:v4.36.0")
+
+    def times_lean_ran(**how):
+        before = len(ran.commands)
+        extract.extract(file, trace, env, **how)
+        return len(ran.commands) - before
+
+    assert times_lean_ran(reuse=True) == 1  # nothing to reuse yet
+    assert times_lean_ran(reuse=True) == 0
+    assert times_lean_ran() == 1  # not asked to reuse: Lean reads it again
+    write(file, "import Mathlib\n-- changed\n")
+    assert times_lean_ran(reuse=True) == 1
+    write(home / "lake-manifest.json", '{"rev": "another"}')  # another Mathlib
+    assert times_lean_ran(reuse=True) == 1
+    trace.write_text('{"messages": [', encoding="utf-8")  # cut short
+    assert times_lean_ran(reuse=True) == 1
+
+    # A file of a project: what it imports from the project may have changed.
+    env = extract.LeanEnv("project", tmp_path / "Proj", "leanprover/lean4:v4.36.0")
+    assert times_lean_ran(reuse=True) == times_lean_ran(reuse=True) == 2  # Lake is asked, and Lean runs
