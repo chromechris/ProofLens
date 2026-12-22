@@ -91,6 +91,11 @@ def _is_noise(const: str) -> bool:
             or bool(_INSTANCE_NAME_RE.match(parts[-1])))
 
 
+# The word that says which tactic runs: at the start of a step, after `by`, after `;` or `<;>`.
+_INNER_TACTIC_RE = re.compile(r"(?:\bby\s|<;>|[;·])\s*[A-Za-z_][\w?!']*(?![\w.])")
+_TACTIC_WORD_RE = re.compile(r"(?:^|\bby\s|<;>|[;·])\s*[A-Za-z_][\w?!']*(?![\w.])")
+
+
 def _first_word(text: str) -> str:
     match = re.match(r"[A-Za-z_][\w?!]*", text.strip())
     return match.group(0) if match else ""
@@ -1537,9 +1542,15 @@ def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str) -> 
         # A step that names the theorem itself uses it on other values: a recursive proof.
         # (Not for a name that is also a hypothesis here, which is then what the step means.)
         local = {h["name"] for g in n.goals_before for h in g["hyps"]}
+        # Two look-alikes: a tactic whose name the theorem's name ends in (`ext` in the proof of
+        # `SemilatticeSup.ext`), and another theorem of the same short name, which Lean's record
+        # then lists. (A recursive use is never in the record under a theorem's name.)
         parts = own_name.split(".") if own_name != "example" else []
+        said = set(_NAME_RE.findall((_INNER_TACTIC_RE if n.lean_kind == PART_KIND else _TACTIC_WORD_RE)
+                                    .sub(" ", n.text)))
         n.own_use = next((short for i in range(len(parts))
-                          if (short := ".".join(parts[i:])) in tokens and short not in local), "")
+                          if (short := ".".join(parts[i:])) in said and short not in local
+                          and not any(c != own_name and (c == short or c.endswith("." + short)) for c in n.used)), "")
         named = [c for c in usable if _named_in(c, tokens)]
         unnamed = [c for c in usable if c not in named]
         if n.automation or n.synthetic:

@@ -21,9 +21,11 @@ def _span(source: str, text: str) -> dict:
     return {"line": l1, "col": c1, "endLine": l2, "endCol": c2}
 
 
-def _document(source: str, proof: str, tactics: list[tuple], command: dict | None = None) -> object:
+def _document(source: str, proof: str, tactics: list[tuple], command: dict | None = None,
+              used: tuple = ()) -> object:
     """`tactics`: (parent index or None, kind, text in the source, goals before, goals after).
-    `command`: what the extractor reports differently for this declaration, if anything."""
+    `command`: what the extractor reports differently for this declaration, if anything.
+    `used`: the constants Lean saw in the last step."""
     trace = {"file": "T.lean", "lean": "4", "messages": [], "decls": [], "consts": {}, "tactics": [
         {"id": i, "cmd": 0, "parent": parent, "kind": kind, "pos": _span(source, text),
          "goalsBefore": list(before), "goalsAfter": list(after), "used": []}
@@ -31,6 +33,7 @@ def _document(source: str, proof: str, tactics: list[tuple], command: dict | Non
     ], "commands": [{"index": 0, "kind": "Lean.Parser.Command.theorem", "name": "t",
                      "pos": _span(source, source.rstrip()), "body": _span(source, proof),
                      "bodyKind": "Lean.Parser.Term.byTactic", **(command or {})}]}
+    trace["tactics"][-1]["used"] = list(used)
     return build_document(trace, source)
 
 

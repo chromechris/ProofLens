@@ -467,6 +467,31 @@ def test_step_that_uses_the_theorem_itself_is_said_to():
     assert not any("recursive" in text for _, _, text in reading(other.root))
 
 
+def test_what_only_looks_like_the_theorem_itself_is_not_called_a_recursive_use():
+    from handmade import _document, goal
+
+    def used(name, step, kind, lean_saw=(), part=""):
+        source = f"theorem {name} (k : Nat) : P (k + 1) := by\n  {step}\n"
+        proof = source[source.index("by\n"):].rstrip()
+        start = goal("g0", "P (k + 1)", ("k", "Nat", False))
+        (thm,) = _document(source, proof, [(None, "Lean.Parser.Term.byTactic", proof, [start], []),
+                                           (0, kind, step, [start], []),
+                                           *([(1, "ProofLens.part", part, [start], [])] if part else [])],
+                           {"name": name}, lean_saw).theorems
+        return list(thm.root.walk())[-1].own_use
+
+    # The tactic `ext` in the proof of a theorem called `....ext`; the same word as a term is the theorem.
+    assert used("SemilatticeSup.ext", "ext", "Lean.Elab.Tactic.Ext.ext") == ""
+    assert used("SemilatticeSup.ext", "constructor <;> ext x", "Lean.Parser.Tactic.tacSeq") == ""
+    assert used("SemilatticeSup.ext", "exact ext k", "Lean.Parser.Tactic.exact") == "ext"
+    # Another theorem of the same short name, which Lean's record lists.
+    simpa = ("simpa using card_dvd k", "Lean.Parser.Tactic.simpa")
+    assert used("Subgroup.card_dvd", *simpa, lean_saw=["card_dvd"]) == ""
+    assert used("Subgroup.card_dvd", *simpa) == "card_dvd"
+    # A rule of a `rw` begins with the lemma's name, which is no tactic.
+    assert used("Nat.step_up", "rw [step_up k]", "Lean.Parser.Tactic.rwSeq", part="step_up k") == "step_up"
+
+
 def test_facts_a_step_names_are_given_as_they_stand_at_that_point():
     from prooflens.model import named_facts
 

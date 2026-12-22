@@ -234,7 +234,7 @@ function trustHtml(aud) {
       'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
       (Object.values(DATA.explanations).some(e => e.overview)
         ? '<b>In short</b>, above a longer proof, is the model\'s summary of it, checked the same way; a sentence of it that did not pass is left out. ' +
-          'It is the least reliable text here: in the audits about one summary sentence in 12 was marked wrong (one in 25 beyond doubt), three times the rate of the sentences about single steps. ' : '') +
+          'It is the least reliable text here: in the latest audit, on 40 proofs it had never met, one summary sentence in 10 was marked wrong, several times the rate of the sentences about single steps. ' : '') +
       'A sentence that passed can still be wrong: click it to see the Lean steps and the exact lines it restates.'
     : DATA.pending
       ? 'The explanations are being written and will appear here part by part. The <b>Exact</b> reading is ready now.'
@@ -422,8 +422,8 @@ function shapeText(t) {
 }
 // The overview of a proof: a few sentences a model wrote, each checked against the lines of
 // the Exact reading it cites. A sentence that did not pass is not shown at all. In the audit
-// these sentences were wrong about three times as often as the sentences about single steps
-// (6 in 152), so the summary is closed until the reader opens it, and says so.
+// these sentences were wrong several times as often as the sentences about single steps
+// (23 in 230 on proofs not seen before), so the summary is closed until the reader opens it, and says so.
 function overviewEl(t, expl) {
   const over = expl && expl.overview;
   if (!over || !AUDS.some(a => Array.isArray(over[a]) && over[a].length)) return null;

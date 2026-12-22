@@ -116,7 +116,7 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                 "marked as Lean's record. "
                 + ("\"In short\", at the head of a longer proof, is the same model's summary of it, checked "
                    "the same way; a sentence of it that did not pass was left out. It is the least reliable text "
-                   "here: in the audits about one summary sentence in 12 was marked wrong, one in 25 beyond doubt. "
+                   "here: in the latest audit one summary sentence in 10 was marked wrong. "
                    if any(p["overview"] for p in proofs) else "")
                 + "A sentence that passed can still be wrong: Lean has checked the proof, not this text.")
     return {"file": Path(doc.file).name, "lean": doc.environment or f"Lean {doc.lean_version}",

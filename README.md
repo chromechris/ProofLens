@@ -863,6 +863,12 @@ in 502 and 5 in 683, each time from a few general faults (a keyword, a step
 on several goals, a whole mode of Lean, a fix that overreached), and none
 after those were fixed. The fifth time, on proofs drawn at random, no step
 was told wrongly in 411 lines and one proof had its formulas misquoted.
+The audit of the summaries in December 2026 came upon one more false line, in
+a proof not read before: where the tactic `ext` runs in the proof of a
+theorem whose name ends in `.ext`, the reading said the theorem was being
+used on itself. Of the 51 such remarks in the saved readings two were false
+(the other took a theorem of the same short name for the one being proved);
+both are corrected, and the other 49 stand as they were.
 Every kind of tactic step in these 51 files has been read by an auditor in
 at least one proof. Other files will have other kinds.
 
@@ -973,8 +979,45 @@ more rules were added after that audit (a
 fact quoted as Lean code under its name must be that fact; a one-way step is
 not an equivalence; a summary may not "begin by showing" the theorem
 itself). Among all saved sentences each objects only to marked ones, but
-what they change has not been audited. About one summary sentence in 12
-marked wrong, one in 25 beyond doubt, is the figure to go by.
+what they change was only audited in the round that follows.
+
+**A third round, on proofs not seen before, and a check that was not kept**
+(`build/round19/results.txt`). The figures above are for proofs the rules
+had been fitted to. This time 40 proofs that no auditor had read were drawn
+by a fixed seed, and what would count as success was written down first. The
+summaries were written twice, by the program as it was and with a new check:
+code, no model, that looks up every formula of a sentence in the proof's
+record, turns down reasons that are only words ("by a property of sums"),
+and compares what is said to be given or proved with what is. Seven auditors
+read all 235 different sentences without being told that there were two
+versions:
+
+| 40 unseen proofs, three readers | As it is | With the new check |
+|---|---|---|
+| Summary sentences kept | 230 | 178 |
+| Marked wrong | 23 (10%) | 12 (7%) |
+| of these, beyond doubt | 19 (8%) | 11 (6%) |
+| Correct sentences | 207 | 166 |
+| Summaries with fewer than two sentences | 35 of 120 | 62 of 120 |
+
+The new check removed 12 of the 23 wrong sentences and let one new one in,
+which is more than luck (p = 0.002). But it cost 45 correct ones (four new
+correct ones came in their place), where at most a tenth had been allowed,
+and left more than half of the summaries with one sentence or none. So it
+**was not kept**. On the proofs it was tuned on it had turned down 5 correct
+sentences in 209; on new ones it met notation it could not match to Lean's
+(`e^x`, `x ∈ R`, an image `f''(s)`) and turned down correct sentences for
+that. Asking the local model instead, pointedly or for a yes or no with its
+own certainty, did not work either: it could not tell the known wrong
+sentences from correct ones well enough to be of use.
+
+The first column is the figure to go by: **one summary sentence in 10 marked
+wrong** on a proof the program has not met, nearly all of them beyond doubt,
+in 15 of the 40 proofs. That is more than the earlier audits found on the
+proofs the rules were made with. Common kinds: a formula of the wrong thing
+(`C(n, n/2)` for `C(2n, n)`, a set where its size is meant), a goal still to
+be proved told as a rewriting that was done, and a reason credited to the
+wrong step.
 
 So the summary is shown closed, under the heading "In short · the model's
 summary of the whole proof, less reliable than the steps below", and opens
