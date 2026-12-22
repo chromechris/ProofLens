@@ -259,6 +259,15 @@ def test_cut_off_answer_is_asked_for_again_differently():
     assert second["temperature"] > 0 and second["seed"] and second["repeat_penalty"] > 1
     assert second["num_ctx"] == 2 * first["num_ctx"]
 
+    # Where the longer answer fits the window as it is, the window stays: a change of it
+    # has the model loaded anew. Where the question itself is long, it grows.
+    for asked, times in ((1000, 1), (first["num_ctx"] - 4000, 2)):
+        sent.clear()
+        replies[0]["prompt_eval_count"] = asked
+        assert backend.complete("system", "trace", [{"role": "user", "content": "q"}], {}) == {"ok": 1}
+        assert sent[1]["num_predict"] == 2 * sent[0]["num_predict"]
+        assert sent[1]["num_ctx"] == times * first["num_ctx"]
+
 
 def test_variable_lean_named_itself_is_shown_primed_and_may_not_be_merged():
     trace = json.loads((ROOT / "tests/fixtures/Imo1964Q1.trace.json").read_text(encoding="utf-8"))

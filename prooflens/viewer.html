@@ -63,13 +63,15 @@ main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap:
 .hl { background: var(--hl) !important; }
 
 .thm { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 20px; }
-.thm h2 { font-size: 17px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-family: var(--mono); font-weight: 600; }
+.thm code, #toc li, #toc li button { overflow-wrap: anywhere; max-width: 100%; }
+#toc li button { text-align: left; }
+.thm h2 { font-size: 17px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; }
 .badge { font: 600 11.5px/1 var(--sans); padding: 5px 8px; border-radius: 999px; }
 .badge.ok { background: var(--ok-bg); color: var(--ok); }
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
 .rests { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 14px; }
-.doc { color: var(--muted); margin: 0 0 10px; }
+.doc { color: var(--muted); margin: 0 0 10px; overflow-wrap: anywhere; }
 .stmt { background: var(--code-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
 .problem { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
 
@@ -124,6 +126,8 @@ body[data-aud="mathematician"] .rstate.mathematician, body[data-aud="lean_learne
 body[data-aud="undergraduate"] .rstate.undergraduate, body[data-aud="exact"] .rstate.exact { display: flex; }
 .rstate { flex-wrap: wrap; gap: 8px 10px; align-items: center; font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
 .rstate .grow { flex: 1 1 200px; }
+.rstate .grow:empty { flex: 1 1 0; }
+.rstate .acts { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-left: auto; }
 .rstate.busy .grow::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   background: var(--accent); margin-right: 8px; animation: pulse 1.2s ease-in-out infinite alternate; }
 @keyframes pulse { from { opacity: .25; } to { opacity: 1; } }
@@ -244,7 +248,8 @@ function trustHtml(aud) {
       'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
       'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
       summaryNote(aud) +
-      'A sentence that passed can still be wrong: click it to see the Lean steps and the exact lines it restates.'
+      '<b>A sentence that passed can still be wrong.</b> ' + esc((DATA.caution || {})[aud] || '') +
+      'Click a sentence to see the Lean steps and the exact lines it restates; where it matters, go by those.'
     : DATA.pending
       ? 'The explanations are being written and will appear here part by part. The <b>Exact</b> reading is ready now.'
       : IN_APP
@@ -371,6 +376,16 @@ function written(t, a) {
   const n = subs.filter(s => expl && expl.subproofs[s.id] && Array.isArray(expl.subproofs[s.id][a])).length;
   return n === subs.length ? 'all' : n ? 'some' : 'none';
 }
+// The sentences of one reading, and what the careful check has said of them.
+function carefulCount(t, a) {
+  const expl = DATA.explanations[t.id], c = {left: 0, passed: 0, none: 0};
+  if (expl) Object.values(expl.subproofs).forEach(s => (s[a] || []).forEach(x => {
+    if (!x.exact) c[!x.careful ? 'left' : x.careful === 'passed' ? 'passed' : 'none']++;
+  }));
+  c.gone = expl ? new Set((expl.findings || []).filter(f => f.audience === a && f.source === 'careful').map(f => f.problem)).size : 0;
+  return c;
+}
+const checkingNow = (t, a) => !!DATA.app && !!DATA.app.careful && DATA.app.careful[0] === t.id && DATA.app.careful[1] === a;
 const waitingFor = (t, a) => !!DATA.app && (DATA.app.waiting[t.id] || []).includes(a);
 const writingNow = (t, a) => !!DATA.app && !!DATA.app.now && DATA.app.now[0] === t.id && DATA.app.now[1] === a;
 
@@ -433,8 +448,8 @@ function shapeText(t) {
 }
 // The overview of a proof: a few sentences a model wrote, each checked against the lines of
 // the Exact reading it cites. A sentence that did not pass is not shown at all. In the audit
-// these sentences were wrong several times as often as the sentences about single steps
-// (23 in 230 on proofs not seen before), so the summary is closed until the reader opens it, and says so.
+// 23 of 230 such sentences were wrong on proofs not seen before, and nothing exact can stand in
+// for one, so the summary is closed until the reader opens it, and says so.
 // Claude's did better in the audit (none in 392 marked wrong), and it may have written the
 // summary of one reader and not of another: the heading names the writer reader by reader.
 const has = (over, a) => !!over && Array.isArray(over[a]) && over[a].length > 0;
@@ -445,8 +460,8 @@ function summaryNote(a) {
   const own = overs.some(o => !byOther(o, a));
   if (!overs.length) return '';
   return '<b>In short</b>, above a longer proof, is a summary of it, checked the same way; a sentence of it that did not pass is left out. ' +
-    (own ? (others.length ? 'Where the same model wrote it, it' : 'It') + ' is the least reliable text here: in an audit on 40 proofs the model had never met, ' +
-      'one summary sentence in 10 was marked wrong, several times the rate of the sentences about single steps. ' : '') +
+    (own ? (others.length ? 'Where the same model wrote it, it' : 'It') + ' can be wrong too: in an audit on 40 proofs the model had never met, ' +
+      'one summary sentence in 10 was marked wrong. ' : '') +
     (others.length ? (own ? 'Some summaries were' : 'The summaries were') + ' written and checked by ' + esc(others.join(', ')) + ' instead' +
       (others.some(n => n.startsWith('claude-opus-5-5 ')) ? ': in an audit on 37 proofs none of that model\'s 392 summary sentences was marked wrong. The auditors were Claude models too' : '') + '. ' : '');
 }
@@ -466,7 +481,7 @@ function overviewEl(t, expl) {
   shown.forEach(a => {
     const by = byOther(over, a);
     head.appendChild(el('span', 'less byaud ' + a, by ? '· a summary of the whole proof, by ' + by.name
-      : '· the model\'s summary of the whole proof, less reliable than the steps below'));
+      : '· the model\'s summary of the whole proof; it can be wrong, so check it against the steps below'));
   });
   wrap.appendChild(head);
   AUDS.forEach(a => {
@@ -517,6 +532,22 @@ function stateRow(t, a) {
       again.title = 'Have the model write this reading of this proof anew';
       buttons.push(again);
     }
+    if (a !== 'exact') {
+      const c = carefulCount(t, a);
+      if (checkingNow(t, a)) {
+        row.classList.add('busy');
+        text = 'The careful check is going through this reading.';
+      } else if (c.passed + c.none + c.gone) {
+        text = 'Careful check: ' + c.passed + ' passed' + (c.gone ? ', ' + c.gone + ' replaced by Lean\'s exact lines' : '') +
+          (c.none ? ', ' + c.none + ' without an answer' : '') + (c.left ? ', ' + c.left + ' not checked' : '') + '.';
+      }
+      if (IN_APP && c.left && !checkingNow(t, a)) {
+        const check = el('button', 'act', 'Careful check…');
+        check.title = 'A slow second check of each sentence. It says first how long it will take.';
+        check.addEventListener('click', () => tell({type: 'careful', id: t.id, reader: a, sentences: c.left, label: t.label, readerName: READER[a]}));
+        buttons.push(check);
+      }
+    }
   } else if (writingNow(t, a)) {
     row.classList.add('busy');
     text = 'This reading is being written now' + (how === 'some' ? '; the parts already written are below.' : '.');
@@ -531,7 +562,9 @@ function stateRow(t, a) {
     if (IN_APP) buttons.push(ask(failed ? 'Try again' : how === 'some' ? 'Write the rest' : 'Explain this proof', false, true));
   }
   row.appendChild(el('span', 'grow', text));
-  buttons.forEach(b => row.appendChild(b));
+  const group = el('span', 'acts');
+  buttons.forEach(b => group.appendChild(b));
+  row.appendChild(group);
   return row;
 }
 
@@ -663,7 +696,7 @@ function cardEl(t) {
     : t.rests.some(r => r.kind === 'axiom') ? ['warn', 'Rests on an added axiom'] : STATUS[t.status];
   h.appendChild(el('span', 'badge ' + cls, label));
   card.appendChild(h);
-  if (t.doc) card.appendChild(el('p', 'doc', t.doc));
+  if (t.doc) card.appendChild(el('p', 'doc nomath')).innerHTML = proseHtml(t.doc);
   card.appendChild(el('pre', 'stmt', t.statement));
   t.rests.forEach(r => card.appendChild(el('p', 'rests nomath')).innerHTML = proseHtml(r.text));
   t.problems.forEach(p => card.appendChild(el('pre', 'problem', p)));
@@ -748,7 +781,8 @@ function typeset(root) {
 // proof being read is left alone while another is being written.
 const signature = t => JSON.stringify([
   DATA.explanations[t.id] || null, (DATA.failed || {})[t.id] || null, DATA.app ? null : DATA.pending,
-  DATA.app ? [DATA.app.waiting[t.id] || null, DATA.app.now && DATA.app.now[0] === t.id ? DATA.app.now[1] : null] : null]);
+  DATA.app ? [DATA.app.waiting[t.id] || null, DATA.app.now && DATA.app.now[0] === t.id ? DATA.app.now[1] : null,
+    DATA.app.careful && DATA.app.careful[0] === t.id ? DATA.app.careful[1] : null] : null]);
 // Called by the app when there is something new. False: this page cannot take it, load anew.
 window.prooflensUpdate = async version => {
   const res = await fetch('/page-data?v=' + version, {cache: 'no-store'});

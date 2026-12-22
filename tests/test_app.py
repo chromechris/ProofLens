@@ -305,7 +305,7 @@ def test_a_long_file_is_explained_proof_by_proof_as_asked(controller, monkeypatc
     assert job["state"] == "done" and controller.model.calls == 0
     assert job["proofs"]["all"] == 5 and job["proofs"]["wanted"] == 0 and job["proofs"]["allSeconds"] > 0
     data = page_data(controller)
-    assert data["explanations"] == {} and data["app"] == {"waiting": {}, "now": None}
+    assert data["explanations"] == {} and data["app"] == {"waiting": {}, "now": None, "careful": None}
     with pytest.raises(ValueError):
         Controller(controller.data_dir).explain(["t1"])  # no file open
     controller.explain(["t1", "nonsense"])

@@ -189,3 +189,27 @@ def embedding_doc():
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
         (0, "Lean.Parser.Tactic.decide", "decide", [start], []),
     ])
+
+
+def composition_doc():
+    """A square of maps in a category, with a condition on the category: a step that needs it."""
+    source = "theorem t [HasPushouts C] (h : f ≫ g = u ≫ v) : f ≫ g ≫ w = u ≫ v ≫ w := by\n  simp [reassoc_of% h]\n"
+    proof = source[source.index("by\n"):].rstrip()
+    start = goal("g0", "f ≫ g ≫ w = u ≫ v ≫ w", ("C", "Type u", False), ("inst✝¹", "Category.{v, u} C", False),
+                 ("inst✝", "HasPushouts C", True), ("f", "X ⟶ Y", False), ("g", "Y ⟶ Z", False), ("u", "X ⟶ W", False),
+                 ("v", "W ⟶ Z", False), ("w", "Z ⟶ T", False), ("h", "f ≫ g = u ≫ v", True))
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.simp", "simp [reassoc_of% h]", [start], []),
+    ])
+
+
+def primed_dagger_doc():
+    """An author's own σ' that Lean has marked, beside a marked σ."""
+    source = "theorem t : P := by\n  simp\n"
+    proof = source[source.index("by\n"):].rstrip()
+    start = goal("g0", "add σ✝ σ'✝ = σ'✝", ("σ✝", "S", False), ("σ'✝", "S", False))
+    return _document(source, proof, [
+        (None, "Lean.Parser.Term.byTactic", proof, [start], []),
+        (0, "Lean.Parser.Tactic.simp", "simp", [start], []),
+    ])

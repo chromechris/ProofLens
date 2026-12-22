@@ -161,6 +161,19 @@ dialog.small { width: min(520px, 92vw); }
     <button class="primary" id="pasteGo">Explain</button>
   </div>
 </dialog>
+<dialog id="carefulBox" class="small">
+  <h2>Careful check</h2>
+  <p id="carefulWhat"></p>
+  <p>The model on this computer reasons at length about each sentence, against what Lean recorded for it. A sentence
+    it finds wrong gives way to Lean's exact line. __CAREFUL__</p>
+  <p><b id="carefulTime"></b> Nothing else is written meanwhile. You can cancel at any time: what has been checked is kept.</p>
+  <p class="hint" id="carefulHint"></p>
+  <div class="foot">
+    <label></label>
+    <button id="carefulCancel">Not now</button>
+    <button class="primary" id="carefulGo">Start the check</button>
+  </div>
+</dialog>
 <dialog id="exportBox" class="small">
   <h2>Export a reading</h2>
   <p>One reading of this file's proofs as a document to keep or pass on. It says at its head how it
@@ -232,6 +245,7 @@ window.addEventListener('message', e => {
   const msg = e.data;
   if (e.origin !== location.origin || !msg || msg.prooflens !== true || e.source !== $('view').contentWindow) return;
   if (msg.type === 'reader') ask('/api/reader', {reader: String(msg.reader)});
+  if (msg.type === 'careful') openCareful(msg);
   if (msg.type === 'explain') ask('/api/explain', {ids: [String(msg.id)], again: !!msg.again, reader: String(msg.reader)});
 });
 
@@ -461,6 +475,16 @@ function draw() {
       minutes(job.proofs.allSeconds) + ' for one reading). Press "Explain this proof" on the ones you want, ' +
       'or "Explain all" above. The Exact reading of every proof is ready now.'));
   }
+  // What the careful check came to
+  const c = job.careful;
+  if (c && !running) {
+    const s = n => n + (n === 1 ? ' sentence' : ' sentences');
+    notices.push(notice(c.error ? 'bad' : c.left ? 'warn' : 'ok', 'Careful check of ' + c.name + ' (' + c.reader + ' reading): ' +
+      s(c.checked) + ' checked, ' + (c.turnedDown ? c.turnedDown + ' turned down and replaced by Lean\'s exact lines' : 'none turned down') +
+      (c.noAnswer ? '; the model gave no usable answer on ' + c.noAnswer : '') + '.' +
+      (c.error ? ' It broke off: ' + c.error : c.left ? ' Cancelled with ' + s(c.left) + ' left. What was checked is kept; press “Careful check” again for the rest.'
+        : ' A sentence that passed can still be wrong.')));
+  }
   // Several summaries would be paid for: nothing is sent until the reader has chosen.
   const q = job.question;
   if (q) {
@@ -494,7 +518,10 @@ function draw() {
   // Progress
   $('progress').hidden = !running;
   if (running) {
-    const parts = job.total > 0 ? '  ·  part ' + Math.min(job.done + 1, job.total) + ' of ' + job.total : '';
+    const checkingNow = /^Careful check/.test(job.message);
+    $('stop').textContent = checkingNow ? 'Cancel' : 'Stop';
+    $('stop').title = checkingNow ? 'Stop checking. What has been checked is kept.' : 'Stop here, for instance to open another file. What is written so far is kept.';
+    const parts = job.total > 0 ? '  ·  ' + (checkingNow ? 'sentence ' : 'part ') + Math.min(job.done + 1, job.total) + ' of ' + job.total : '';
     // With nothing to count, the time spent so far says that it is still going.
     if (job.message !== messageShown) { messageShown = job.message; messageSince = Date.now(); }
     const spent = Math.round((Date.now() - messageSince) / 1000);
@@ -600,6 +627,27 @@ async function sendPaste() {
   }
   await refresh();
 }
+// The slow check of one reading, never started without saying how long it takes
+let carefulAsked = null;
+function openCareful(msg) {
+  carefulAsked = {id: String(msg.id), reader: String(msg.reader)};
+  const n = Number(msg.sentences) || 0;
+  $('carefulWhat').textContent = msg.label + ', ' + msg.readerName + ' reading: ' + n + (n === 1 ? ' sentence' : ' sentences') + ' to check.';
+  $('carefulTime').textContent = 'This takes ' + minutes(n * state.carefulSeconds) + '.';
+  $('carefulHint').textContent = '';
+  $('carefulBox').showModal();
+}
+async function startCareful() {
+  try {
+    await api('/api/careful', carefulAsked);
+    $('carefulBox').close();
+  } catch (e) {
+    $('carefulHint').textContent = e.message;
+  }
+  await refresh();
+}
+$('carefulCancel').addEventListener('click', () => $('carefulBox').close());
+$('carefulGo').addEventListener('click', startCareful);
 // A reading as a document
 function openExport() {
   const reader = readerInView();

@@ -308,10 +308,12 @@ class OllamaBackend:
                 last_error = "the answer was cut off"
                 options = payload["options"]
                 if not reply.get("repeating"):
-                    # (A larger window has the model loaded anew, which takes a while: only
-                    # where room is what was missing.)
-                    options["num_ctx"] *= 2
+                    # A larger window has the model loaded anew, now and again for the next
+                    # question, which takes a while: only where the longer answer does not fit.
                     options["num_predict"] *= 2
+                    asked = reply.get("prompt_eval_count")
+                    if not asked or asked + options["num_predict"] > options["num_ctx"]:
+                        options["num_ctx"] *= 2
                 options.update(temperature=0.4, seed=attempt + 1, repeat_penalty=1.15)
                 continue
             try:

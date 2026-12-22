@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .accuracy import caution
 from .explain import AUDIENCES
 from .model import Document, Node, Theorem
 
@@ -121,7 +122,8 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                 "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
                 "marked as Lean's record. "
                 + _summary_note([p for p in proofs if p["overview"]])
-                + "A sentence that passed can still be wrong: Lean has checked the proof, not this text.")
+                + "A sentence that passed can still be wrong: Lean has checked the proof, not this text. "
+                + caution(reader, model).strip())
     return {"file": Path(doc.file).name, "lean": doc.environment or f"Lean {doc.lean_version}",
             "reader": reader, "reader_name": READER_NAMES[reader], "made": made, "proofs": proofs,
             "left_out": left_out,
@@ -142,8 +144,8 @@ def _summary_note(proofs: list[dict]) -> str:
     note = ("\"In short\", at the head of a longer proof, is a summary of it, checked the same way; a sentence "
             "of it that did not pass was left out. ")
     if own:
-        note += (("Where the same model wrote it, it" if others else "It") + " is the least reliable text here: in an "
-                 "audit one summary sentence in 10 was marked wrong. ")
+        note += (("Where the same model wrote it, it" if others else "It") + " can be wrong too: in an audit on 40 "
+                 "proofs the model had not met, one summary sentence in 10 was marked wrong. ")
     if others:
         note += (("Some summaries were" if own else "The summaries were") + f" written and checked by {', '.join(others)} "
                  "instead" + (": in an audit none of that model's 392 summary sentences was marked wrong (the auditors "

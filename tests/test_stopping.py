@@ -108,6 +108,11 @@ def test_stop_while_lean_checks_goes_back_to_the_opening_screen(tmp_path, monkey
     controller.start(str(file))  # and the stop is over: the file can be opened again
     assert controller.status()["job"]["stopping"] is False
     controller.stop()
+    # Wait for that second reading to end: left running, it would call the stand-ins of later tests.
+    end = time.time() + 5
+    while controller.job["state"] == "running" and time.time() < end:
+        time.sleep(0.02)
+    assert controller.job["state"] == "idle"
 
 
 def test_the_window_fits_the_screen():

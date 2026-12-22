@@ -30,6 +30,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
+from . import compose, names, signs
 from .model import Document, Node, Theorem, _goal_line, _one_line, quoted_traps
 from .stopping import Stopped
 
@@ -287,6 +288,25 @@ REVIEW_TASK = """\
 THE SENTENCE:
 {text}"""
 
+# The careful check: the model reasons about a finished sentence before it judges it. Prompt,
+# answer and settings are those of the trial (see "How often a sentence is wrong" in the README).
+CAREFUL_SYSTEM = """\
+You compare two texts about one step of a mathematical proof.
+
+RECORD: what the proof checker Lean recorded for the step. It is exact and correct. `f ≫ g` means first f, then g, which ordinary notation writes g ∘ f. A name with a prime, such as x', is a variable of its own.
+SENTENCE: what somebody wrote for a human reader about the same step.
+
+Decide whether the sentence says the same as the record. It may use other words, ordinary notation and be shorter. It must not say anything different: another formula, another variable, a wrong direction (what is assumed against what is to be proved; what is replaced by what), a reason or a lemma that the record does not give for that step, a wrong description of an object, or a condition dropped without which the statement is another one.
+
+Work in this order. "record": say in your own words what the record states. "sentence": say in your own words what the sentence states, taking it literally. "differences": every point where the two disagree in mathematical meaning; an empty list if there is none. Things that are merely left out, reworded or less precise are no differences. "same": true if the list is empty, otherwise false."""
+CAREFUL_SCHEMA = {
+    "type": "object",
+    "properties": {"record": {"type": "string"}, "sentence": {"type": "string"},
+                   "differences": {"type": "array", "items": {"type": "string"}}, "same": {"type": "boolean"}},
+    "required": ["record", "sentence", "differences", "same"],
+    "additionalProperties": False,
+}
+
 ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -441,12 +461,14 @@ _SUB_SUPER = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷�
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 # A name Lean gave by itself, and its number when there are several: x✝, x✝¹, x✝². (Of the
 # unnamed instances, inst✝¹, no sentence speaks by name: those stay as they are.)
-_DAGGER_RE = re.compile(r"(?<![\w.])(?!inst✝[⁰¹²³⁴⁵⁶⁷⁸⁹])([^\W\d]\w*?)✝([⁰¹²³⁴⁵⁶⁷⁸⁹]*)")
+_DAGGER_RE = re.compile(r"(?<![\w.'])(?!inst✝[⁰¹²³⁴⁵⁶⁷⁸⁹])([^\W\d]\w*?'*)✝([⁰¹²³⁴⁵⁶⁷⁸⁹]*)")
 
 
-def _primes(text: str, first: int = 1) -> str:
-    """Lean's x✝, x✝¹, x✝² as x', x'', x''': with the raised number a model reads powers of x."""
-    return _DAGGER_RE.sub(lambda m: m.group(1) + "'" * (first + int((m.group(2) or "0").translate(_SUB_SUPER))), text)
+def _primes(text: str, first: int = 1, past: dict[str, int] | None = None) -> str:
+    """Lean's x✝, x✝¹, x✝² as x', x'', x''': with the raised number a model reads powers of x.
+    `past`: for an author's own x' that Lean has marked (x'✝), how many primes the marked x's take."""
+    return _DAGGER_RE.sub(lambda m: m.group(1) + "'" * (
+        first + int((m.group(2) or "0").translate(_SUB_SUPER)) + (past or {}).get(m.group(1), 0)), text)
 
 
 def _daggers(text: str) -> str:
@@ -474,6 +496,8 @@ class Sheet:
     plain: object = None  # Lean's text put as the sheet shows it (n' for n✝)
     # For a labelled goal (by Lean's id for it): the step that made it, and the note saying so.
     origin: dict = None
+    conditions: set[str] = frozenset()  # what the theorem assumes: the names, as shown, of its hypotheses
+    states_all: bool = False  # whether the line that states this part's goal names everything it assumes
 
     def known(self, numbers: list[int]) -> str:
         """What Lean records as known, and as still to prove, where the first step among these
@@ -643,14 +667,16 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     primed = set(numbers_of)
     # The author's own n' is another variable: then the primes begin after those in use.
     # (As a name of its own: the n' of "Lean's record" is not a variable.)
-    used = {name: {len(p) for p in re.findall(r"(?<![A-Za-z0-9_'])" + re.escape(name) + r"('+)(?![A-Za-z'])", everything)}
+    used = {name: {len(p) for p in re.findall(r"(?<![A-Za-z0-9_'])" + re.escape(name) + r"('+)(?![A-Za-z'✝])", everything)}
             for name in primed}
+    past = {name: max(0, max(numbers_of.get(name.rstrip("'"), {-1})) + 1 - name.count("'"))
+            for name in primed if name.endswith("'")}  # σ✝ and σ'✝ in one proof: past all the marked σ's
     first = 1
-    while any(first + n in used[name] for name, nths in numbers_of.items() for n in nths):
+    while any(first + n + past.get(name, 0) in used[name] for name, nths in numbers_of.items() for n in nths):
         first += 1
 
     def plain(text: str) -> str:
-        text = _primes(text, first)
+        text = _primes(text, first, past)
         # Lean's goal labels (zero, succ, inl) read like descriptions of a case and get
         # taken for one ("the case where n is a successor"). Present them as labels.
         text = re.sub(r"\bCase (`[^`]+`)", r"The goal Lean labels \1", text)
@@ -671,7 +697,13 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
                 name = h["name"].translate(_SUB_SUPER)  # h₁ is written h_1 or h1 in LaTeX
                 (facts if h.get("isProp") else objects).add(name)
     origin = {gid: (step, plain(note)) for gid, (step, note) in origin.items()}
-    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin)
+    # A part that starts from nothing stated before: the theorem, or a tactic block inside a term.
+    conditions, own = set(), sub.opening_goal() if base is None else None
+    if own is not None:
+        conditions = {plain(h["name"]) for h in own["hyps"] if h.get("isProp")
+                      and (sub is thm.root or h["name"].startswith("inst"))}
+    return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin,
+                 conditions, own is not None)
 
 
 # ---------------------------------------------------------------------------
@@ -749,7 +781,7 @@ cdot times div pm mp circ ast star bullet oplus otimes ominus odot dagger
 sum prod coprod int iint oint lim limsup liminf sup inf max min arg det dim ker deg gcd lcm exp
 log ln sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh Pr hom mod bmod pmod
 frac dfrac tfrac binom dbinom tbinom sqrt overline underline bar hat tilde vec dot ddot widehat
-widetilde overbrace underbrace overset underset stackrel not
+widetilde overbrace underbrace overset underset stackrel not ggg
 mathbb mathbf mathcal mathfrak mathrm mathit mathsf mathtt mathscr boldsymbol bm text textbf
 textit textrm operatorname
 left right big Big bigg Bigg bigl bigr Bigl Bigr middle lvert rvert lVert rVert vert Vert langle
@@ -1134,7 +1166,9 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     kinds = quoted_traps(_daggers(quoted), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
     casts = not kinds & {"natDiv", "intDiv", "mixedDiv", "natSub", "otherSub", "divZero"}
     text = _names_in_maths(_function_powers(_whole_quotes(_fix_latex(text, audience, casts), sh, lines), sh), sh)
-    text = _own_dots(text, sh)
+    text = _own_dots(signs.code(text), sh)
+    record = sh.text + " " + sh.known(lines)
+    text = signs.put_right(text, record, sh.objects, audience == "lean_learner")
     text = _MATH_RE.sub(lambda m: _inverse_powers(m.group(0), quoted), text)
     # `f '' s`, the image of s, displays as the second derivative of f. Written f(s), as usual.
     if re.search(r" '' ", sh.text) and not re.search(r"\w''", sh.text):
@@ -1142,10 +1176,49 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     # `x : ↑X`, an element of X, told as x : 𝟙X, with the identity of X from the same line.
     text = re.sub(r"(?<![\w\\])([A-Za-z]\w*'?)(\s*:\s*)\\mathbb\{1\}\s*([A-Za-z]\w*)",
                   lambda m: m[1] + m[2] + m[3] if f"`{m[1]} : ↑{m[3]}`" in quoted else m[0], text)
+    # `intro s` over an earlier s, which Lean's record then shows as s': the new one is s.
+    text = names.brackets(names.put_new_names_right(text, quoted), quoted)
+    # `f ≫ g`, first f then g, told as f ∘ g, which is first g: turned round, or given Lean's sign.
+    text = compose.put_right(text, quoted, record, audience == "lean_learner")
+    # `Algebra R S`, S over R, told the other way round.
+    text = signs.over_the_right_way(text, record)
+    # Code is not typeset: `colimit.\iota` would be shown just so.
+    text = re.sub(r"`[^`\n]+`", lambda code: re.sub(
+        r"\\([A-Za-z]+)", lambda m: compose._GREEK.get(m[1], m[0]), code[0]), text)
     # Lean's ⊔ and ⊓ (join and meet) come back as \uplus and the like: signs of other operations.
     if "⊔" in sh.text and "⊎" not in sh.text:
         text = re.sub(r"\\uplus(?![A-Za-z])", r"\\sqcup", text)
     return text
+
+
+def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
+    """What a sentence gets wrong that a comparison with Lean's own lines shows: the order of a
+    composition, which of two variables of one name is meant, an object taken for another."""
+    quoted = " ".join(sh.shown[n - 1] for n in lines)
+    return [p for p in (compose.problem(text, quoted, sh.text + " " + sh.known(lines)),
+                        names.other_list(text, quoted + " " + sh.known(lines)),
+                        names.wrong_newcomer(text, quoted), names.misread(text, quoted, sh.text)) if p]
+
+
+_ALSO = " Also assumed"
+
+
+def _with_conditions(sh: Sheet, lines: list[int], text: str, audience: str = "lean_learner") -> str:
+    """The sentence that states the theorem, with the conditions it does not speak of added: in
+    ordinary words where there are some, else as Lean has them. Without `TrivialStar R` or
+    `IsProbabilityMeasure μ` it states something else."""
+    text = text.split(_ALSO)[0]
+    missing = [c for n in lines if sh.conditions and not sh.lines[n - 1]["lean"]
+               and sh.shown[n - 1].startswith("Given ") for c in names.unsaid(text, sh.shown[n - 1], sh.conditions)]
+    missing += [c for n in lines if sh.states_all and sh.shown[n - 1].startswith("Given ")
+                for c in names.unsaid_structures(text, sh.shown[n - 1])]
+    missing = list(dict.fromkeys(missing))
+    said = {c: signs.in_words(c) for c in missing} if audience != "lean_learner" else {}
+    words = [said[c] for c in missing if said.get(c)]
+    lean = ", ".join(f"`{c}`" for c in missing if not said.get(c))
+    if words:
+        return text + _ALSO + ": " + ", ".join(words) + ("; in Lean's words: " + lean if lean else "") + "."
+    return text + (_ALSO + ", in Lean's words: " + lean + "." if lean else "")
 
 
 def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) -> list[str]:
@@ -1157,7 +1230,7 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
         return ["It does not say which lines it restates."]
     if len(text) > MAX_ITEM_CHARS or re.search(r'"(lines|items|title|text|content)"\s*:', text):
         return ["This is not one or two sentences."]  # e.g. a whole answer pasted into one item
-    found = []
+    found = [unclosed] if (unclosed := signs.unclosed(text)) else []
     if len(lines) > MAX_LINES_PER_ITEM and not many:
         found.append(f"It restates {len(lines)} lines at once. Restate at most three lines in one "
                      "item, so that each step is said clearly.")
@@ -1239,6 +1312,7 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
         found.append("The formulas contain " + ", ".join(invented) + ", a number that occurs "
                      "nowhere in this part of the proof. Keep every formula exactly as the lines give it.")
     quoted = " ".join(sh.shown[n - 1] for n in lines)
+    found += _against_the_record(sh, lines, text)
     # `A ↪ B` is the injective maps from A to B; `A → B` is all of them, and far more.
     if "↪" in quoted and "→" not in quoted and re.search(r"\\to(?![A-Za-z])|\\rightarrow|→", text) \
             and not re.search(r"\\hookrightarrow|↪", text):
@@ -1780,10 +1854,9 @@ def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
     return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
 
 
-def review_sentence(backend, sh: Sheet, item: dict) -> str:
-    """Ask the model whether one sentence says only what its lines say. Returns the
-    problem it reports, or "" if it finds none. It is shown nothing but the sentence,
-    those lines, the goal the part opens with, and the lemmas the lines name."""
+def _review_request(sh: Sheet, item: dict) -> str:
+    """What a checker of one sentence is shown: nothing but the sentence, the lines it restates,
+    the goal the part opens with, and the lemmas the lines name."""
     context = ""
     known = sh.known(item["lines"])
     if known:
@@ -1800,15 +1873,34 @@ def review_sentence(backend, sh: Sheet, item: dict) -> str:
         context += "LEMMA STATEMENTS:\n" + "\n".join(f"  {n} : {s}" for n, s in named.items()) + "\n\n"
     terms = _terms_used("\n".join([known, *sh.quote(item["lines"]).split("\n"), *named.values()])
                         + ("\nMatrix" if "Matrix" in sh.text else ""))
+    if re.search(r"[≫⋙]", known + sh.quote(item["lines"])):
+        terms.append(compose.NOTE)
     if terms:
         context += "WHAT SOME WORDS MEAN (Mathlib's definitions):\n" + "\n".join("  " + t for t in terms) + "\n\n"
-    reply = backend.complete(REVIEW_SYSTEM, "", [{"role": "user", "content": REVIEW_TASK.format(
-        context=context, lines=sh.quote(item["lines"]), text=item["text"])}], REVIEW_SCHEMA)
+    return REVIEW_TASK.format(context=context, lines=sh.quote(item["lines"]), text=item["text"])
+
+
+def review_sentence(backend, sh: Sheet, item: dict) -> str:
+    """Ask the model whether one sentence says only what its lines say. Returns the
+    problem it reports, or "" if it finds none."""
+    reply = backend.complete(REVIEW_SYSTEM, "", [{"role": "user", "content": _review_request(sh, item)}], REVIEW_SCHEMA)
     if reply.get("verdict") != "not_supported":
         return ""
     nowhere = [c.get("claim", "") for c in reply.get("claims") or [] if isinstance(c, dict) and c.get("found") == "nowhere"]
     said = reply.get("problem") or (f"The lines do not say this: {nowhere[0]}" if nowhere else "")
     return _fix_latex(str(said)) or "not supported by its lines"
+
+
+def careful_doubt(backend, sh: Sheet, item: dict) -> str:
+    """What the model, given time to reason, finds different between a sentence and its lines,
+    or "". `backend` has its reasoning switched on: without it this turns down too much."""
+    request = _review_request(sh, item).replace(
+        "THE LINES THE SENTENCE RESTATES:", "THE RECORD:").replace("THE SENTENCE:", "SENTENCE:")
+    reply = backend.complete(CAREFUL_SYSTEM, "", [{"role": "user", "content": request}], CAREFUL_SCHEMA)
+    if reply.get("same") is not False:
+        return ""
+    said = " ".join(str(d) for d in reply.get("differences") or [])
+    return _fix_latex(said) or "It does not say the same as its lines."
 
 
 def _exact_item(sh: Sheet, number: int) -> dict:
@@ -1903,7 +1995,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                 item, problem = again, ""
         if not problem:
             steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
-            kept.append((item["lines"][0], {"text": item["text"], "steps": steps,
+            kept.append((item["lines"][0], {"text": _with_conditions(sh, item["lines"], item["text"], audience), "steps": steps,
                                            "lines": [n - 1 for n in item["lines"]]}))
         else:
             # Fail closed: show what Lean's goals say instead of a sentence in doubt.
@@ -2159,8 +2251,9 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     """A saved explanation whose proof has not changed, with what fixed code has since
     learned to do applied to it. No model is asked: a formula such as "\\cos x^2" is put
     right from the lines (`_function_powers`), and a line that no saved sentence covers
-    is shown as it stands (earlier versions showed only the lines about steps). Doing it
-    again changes nothing."""
+    is shown as it stands (earlier versions showed only the lines about steps). A sentence
+    that a comparison with Lean's lines now shows to be wrong gives way to those lines.
+    Doing it again changes nothing."""
     over = entry.get("overview")
     if over is not None and (not wants_overview(thm)
                              or over.get("hash") != _overview_hash(entry.get("key", ""), thm, consts)):
@@ -2184,22 +2277,91 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
             items = saved.get(audience)
             if not isinstance(items, list):
                 continue
+            refused = {}  # line, from 0: what a rule of today has against the sentence for it
+            passed = []
             for item in items:
                 if not item.get("exact"):
-                    item["text"] = _settled(item["text"], sh, [n + 1 for n in item["lines"]], audience)
-            covered = {n for item in items for n in item["lines"]}  # from 0, as the page stores them
-            missing = [n for n in range(len(sh.lines)) if n not in covered]
-            if not missing:
-                continue
-            placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), 0, item) for item in items]
-                            + [(n, 1, _exact_item(sh, n + 1)) for n in missing], key=lambda entry_: entry_[:2])
-            moved = {id(item): position for position, (_, _, item) in enumerate(placed, 1)}
-            mine = [f for f in entry["findings"] if f.get("subproof") == sub.id and f.get("audience") == audience]
-            for finding in mine:
-                if 1 <= finding["item"] <= len(items):
-                    finding["item"] = moved[id(items[finding["item"] - 1])]
-            saved[audience] = [item for _, _, item in placed]
+                    lines = [n + 1 for n in item["lines"]]
+                    text = _settled(item["text"].split(_ALSO)[0], sh, lines, audience)
+                    wrong = _against_the_record(sh, lines, text)
+                    item["text"] = _with_conditions(sh, lines, text, audience)
+                    if wrong and lines:
+                        refused.update({n: " ".join(wrong) for n in item["lines"]})
+                        continue
+                passed.append(item)
+            _give_way(entry, sub.id, audience, sh, passed, refused, "rule")
     return entry
+
+
+def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[dict],
+              refused: dict[int, str], source: str) -> None:
+    """Keep only the sentences in `passed` of one saved reading of one part, and show every line
+    that none of them covers as it stands. `refused`: what `source` has against a sentence that
+    went, by the numbers (from 0) of its lines."""
+    was = entry["subproofs"][sub_id][audience]
+    covered = {n for item in passed for n in item["lines"]}  # from 0, as the page stores them
+    missing = [n for n in range(len(sh.lines)) if n not in covered]
+    if not missing and len(passed) == len(was):
+        return
+    placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), 0, item) for item in passed]
+                    + [(n, 1, _exact_item(sh, n + 1)) for n in missing], key=lambda entry_: entry_[:2])
+    moved = {id(item): position for position, (_, _, item) in enumerate(placed, 1)}
+    kept = []
+    for finding in entry["findings"]:
+        if finding.get("subproof") == sub_id and finding.get("audience") == audience and 1 <= finding["item"] <= len(was):
+            if id(was[finding["item"] - 1]) not in moved:
+                continue  # about a sentence that is gone
+            finding["item"] = moved[id(was[finding["item"] - 1])]
+        kept.append(finding)
+    entry["findings"] = kept + [
+        {"item": position, "problem": refused[item["lines"][0]], "source": source,
+         "subproof": sub_id, "audience": audience}
+        for position, (_, _, item) in enumerate(placed, 1)
+        if item.get("exact") and item["lines"][0] in refused and item["lines"][0] in missing]
+    entry["subproofs"][sub_id][audience] = [item for _, _, item in placed]
+
+
+def careful_left(entry: dict | None, audience: str) -> int:
+    """How many sentences of one reading of a proof the careful check has not looked at."""
+    return sum(1 for part in ((entry or {}).get("subproofs") or {}).values() for item in part.get(audience) or []
+               if not item.get("exact") and not item.get("careful"))
+
+
+def careful_check(doc: Document, out_path: Path, backend, tid: str, audience: str,
+                  report=lambda event: None, should_stop=lambda: False) -> None:
+    """Have the model reason about every sentence of one saved reading of one proof, one at a
+    time. A sentence it turns down gives way to Lean's exact lines; the others are marked as
+    looked at ("passed", or "no answer"), so that a check that is stopped is gone on with, not
+    begun again. Saved after every sentence: Stopped is raised with all of that kept."""
+    backend.should_stop = should_stop
+    result = valid_cached(doc, out_path)
+    entry, thm = result["theorems"].get(tid), doc.theorem(tid)
+    if entry is None:
+        raise ExplainError("This proof has no reading to check yet.")
+    whole = json.loads(out_path.read_text(encoding="utf-8"))
+    whole["theorems"][tid] = entry
+    for sub in thm.subproofs():
+        if audience not in (entry["subproofs"].get(sub.id) or {}):
+            continue
+        sh = sheet(thm, sub, doc.consts)
+        for item in list(entry["subproofs"][sub.id][audience]):
+            if item.get("exact") or item.get("careful"):
+                continue
+            if should_stop():
+                raise Cancelled("stopped")
+            started, doubt = time.monotonic(), ""
+            try:
+                doubt = careful_doubt(backend, sh, {"lines": [n + 1 for n in item["lines"]], "text": item["text"]})
+                item["careful"] = "passed"
+            except AnswerError:
+                item["careful"] = "no answer"
+            if doubt:
+                now = entry["subproofs"][sub.id][audience]
+                _give_way(entry, sub.id, audience, sh, [other for other in now if other is not item],
+                          {n: doubt for n in item["lines"]}, "careful")
+            out_path.write_text(json.dumps(whole, ensure_ascii=False, indent=1), encoding="utf-8")
+            report({"type": "careful", "turned_down": bool(doubt), "answered": item["careful"] == "passed",
+                    "seconds": time.monotonic() - started})
 
 
 def valid_cached(doc: Document, out_path: Path) -> dict:

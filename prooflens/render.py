@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .accuracy import WRONG, caution
 from .model import Document
 
 TEMPLATE = Path(__file__).with_name("viewer.html")
@@ -62,6 +63,7 @@ def render(doc: Document, explanations: dict | None, out_path: Path, pending: bo
         "consts": {k: v for k, v in doc.consts.items() if k in used},
         "explanations": explanations.get("theorems", {}),
         "failed": explanations.get("failed", {}),
+        "caution": {reader: caution(reader, explanations.get("model")) for reader in WRONG},
         "app": app,
     }
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")

@@ -30,11 +30,12 @@ from urllib.parse import urlparse
 
 from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
                        BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend)
-from .explain import (AUDIENCES, ExplainError, explain_document, explainable, missing_parts,
+from .explain import (AUDIENCES, ExplainError, careful_check, careful_left, explain_document, explainable, missing_parts,
                       OVERVIEW, valid_cached, wants_overview)
 from .extract import (ExtractError, MathlibNeeded, app_data_dir, extract, extractor_is_built,
                       find_lake, mathlib_ready, resolve_env, setup_mathlib)
 from . import firstrun
+from .accuracy import careful_note
 from .export import FORMATS, ExportError, default_name, export
 from .model import build_document
 from .render import render
@@ -51,6 +52,8 @@ AUTO_LIMIT = 8
 # Seconds the default local model takes for one part of a proof, for one reader, measured
 # over 49 proofs. Only the first estimate uses it: after that a run goes by its own pace.
 SECONDS_PER_PART = 25
+# Seconds the default local model reasons about one sentence in the careful check, measured over 304.
+SECONDS_PER_CAREFUL = 28
 READER_NAMES = {"mathematician": "Mathematician", "lean_learner": "Learning Lean",
                 "undergraduate": "Undergraduate"}
 
@@ -120,16 +123,23 @@ class Controller:
         self.paid: dict[tuple[str, str], str] = {}
         self.asked: list[tuple[str, str]] = []  # the pairs the window is asking about now
         self.again_summary: set[tuple[str, str]] = set()  # pairs whose summary alone is to be written anew
+        self.careful: tuple[str, str] | None = None  # the pair whose sentences are being checked carefully now
+        self._careful_pace = [0, 0.0]  # sentences checked so since the app started, and the seconds they took
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
-                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True}
+                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True,
+                    "careful": None}
 
     # ---- environment ------------------------------------------------------
 
     def backend(self) -> OllamaBackend:
-        # The model's "reasoning" mode is not offered in the app: with the default
-        # model it took many minutes per proof and often ran out of room mid-answer.
+        # The model does not reason before it writes: with the default model that took
+        # many minutes per proof and often ran out of room mid-answer.
         return OllamaBackend(self.settings.data["model"], think=False)
+
+    def reasoning_backend(self) -> OllamaBackend:
+        """For the careful check of finished sentences, where reasoning is what makes the difference."""
+        return OllamaBackend(self.settings.data["model"], think=True)
 
     def summaries(self) -> ClaudeBackend | None:
         """What writes the summaries, if the user has chosen Claude for them. Everything else
@@ -297,7 +307,7 @@ class Controller:
             self.doc, self.wanted, self.again, self.gave_up, self.now, self._done = None, [], set(), set(), None, 0
             self.paid, self.asked, self.again_summary = {}, [], set()
             self.job.update(state="running", file=str(file), done=0, total=0, left=None, error=None, waitsFor=False,
-                            summary=None, proofs=None, question=None, generation=self.job["generation"] + 1,
+                            summary=None, proofs=None, question=None, careful=None, generation=self.job["generation"] + 1,
                             message="Checking the proofs with Lean…")
         threading.Thread(target=self._run, args=(file, force), daemon=True).start()
 
@@ -338,6 +348,7 @@ class Controller:
                 ids = [i for i in ids if i in known]
                 self.wanted = ids + [i for i in self.wanted if i not in ids]
             if again:
+                self.job["careful"] = None  # what it said was about the sentences now to be replaced
                 self.again |= {(i, r) for i in ids for r in self._readers()}
             self.gave_up -= {(i, r) for i in ids or known for r in AUDIENCES}
             if one and ids:
@@ -381,11 +392,12 @@ class Controller:
             result = valid_cached(doc, out / "explanations.json")
             with self._lock:
                 self.result = result
-                running = self.job["state"] == "running"
+                running = self.job["state"] == "running" and self.careful is None
                 waiting: dict[str, list[str]] = {}
                 for tid, reader, _ in self._queue() if running else []:
                     waiting.setdefault(tid, []).append(reader)
-                state = {"waiting": waiting, "now": list(self.now) if self.now and running else None}
+                state = {"waiting": waiting, "now": list(self.now) if self.now and running else None,
+                         "careful": list(self.careful) if self.careful else None}
             self.page_data = render(doc, result, out / "page.html", pending=running,
                                     katex_base="/vendor/katex", app=state)
             self.page = out / "page.html"
@@ -458,14 +470,7 @@ class Controller:
             with self._lock:
                 self.now = None
                 self.job["waitsFor"] = waits
-                final = self.result
-                self.job.update(state=state, message="", left=None, error=error, summary={
-                    "proofs": len(doc.theorems),
-                    "explained": sum(1 for t in final["theorems"].values() if t.get("subproofs")),
-                    "flagged": sum(len(t.get("findings", [])) for t in final["theorems"].values()),
-                    "skipped": len(doc.theorems) - len(explainable(doc)),
-                    "unproved": sum(1 for t in doc.theorems if t.status in ("error", "incomplete")
-                                    or any(r["kind"] == "unproved" for r in t.rests))})
+                self.job.update(state=state, message="", left=None, error=error, summary=self._summary())
 
         try:
             backend = None
@@ -513,6 +518,78 @@ class Controller:
         except Exception as e:  # a bug: report it in the window instead of dying silently
             finish("error", f"Unexpected error: {e!r}")
         self._show()
+
+    def _summary(self) -> dict:
+        """What the toolbar says of the file once nothing is being written."""
+        doc, final = self.doc, self.result
+        return {"proofs": len(doc.theorems),
+                "explained": sum(1 for t in final["theorems"].values() if t.get("subproofs")),
+                "flagged": sum(len(t.get("findings", [])) for t in final["theorems"].values()),
+                "skipped": len(doc.theorems) - len(explainable(doc)),
+                "unproved": sum(1 for t in doc.theorems if t.status in ("error", "incomplete")
+                                or any(r["kind"] == "unproved" for r in t.rests))}
+
+    # ---- the careful check --------------------------------------------------
+
+    def _careful_seconds(self) -> float:
+        """A sentence takes from 6 seconds to over a minute, so the usual figure counts for ten
+        sentences: one slow one must not make the time left jump."""
+        sentences, seconds = self._careful_pace
+        return (10 * SECONDS_PER_CAREFUL + seconds) / (10 + sentences)
+
+    def check_carefully(self, tid: str, reader: str) -> None:
+        """Have the model reason once more about every sentence of one reading of one proof.
+        It is slow, so it runs only when asked for, and nothing else is written meanwhile."""
+        with self._lock:
+            if self.job["state"] == "running" or self.doc is None:
+                raise ValueError("ProofLens is still at work on the open file. Wait until it is done, or press Stop first.")
+            total = careful_left(self.result["theorems"].get(tid), reader) if reader in AUDIENCES else 0
+            if not total:
+                raise ValueError("There is no sentence of this reading left to check.")
+            before = self.job["state"]
+            self._stop.clear()
+            self.careful = (tid, reader)
+            name = self.doc.theorem(tid).label
+            self.job.update(state="running", careful=None, done=0, total=total, left=round(total * self._careful_seconds()),
+                            message=f"Careful check of {name} ({READER_NAMES[reader]} reading)")
+            threading.Thread(target=self._check, args=(before, name, total), daemon=True).start()
+
+    def _check(self, before: str, name: str, total: int) -> None:
+        tid, reader = self.careful
+        told = {"name": name, "reader": READER_NAMES[reader], "checked": 0, "turnedDown": 0, "noAnswer": 0,
+                "left": total, "error": None}
+
+        def report(event: dict) -> None:
+            with self._lock:
+                told["checked"] += 1
+                told["left"] -= 1
+                told["turnedDown"] += event["turned_down"]
+                told["noAnswer"] += not event["answered"]
+                self._careful_pace[0] += 1
+                self._careful_pace[1] += event["seconds"]
+                self.job.update(done=told["checked"], left=round(told["left"] * self._careful_seconds()))
+            if event["turned_down"]:
+                self._show()  # Lean's exact line is on screen in its place at once
+
+        self._show()
+        try:
+            careful_check(self.doc, self.out / "explanations.json", self.reasoning_backend(), tid, reader, report, self._stop.is_set)
+        except Stopped:
+            pass  # what was checked is kept, and the rest can be checked later
+        except (ExplainError, BackendError, OSError, ValueError) as e:
+            told["error"] = str(e)
+        except Exception as e:  # a bug: report it in the window instead of dying silently
+            told["error"] = f"Unexpected error: {e!r}"
+        self.careful = None
+        with self._lock:
+            # As it stood before: a file whose writing had been stopped can still be gone on with.
+            self.job.update(state=before, message="", left=None, careful=told)
+        self._show()
+        with self._lock:
+            if self.job["state"] != "running":
+                self.job["summary"] = self._summary()
+                if before == "done" and self._queue():
+                    self._kick()  # asked for in the meantime
 
     def download_mathlib(self) -> None:
         """Download Mathlib in the background, then reopen the file that needed it."""
@@ -708,6 +785,7 @@ class Controller:
                          "readers": self.settings.data.get("readers", "one"),
                          "summaries": self.settings.data.get("summaries", "local"),
                          "claudeLimit": self.budget.limit},
+            "carefulSeconds": self._careful_seconds(),
             "spent": self.budget.spent,
             "limitHit": self.budget.hit,
             "recent": [r for r in self.settings.data["recent"] if Path(r).is_file()],
@@ -747,7 +825,8 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
                 return self._json({"error": "forbidden"}, 403)
             path = urlparse(self.path).path
             if path == "/":
-                html = SHELL.read_text(encoding="utf-8").replace("__TOKEN__", token)
+                html = SHELL.read_text(encoding="utf-8").replace("__TOKEN__", token).replace(
+                    "__CAREFUL__", careful_note())
                 return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             if path == "/page":
                 if controller.page is None or not controller.page.exists():
@@ -790,6 +869,8 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
                     if ids != "all" and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
                         raise ValueError("Say which proofs to explain.")
                     controller.explain(ids, again=bool(body.get("again")), reader=body.get("reader"))
+                elif path == "/api/careful":
+                    controller.check_carefully(str(body.get("id", "")), str(body.get("reader", "")))
                 elif path == "/api/summaries":
                     count = body.get("count")
                     controller.answer(str(body.get("choice", "")), count if isinstance(count, int) else -1)

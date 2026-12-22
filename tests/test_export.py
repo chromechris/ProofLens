@@ -323,3 +323,19 @@ def test_a_file_without_steps_says_there_is_nothing_to_export():
          "pos": {"line": 1, "col": 0, "endLine": 1, "endCol": 24}}]}
     with pytest.raises(export.ExportError, match="no proof with steps"):
         export.collect(build_document(trace, source), None, "exact")
+
+
+def test_the_measured_error_rate_is_stated_for_the_reading_and_the_model_that_wrote_it():
+    from prooflens.accuracy import WRONG, caution
+
+    doc = load()
+    _, saved = readings(doc)
+    saved["model"] = "gemma4:12b (local, via Ollama)"
+    made = export.collect(doc, saved, "mathematician")["made"]
+    wrong, of = WRONG["mathematician"]
+    assert f"one sentence in {round(of / wrong)} of this reading was wrong ({wrong} of {of})" in made
+    assert "category theory" in made and "AI models" in made
+    # Another model's sentences were not part of that check, and the Exact reading has none.
+    assert "has not been measured" in caution("undergraduate", "claude-opus-5-5 (Claude API)")
+    assert caution("exact", "gemma4:12b (local, via Ollama)") == ""
+    assert "one sentence in" not in export.collect(doc, None, "exact")["made"]
