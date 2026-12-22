@@ -1053,3 +1053,152 @@ def test_what_it_suffices_to_prove_may_not_be_told_as_proved():
     one_way = " ".join(sentence_problems(sh, "mathematician", item("The claim is equivalent to $2a \\le 2b$.", n)))
     assert "one direction only" in one_way
     assert not told("It suffices to prove that $2a \\le 2b$, because this gives the claim by routine arithmetic.")
+
+
+def test_several_variables_lean_named_itself_are_not_powers_of_one():
+    """x✝³ x✝² x✝¹ x✝ came back from the model as x^3, x^2, x^1, x'."""
+    from prooflens.explain import _daggers, _primes
+
+    lean = "Given `x✝² x✝¹ x✝ : Int`, `inst✝¹ : Ring R`, `α✝ : Type`."
+    assert _primes(lean) == "Given `x''' x'' x' : Int`, `inst✝¹ : Ring R`, `α' : Type`."
+    assert _daggers("x''' x'' x'") == "x✝² x✝¹ x✝" and _primes("x✝¹", 2) == "x'''"
+
+    trace = json.loads((ROOT / "tests/fixtures/Patterns.trace.json").read_text(encoding="utf-8"))
+    source = next(p for p in (ROOT / "tests/fixtures/Patterns.lean", ROOT / "examples/Patterns.lean") if p.exists())
+    doc = build_document(trace, source.read_text(encoding="utf-8"))
+    thm = next(t for t in doc.theorems if t.name == "ne_nil_of_length_eq")
+    sh = next(s for s in (sheet(thm, p, doc.consts) for p in thm.subproofs()) if any("tail''" in x for x in s.shown))
+    assert "✝" not in sh.text
+    at = next(i for i, line in enumerate(sh.shown, 1) if "tail''" in line)
+    power = rule_findings(sh, "mathematician", [item("The length of $tail^2$ is that of $tail'$.", at)])
+    assert any("writes a power of tail" in f["problem"] for f in power)
+    right = rule_findings(sh, "mathematician", [item("The length of $tail''$ is that of $tail'$.", at)])
+    assert not any("power" in f["problem"] for f in right)
+
+
+def test_names_and_iterates_are_set_as_such_in_formulas():
+    """`this : t < 3` in slanted letters is a product of four; of Lean's f^[n] only `[` was raised."""
+    from prooflens.explain import _settled
+
+    trace = json.loads((ROOT / "tests/fixtures/Imo1964Q1.trace.json").read_text(encoding="utf-8"))
+    doc = build_document(trace, (ROOT / "tests/fixtures/Imo1964Q1.lean").read_text(encoding="utf-8"))
+    thm = next(t for t in doc.theorems if t.name == "imo1964_q1a")
+    sh = next(s for s in (sheet(thm, p, doc.consts) for p in thm.subproofs()) if "this" in s.facts)
+    once = _settled("We have $this : t < 3$, as this shows, and $f^[n] x = f^[2 * n] y$.", sh, [1], "lean_learner")
+    assert once == "We have $\\text{this} : t < 3$, as this shows, and $f^{[n]} x = f^{[2 * n]} y$."
+    assert _settled(once, sh, [1], "lean_learner") == once
+
+    # Lean's own words too, but no command, nothing upright already, and no product the lines do not name.
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = "Given `s : Finset α`. To prove: `card s = max a b`."
+    for text, shown in (("$card s = \\max(a, b)$", "$\\text{card}\\, s = \\max(a, b)$"),
+                        ("$\\frac{card s}{2}$", "$\\frac{\\text{card}\\, s}{2}$"),
+                        ("$\\operatorname{card}(s) + \\text{the card of } s$",) * 2,
+                        ("$abc + \\mathbb{N}$",) * 2):
+        assert _settled(text, sh, [1], "mathematician") == shown == _settled(shown, sh, [1], "mathematician")
+
+
+def test_a_quote_keeps_leans_dot():
+    """`\\cdot` in quoted code became `*`, also where Lean has `•`."""
+    from prooflens.explain import _settled
+
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = "Given `p : R`. To prove: `∃ k, k • p * a = z • r`."
+    sh.text = sh.shown[0]
+    text = "The claim is `∃ k, k \\cdot p \\cdot a = z \\cdot r`, and `2 * a` is not in it."
+    assert _settled(text, sh, [1], "lean_learner") == \
+        "The claim is `∃ k, k • p * a = z • r`, and `2 * a` is not in it."
+
+
+def test_a_formula_with_a_lost_sign_and_real_numbers_from_nowhere_are_refused():
+    """Both seen in the readings of Mathlib's `zsmul_mem_zmultiples_iff_exists_sub_div`."""
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    said = lambda text: " ".join(f["problem"] for f in rule_findings(sh, "undergraduate", [item(text, 1)]))
+    assert "quotation mark" in said('We have $k ") ", p = z ", r$.')
+    assert "quotation mark" not in said('We have "p" and $x \\text{ is "q" } y$.')
+    assert "speaks of real numbers" in said("The real number representation of $z$ is not zero.")
+    assert "speaks of real numbers" not in said("This is the real content of the claim.")
+    sh.text += " `x : ℝ`"
+    assert "speaks of real numbers" not in said("Let $x$ be a real number.")
+
+
+def test_an_element_of_x_is_not_of_the_identity_of_x():
+    from prooflens.explain import _settled
+
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = "Given `X : Frm`, `x : ↑X`. To prove: `(hom (𝟙 X)) x = x`."
+    assert _settled("Given $x : \\mathbb{1}X$, we show $\\mathbb{1}X(x) = x$.", sh, [1], "lean_learner") == \
+        "Given $x : X$, we show $\\mathbb{1}X(x) = x$."
+
+
+def test_names_that_look_alike_or_look_like_other_signs():
+    """All three seen in readings of a file of odd names."""
+    from prooflens.explain import _settled
+
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    said = lambda text: " ".join(f["problem"] for f in rule_findings(sh, "mathematician", [item(text, 1)]))
+    # x₂ and x2 are two variables
+    sh.shown[0] = "Given `x₁ x₂ x2 : ℤ`, `h : x₁ ^ 2 = x2`. To prove: `x₁ ^ 2 + x₂ = x2 + x₂`."
+    for wrong in ("$x_1^2 + x_2 = x_2 + x_2$", "$x_1^2 = x_2$", "Let $x_1, x_2, x_2$ be integers",
+                  r"$x_1^2 + x_2 = \text{x2} + \text{x2}$"):  # told apart, but the formula is another one
+        assert "mixes them up" in said(wrong), wrong
+    for right in (r"$x_1^{2} + x_2 = \text{x2} + x_2$", r"$x_1^2 = \text{x2}$", r"$x_1, x_2, \text{x2} \in \mathbb{Z}$",
+                  "$x_1$ is an integer"):
+        assert "mixes them up" not in said(right), right
+    sh.shown[0] = "Given `x₁ x₂ : ℤ`. To prove: `x₁ = x₂`."
+    assert "mixes them up" not in said("We show $x_1 = x_2 + x_2$.")
+    # a' is a fact, a''' the number
+    sh.shown[0] = "Introduces `a''' b' : ℤ`; adds the known facts `a'' : a''' = 2`, `a' : b' = a'''`."
+    assert "It writes a' as if it were a number" in said("Let $a'$ and $b'$ be integers with $a' = 2$ and $b' = a'$.")
+    assert "as if it were" in said("Substituting the values of $a'$ and $b'$, it remains to prove $2^2 = 4$.")
+    assert "as if it were" not in said("We have $a''' = 2$ by $a'' : a''' = 2$, and $b' = a'''$.")
+    # f '' s is the image of s, not a second derivative
+    sh.text = sh.shown[0] = "To prove: `f '' s ⊆ f '' (t ∩ u)`."
+    assert _settled("We show $f''s \\subseteq f''(t \\cap u)$ and $f x \\in f\\text{''}t_1$.", sh, [1], "mathematician") == \
+        "We show $f(s) \\subseteq f(t \\cap u)$ and $f x \\in f(t_1)$."
+    sh.text = sh.shown[0] = "To prove: `f'' x = f '' s`."  # then nobody can tell them apart
+    assert _settled("We show $f''x$.", sh, [1], "mathematician") == "We show $f''x$."
+
+
+def test_a_power_of_an_inverse_keeps_its_brackets():
+    """`g⁻¹ ^ n ^ j` came back as g^{-1}^{n^j}, which does not display, and as g^{-1^{n^j}}."""
+    from prooflens.explain import _settled
+
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = "Given `g : G`. To prove: `g⁻¹ ^ n ^ j = 1`."
+    for said in ("$g^{-1}^{n^j} = 1$", "$g^{-1^{n^j}} = 1$", "$g^{-1}{^{n^j}} = 1$", "$(g^{-1})^{n^j} = 1$"):
+        assert _settled(said, sh, [1], "mathematician") == "$(g^{-1})^{n^j} = 1$"
+    sh.shown[0] = "To prove: `g ^ (-1) ^ n = 1`."
+    assert _settled("$g^{-1^{n}} = 1$", sh, [1], "mathematician") == "$g^{-1^{n}} = 1$"
+    said = lambda text: " ".join(f["problem"] for f in rule_findings(sh, "mathematician", [item(text, 1)]))
+    assert "power of a power" in said("We have $2^3^{(n/3)} = 1$.")
+    for fine in ("$2^{3^{n}} = a^2 b^3$", "$(2^3)^{n} = x'^{2}$", "$g^{-1}^{n^j} = 1$", "$x^{a_{1}} y^2$"):
+        assert "power of a power" not in said(f"We have {fine}.")
+
+
+def test_an_element_is_not_a_subset_and_an_iterate_has_no_bar():
+    """Both seen in the reading of Mathlib's `smul_eq_self_of_preimage_zpow_eq_self`."""
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = "Given `s : Set G`, `h : A ⊆ B`. To prove: `f^[j] (g' * y) ∈ s`."
+    said = lambda text: " ".join(f["problem"] for f in rule_findings(sh, "lean_learner", [item(text, 1)]))
+    assert "`∈`, not `⊆`" in said("The goal is $f^{[j]} (g' * y) \\subset s$.")
+    assert "`∈`, not `⊆`" in said("The goal is $f^{[j]} (g' * y) \\subseteq s$.")
+    assert "not `⊆`" not in said("The goal is $f^{[j]} (g' * y) \\in s$, where $A \\subseteq B$ and $s \\subset G$.")
+    assert "a bar in it" in said("The set is $(x \\mapsto x^n)^{[j] \\| -1} s$.")
+    assert "a bar in it" not in said("We have $\\|x\\|^{2} = |x|^{2}$.")
+
+
+def test_a_primed_name_of_the_models_own_making_is_refused():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    made_up = rule_findings(sh, "mathematician", [item("We are given $p' \\land q$ and show $q \\land p$.", 1)])
+    assert any("It speaks of p', a name the lines do not have" in f["problem"] for f in made_up)
+    right = rule_findings(sh, "mathematician", [item("We are given $p \\land q$ and show $q \\land p$.", 1)])
+    assert not any("a name the lines do not have" in f["problem"] for f in right)

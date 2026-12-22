@@ -11,7 +11,7 @@ import pytest
 
 from prooflens import app as app_module
 from prooflens.app import Controller, Settings, make_server
-from prooflens.backends import AnswerError, BackendError
+from prooflens.backends import AnswerError, BackendError, NotReady
 from prooflens.explain import REVIEW_SCHEMA
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +32,9 @@ class FakeModel:
         return ["fake:latest"]
 
     def has_model(self, installed):
+        return True
+
+    def in_memory(self, timeout=10):
         return True
 
     def prepare(self):
@@ -99,7 +102,7 @@ READERS = ("mathematician", "lean_learner", "undergraduate")
 def test_opening_a_file_explains_every_proof(controller):
     job = run(controller)
     assert job["state"] == "done", job["error"]
-    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 0, "skipped": 0}
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 0, "skipped": 0, "unproved": 0}
     assert job["done"] == job["total"] == 6  # the parts of the five proofs, for the one reader in view
     assert job["proofs"] == {"all": 5, "wanted": 5, "allSeconds": 0}
     page = controller.page.read_text(encoding="utf-8")
@@ -130,7 +133,7 @@ def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     assert job["state"] == "done" and job["done"] == 6
     # The 5 lines of and_swap (its goal and four steps), each shown exactly; the other
     # proofs are untouched.
-    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 5, "skipped": 0}
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 5, "skipped": 0, "unproved": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
         controller.page.read_text(encoding="utf-8"), re.S).group(1))
@@ -635,3 +638,82 @@ def test_the_question_is_answered_through_the_page(server, paying):
     assert call(base + "/api/summaries", token, {"choice": "claude", "count": 5})[0] == 200
     wait(paying)
     assert len(summaries_of(paying)) == 5
+
+
+def test_writing_goes_on_by_itself_once_ollama_is_started_from_the_window(controller, monkeypatch):
+    model, down = controller.model, [True]
+
+    def prepare():
+        if down[0]:
+            raise NotReady("could not reach Ollama at http://127.0.0.1:11434.")
+
+    monkeypatch.setattr(model, "prepare", prepare)
+    monkeypatch.setattr(model, "has_model", lambda installed: not down[0])
+    job = run(controller)
+    assert job["state"] == "error" and job["waitsFor"] and readers_written(controller) == {}
+    # Started, but the model is not there yet: nothing is tried again.
+    monkeypatch.setattr(app_module.firstrun, "start_ollama", lambda report: None)
+    controller.set_up("ollama")
+    settled(controller)
+    assert controller.status()["job"]["state"] == "error"
+    monkeypatch.setattr(app_module.firstrun, "download_model", lambda *a: down.clear() or down.append(False))
+    controller.set_up("model")
+    settled(controller)
+    job = wait(controller)
+    assert job["state"] == "done" and not job["waitsFor"] and len(readers_written(controller)) == 5
+    # Another kind of failure is not taken up again by itself.
+    down[0] = False
+    monkeypatch.setattr(model, "prepare", lambda: (_ for _ in ()).throw(BackendError("broken")))
+    job = run(controller, force=True)
+    assert job["state"] == "error" and not job["waitsFor"]
+
+
+def settled(controller):
+    for _ in range(200):
+        if controller.status()["setup"]["state"] != "running":
+            time.sleep(0.05)
+            return
+        time.sleep(0.02)
+    raise AssertionError("setting up did not end")
+
+
+def test_the_window_is_told_whether_the_model_is_loaded(controller):
+    class Loading(FakeModel):
+        loaded = False
+
+        def in_memory(self, timeout=10):
+            if self.loaded is None:
+                raise BackendError("an old Ollama that cannot say")
+            return self.loaded
+
+    controller.model = Loading()
+    seen = []
+    for controller.model.loaded in (False, True, None):
+        seen.append(controller.checks(fresh=True)["modelLoaded"])
+    assert seen == [False, True, True]
+
+
+def test_an_example_is_called_by_its_line(controller):
+    run(controller)
+    controller.doc.theorems[1].name = "example"
+    label = f"example, line {controller.doc.theorems[1].start[0]}"
+    assert controller.doc.theorems[1].label == label and controller.doc.theorems[0].label == controller.doc.theorems[0].name
+    controller._show()
+    assert [t["label"] for t in page_data(controller)["theorems"]][:2] == [controller.doc.theorems[0].name, label]
+    controller.now = ("t1", "mathematician")
+    controller._progress()
+    assert label in controller.job["message"]
+
+
+def test_the_toolbar_counts_what_is_not_proved(controller, monkeypatch, tmp_path):
+    source = tmp_path / "Rests.lean"
+    source.write_bytes((ROOT / "tests/fixtures/Rests.lean").read_bytes())
+    trace = json.loads((ROOT / "tests/fixtures/Rests.trace.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(app_module, "extract", lambda *a, **k: trace)
+    controller.start(str(source))
+    summary = wait(controller)["summary"]
+    doc = controller.doc
+    marked = [t.name for t in doc.theorems if t.status in ("error", "incomplete") or any(
+        r["kind"] == "unproved" for r in t.rests)]
+    assert summary["unproved"] == len(marked) == 8
+    assert summary["proofs"] - summary["skipped"] == controller.status()["job"]["proofs"]["all"]

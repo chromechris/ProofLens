@@ -68,6 +68,7 @@ main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap:
 .badge.ok { background: var(--ok-bg); color: var(--ok); }
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
+.rests { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 14px; }
 .doc { color: var(--muted); margin: 0 0 10px; }
 .stmt { background: var(--code-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
 .problem { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
@@ -224,6 +225,14 @@ document.getElementById('meta').textContent = DATA.file + ' · ' + DATA.lean;
 const hasAny = () => Object.values(DATA.explanations).some(e => Object.keys(e.subproofs || {}).length > 0);
 const FROM_LEAN = '<b>From Lean:</b> the statements, every step, and the goals before and after each step. ';
 function trustHtml(aud) {
+  if (!DATA.theorems.length) {
+    return '<b>There is no proof in this file.</b> Lean checked it and found no theorem, lemma or example, so there is nothing to explain.';
+  }
+  if (!DATA.theorems.some(t => t.status === 'verified' && t.root)) {
+    return '<b>There is nothing to explain step by step here.</b> ' + (DATA.theorems.some(t => t.status !== 'term')
+      ? 'What Lean did not accept is marked below; a proof written as a single term has no steps.'
+      : 'Lean accepts the file, but each of its proofs is written as a single term, and ProofLens reads out tactic steps (<code>by …</code>).');
+  }
   if (aud === 'exact') {
     return FROM_LEAN + '<b>Exact reading:</b> each line below is assembled from those goals by fixed rules. ' +
       'No AI model wrote or reworded any of it, so it reads stiffly and keeps Lean\'s own names and notation. ' +
@@ -371,7 +380,8 @@ function readingText(t, a) {
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   const label = a === 'exact' ? 'Exact reading: from Lean\'s goals by fixed rules, no model'
     : READER[a] + ' reading' + (DATA.model ? ', written by ' + DATA.model : '') + ', checked against Lean\'s goals';
-  const out = ['**' + t.name + '** (' + label + '; ProofLens)', '', '```lean', t.statement, '```', ''];
+  const out = ['**' + t.label + '** (' + label + '; ProofLens)', '', '```lean', t.statement, '```', ''];
+  t.rests.forEach(r => out.push('*' + r.text + '*', ''));
   const over = a !== 'exact' && expl && expl.overview && expl.overview[a];
   const gone = over && over.length ? ((expl.overview.dropped || {})[a] || 0) : 0;
   const by = over && over.length && (expl.overview.by || {})[a];
@@ -417,7 +427,7 @@ function shapeText(t) {
   const n = (k, one, many) => k + ' ' + (k === 1 ? one : many);
   const bits = [n(sh.steps, 'step', 'steps') + (sh.parts > 1 ? ' in ' + sh.parts + ' parts' : '')];
   if (sh.searches) bits.push(n(sh.searches, 'step is', 'steps are') + ' found by an automatic tactic');
-  if (sh.lemmas.length) bits.push('names ' + n(sh.lemmas.length, 'library lemma', 'library lemmas') + ': ' +
+  if (sh.lemmas.length) bits.push('names ' + n(sh.lemmas.length, 'lemma', 'lemmas') + ': ' +
     sh.lemmas.slice(0, 6).map(l => '`' + l + '`').join(', ') + (sh.lemmas.length > 6 ? ', …' : ''));
   return bits.join(' · ');
 }
@@ -648,12 +658,14 @@ const proofsEl = document.getElementById('proofs');
 function cardEl(t) {
   const card = el('article', 'thm');
   card.id = t.id;
-  const h = el('h2', null, t.name);
-  const [cls, label] = STATUS[t.status];
+  const h = el('h2', null, t.label);
+  const [cls, label] = t.rests.some(r => r.kind === 'unproved') ? ['warn', 'Rests on something unproved']
+    : t.rests.some(r => r.kind === 'axiom') ? ['warn', 'Rests on an added axiom'] : STATUS[t.status];
   h.appendChild(el('span', 'badge ' + cls, label));
   card.appendChild(h);
   if (t.doc) card.appendChild(el('p', 'doc', t.doc));
   card.appendChild(el('pre', 'stmt', t.statement));
+  t.rests.forEach(r => card.appendChild(el('p', 'rests nomath')).innerHTML = proseHtml(r.text));
   t.problems.forEach(p => card.appendChild(el('pre', 'problem', p)));
   if (t.status === 'error' || t.status === 'incomplete') {
     card.appendChild(el('p', 'none',
@@ -675,7 +687,7 @@ function cardEl(t) {
     card.appendChild(subproofEl(t.root, DATA.explanations[t.id], true, t));
   } else if (t.status === 'term') {
     card.appendChild(el('p', 'none',
-      'This proof is written as a single term, without tactic steps, so there are no intermediate goals to show yet.'));
+      'This proof is written as a single term, without tactic steps, so there are no steps to explain.'));
   }
   return card;
 }
@@ -704,7 +716,7 @@ function drawToc() {
   let ready = 0, steps = 0;
   const items = DATA.theorems.map(t => {
     const li = el('li');
-    li.hidden = !!tocFilter && !t.name.toLowerCase().includes(tocFilter);
+    li.hidden = !!tocFilter && !t.label.toLowerCase().includes(tocFilter);
     const b = el('button');
     const can = t.status === 'verified' && t.root;
     const state = !can ? (t.status === 'error' ? 'bad' : '')
@@ -714,7 +726,7 @@ function drawToc() {
     if (can) steps++;
     else if (state !== 'bad') b.className = 'na';
     b.appendChild(el('span', 'dot ' + state));
-    b.appendChild(document.createTextNode(t.name));
+    b.appendChild(document.createTextNode(t.label));
     b.title = !can ? STATUS[t.status][1] + (t.status === 'term' ? ' (a term: nothing to explain step by step)' : '')
       : state === 'ok' ? 'This reading is written' : state === 'busy' ? 'Being written, or waiting its turn' : 'Not written for this reader yet';
     b.addEventListener('click', () => document.getElementById(t.id).scrollIntoView({block: 'start', behavior: 'smooth'}));

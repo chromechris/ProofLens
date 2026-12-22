@@ -304,3 +304,22 @@ def test_a_pdf_that_arrives_after_the_browser_has_returned_is_waited_for(tmp_pat
         [sys.executable, "-c", ""], capture_output=True, text=True))
     with pytest.raises(export.ExportError, match="printed no PDF"):
         export.html_to_pdf(page, tmp_path / "never.pdf")
+
+
+def test_a_document_says_what_is_not_proved():
+    doc = build_document(json.loads((ROOT / "tests/fixtures/Rests.trace.json").read_text(encoding="utf-8")),
+                         (ROOT / "tests/fixtures/Rests.lean").read_text(encoding="utf-8"))
+    data = export.collect(doc, None, "exact")
+    for text in (export.to_markdown(data), export.to_latex(data), export.to_html(data)):
+        assert "Not proved yet: Lean accepts the steps of this proof" in text
+        assert "assumed without proof" in text and "compiler being correct" in text
+        assert "Also in this file, and not proved" in text and "it uses sorry" in text
+
+
+def test_a_file_without_steps_says_there_is_nothing_to_export():
+    source = "theorem t : 1 = 1 := rfl\n"
+    trace = {"file": "T.lean", "lean": "4", "messages": [], "decls": [], "consts": {}, "tactics": [], "commands": [
+        {"index": 0, "kind": "Lean.Parser.Command.theorem", "name": "t",
+         "pos": {"line": 1, "col": 0, "endLine": 1, "endCol": 24}}]}
+    with pytest.raises(export.ExportError, match="no proof with steps"):
+        export.collect(build_document(trace, source), None, "exact")

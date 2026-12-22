@@ -28,6 +28,7 @@ from . import stopping
 
 BUNDLED_LEAN_DIR = Path(__file__).resolve().parent.parent / "lean"
 EXTRACTOR_SOURCES = ("Main.lean", "lakefile.toml")
+BUILT_FROM = "built-from.txt"  # beside the compiled extractor: a mark of its source
 DEFAULT_TOOLCHAIN = (BUNDLED_LEAN_DIR / "lean-toolchain").read_text(encoding="utf-8").strip()
 
 # The Mathlib release built for DEFAULT_TOOLCHAIN. The two must move together.
@@ -41,6 +42,9 @@ rev = "{MATHLIB_REV}"
 '''
 
 # Modules that ship with Lean itself.
+# Mathlib and the packages that are downloaded with it.
+MATHLIB_ROOTS = {"Mathlib", "Batteries", "Aesop", "Qq", "ProofWidgets", "Plausible", "ImportGraph",
+                 "LeanSearchClient", "Cli"}
 CORE_ROOTS = {"Init", "Lean", "Std", "Lake"}
 
 # In the packaged app there is no console; do not flash one for every Lean run.
@@ -152,6 +156,14 @@ def _toolchain_of(folder: Path) -> str:
         return DEFAULT_TOOLCHAIN
 
 
+def _in_mathlib(root: str) -> bool:
+    """Whether modules under the name `root` come with Mathlib, or with a package beside it."""
+    built = mathlib_dir() / ".lake"
+    return root in MATHLIB_ROOTS or any(
+        (lib / f"{root}.olean").exists() or (lib / root).is_dir()
+        for lib in [built / "build/lib/lean", *built.glob("packages/*/.lake/build/lib/lean")])
+
+
 def resolve_env(lean_file: Path) -> LeanEnv:
     project = find_project(lean_file)
     if project is not None:
@@ -160,6 +172,13 @@ def resolve_env(lean_file: Path) -> LeanEnv:
     beyond_core = [m for m in imports_of(source) if m.split(".")[0] not in CORE_ROOTS]
     if not beyond_core:
         return LeanEnv("core", None, DEFAULT_TOOLCHAIN)
+    # Neither Lean nor Mathlib has it: no download would help, and Lean's own message lists folders.
+    elsewhere = [m for m in beyond_core if not _in_mathlib(m.split(".")[0])]
+    if elsewhere:
+        raise ExtractError(
+            f"This file imports {elsewhere[0]}, which is neither part of Lean nor of Mathlib, so Lean cannot "
+            "check it here. If it belongs to a Lean project, open the file inside that project's folder (the one "
+            "with lakefile.toml or lakefile.lean), where the files it imports are.")
     if not mathlib_ready():
         raise MathlibNeeded(
             f"This file imports {beyond_core[0]}, which is not part of core Lean. "
@@ -193,8 +212,18 @@ def _extractor_exe(toolchain: str) -> Path:
     return extractor_dir(toolchain) / ".lake" / "build" / "bin" / "prooflens-extract.exe"
 
 
+def _source_mark(folder: Path) -> str:
+    return hashlib.sha256(b"".join((folder / name).read_bytes() for name in EXTRACTOR_SOURCES)).hexdigest()
+
+
 def extractor_is_built(toolchain: str = DEFAULT_TOOLCHAIN) -> bool:
-    return _extractor_exe(toolchain).exists()
+    """Whether the extractor is there, compiled from the source this version came with."""
+    exe = _extractor_exe(toolchain)
+    try:
+        return exe.exists() and (exe.parent / BUILT_FROM).read_text(encoding="utf-8") == _source_mark(
+            extractor_dir(toolchain))
+    except OSError:
+        return False
 
 
 def build_extractor(toolchain: str, should_stop=None) -> Path:
@@ -209,6 +238,7 @@ def build_extractor(toolchain: str, should_stop=None) -> Path:
             f"could not build ProofLens's extractor for Lean {version}. ProofLens was written "
             f"for Lean {DEFAULT_TOOLCHAIN.split(':')[-1]} and may not support this version yet.\n"
             + (proc.stderr.strip() or proc.stdout.strip())[-2000:])
+    (exe.parent / BUILT_FROM).write_text(_source_mark(extractor_dir(toolchain)), encoding="utf-8")
     return exe
 
 
@@ -300,7 +330,8 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     if trace.get("importError"):
         raise ExtractError("Lean could not load what this file imports, so nothing in it can be "
-                           f"checked:\n{trace['importError']}")
+                           # Lean goes on with every folder it searched.
+                           f"checked:\n{trace['importError'].split(chr(10) + chr(10) + 'No directory')[0]}")
     trace["environment"] = env.describe()
     if checked and checked == _checked_with(lean_file, env):  # not edited while Lean was reading it
         trace["checkedWith"] = checked

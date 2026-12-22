@@ -69,13 +69,15 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
     if reader not in READER_NAMES:
         raise ExportError(f"There is no reading called {reader!r}.")
     saved = (explanations or {}).get("theorems", {})
-    proofs, left_out = [], 0
+    proofs, left_out, unproved = [], 0, []
     for thm in doc.theorems:
         if ids is not None and thm.id not in ids:
             continue
         entry = saved.get(thm.id)
         if not _has_reading(thm, entry, reader):
             left_out += thm.root is not None and thm.status == "verified"
+            if thm.status in ("error", "incomplete"):
+                unproved.append(f"{thm.label} ({'Lean reports an error' if thm.status == 'error' else 'it uses sorry'})")
             continue
         depths = _depths(thm.root)
         base = thm.root.opening_goal()
@@ -98,11 +100,14 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
             item["text"] for item in ((entry or {}).get("overview", {}).get(reader) or [])]
         by = (((entry or {}).get("overview", {}).get("by") or {}).get(reader) or {}).get("name", "") if overview else ""
         gone = ((entry or {}).get("overview", {}).get("dropped") or {}).get(reader, 0) if overview else 0
-        proofs.append({"name": thm.name, "statement": thm.statement, "doc": thm.doc, "overview": overview,
+        proofs.append({"name": thm.label, "statement": thm.statement, "doc": thm.doc, "rests": [r["text"] for r in thm.rests],
+                       "overview": overview,
                        "overview_gap": _gap(gone), "overview_by": by,
                        "parts": parts, "shape": thm.shape(), "pieces": thm.pieces,
                        "source": doc.source.slice(thm.start, thm.end)})
     if not proofs:
+        if not any(t.root is not None and t.status == "verified" for t in doc.theorems):
+            raise ExportError("There is nothing to export: this file has no proof with steps that Lean accepted.")
         raise ExportError("Nothing to export yet: no proof here has the " + READER_NAMES[reader]
                           + " reading. Explain a proof first, or export the Exact reading.")
     model = (explanations or {}).get("model")
@@ -119,7 +124,8 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                 + "A sentence that passed can still be wrong: Lean has checked the proof, not this text.")
     return {"file": Path(doc.file).name, "lean": doc.environment or f"Lean {doc.lean_version}",
             "reader": reader, "reader_name": READER_NAMES[reader], "made": made, "proofs": proofs,
-            "left_out": left_out}
+            "left_out": left_out,
+            "unproved": "Also in this file, and not proved: " + "; ".join(unproved) + "." if unproved else ""}
 
 
 def _by(proof: dict) -> str:
@@ -157,7 +163,7 @@ def _shape_text(shape: dict | None) -> str:
     if shape["searches"]:
         bits.append(n(shape["searches"], "step is", "steps are") + " found by an automatic tactic")
     if shape["lemmas"]:
-        bits.append("names " + n(len(shape["lemmas"]), "library lemma", "library lemmas") + ": "
+        bits.append("names " + n(len(shape["lemmas"]), "lemma", "lemmas") + ": "
                     + ", ".join(f"`{l}`" for l in shape["lemmas"]))
     return "; ".join(bits) + "."
 
@@ -174,6 +180,8 @@ def to_markdown(data: dict) -> str:
         if proof["doc"]:
             out += [proof["doc"], ""]
         out += ["```lean", proof["statement"], "```", ""]
+        for note in proof["rests"]:
+            out += [f"**{note}**", ""]
         if proof["overview"]:
             out += [f"**In short{_by(proof)}.** " + " ".join(proof["overview"])
                     + (f" *{proof['overview_gap']}*" if proof.get("overview_gap") else ""), ""]
@@ -203,6 +211,8 @@ def to_markdown(data: dict) -> str:
             out += [f"*Size of the proof: {shape}*", ""]
         out += ["<details><summary>The proof in Lean</summary>", "", "```lean", proof["source"], "```", "",
                 "</details>", ""]
+    if data["unproved"]:
+        out += [f"*{data['unproved']}*", ""]
     if data["left_out"]:
         out += [f"*{data['left_out']} more proof(s) in this file have no {data['reader_name']} reading yet "
                 "and are not included.*", ""]
@@ -332,6 +342,8 @@ def to_latex(data: dict) -> str:
         if proof["doc"]:
             out += [_tex_prose(proof["doc"], math=False), ""]
         out += [_tex_block(proof["statement"]), ""]
+        for note in proof["rests"]:
+            out += [f"\\noindent\\textbf{{{_tex_text(note.replace('`', ''))}}}", ""]
         if proof["overview"]:
             out += [f"\\noindent\\textbf{{In short{_tex_text(_by(proof))}.}} " + " ".join(_tex_prose(s) for s in proof["overview"])
                     + (f" \\emph{{{_tex_text(proof['overview_gap'])}}}" if proof.get("overview_gap") else ""), ""]
@@ -362,6 +374,8 @@ def to_latex(data: dict) -> str:
         if shape:
             out += [f"\\noindent\\emph{{Size of the proof: {_tex_prose(shape, math=False)}}}", ""]
         out += ["\\noindent\\textbf{The proof in Lean.}", _tex_block(proof["source"]), ""]
+    if data["unproved"]:
+        out += [f"\\noindent\\emph{{{_tex_text(data['unproved'])}}}", ""]
     if data["left_out"]:
         out += [f"\\noindent\\emph{{{data['left_out']} more proof(s) in this file have no "
                 f"{_tex_text(data['reader_name'])} reading yet and are not included.}}", ""]
@@ -432,6 +446,7 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
         if proof["doc"]:
             out.append(f'<p class="nomath">{_h(proof["doc"])}</p>')
         out.append(f'<pre class="nomath"><code>{html.escape(proof["statement"])}</code></pre>')
+        out += [f'<p class="nomath"><strong>{_h(note)}</strong></p>' for note in proof["rests"]]
         if proof["overview"]:
             out.append(f'<p class="short"><b>In short{html.escape(_by(proof))}.</b> ' + " ".join(_h(s) for s in proof["overview"])
                        + (f' <span class="nomath"><i>{html.escape(proof["overview_gap"])}</i></span>'
@@ -465,6 +480,8 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
             out.append(f'<p class="size nomath">Size of the proof: {_h(shape)}</p>')
         out.append(f'<details class="nomath"{" open" if open_source else ""}><summary>The proof in Lean</summary>'
                    f'<pre><code>{html.escape(proof["source"])}</code></pre></details>')
+    if data["unproved"]:
+        out.append(f'<p class="size nomath">{_h(data["unproved"])}</p>')
     if data["left_out"]:
         out.append(f'<p class="size nomath">{data["left_out"]} more proof(s) in this file have no '
                    f'{html.escape(data["reader_name"])} reading yet and are not included.</p>')

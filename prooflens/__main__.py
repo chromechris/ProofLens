@@ -63,7 +63,9 @@ def _load_doc(lean_file: Path):
 def _summary(doc) -> None:
     for t in doc.theorems:
         steps = len(t.root.leaves()) if t.root else 0
-        print(f"  {t.name}: {t.status}, {steps} step(s), {len(t.subproofs())} sub-proof(s)", file=sys.stderr)
+        print(f"  {t.label}: {t.status}, {steps} step(s), {len(t.subproofs())} sub-proof(s)", file=sys.stderr)
+        for note in t.rests:
+            print(f"    {note['text']}", file=sys.stderr)
 
 
 def _dollars(text: str) -> float:

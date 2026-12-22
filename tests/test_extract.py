@@ -183,3 +183,33 @@ def test_unchanged_file_is_not_checked_twice_and_a_changed_one_is(tmp_path, monk
     # A file of a project: what it imports from the project may have changed.
     env = extract.LeanEnv("project", tmp_path / "Proj", "leanprover/lean4:v4.36.0")
     assert times_lean_ran(reuse=True) == times_lean_ran(reuse=True) == 2  # Lake is asked, and Lean runs
+
+
+def test_a_file_that_needs_other_files_is_not_offered_mathlib(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROOFLENS_MATHLIB_DIR", str(tmp_path / "none"))
+    file = tmp_path / "Part.lean"
+    file.write_text("module\n\npublic import Mathlib.Data.Nat.Basic\npublic import Archive.Statement\n", encoding="utf-8")
+    with pytest.raises(extract.ExtractError, match="Archive.Statement, which is neither part of Lean nor of Mathlib") as e:
+        extract.resolve_env(file)
+    assert not isinstance(e.value, extract.MathlibNeeded)
+    # A package that is there beside Mathlib counts as part of it.
+    built = tmp_path / "none/.lake/packages/other/.lake/build/lib/lean"
+    built.mkdir(parents=True)
+    (built / "Archive.olean").write_bytes(b"")
+    with pytest.raises(extract.MathlibNeeded):
+        extract.resolve_env(file)
+
+
+def test_an_extractor_compiled_from_an_older_source_is_not_ready(tmp_path, monkeypatch):
+    for name in extract.EXTRACTOR_SOURCES:
+        (tmp_path / name).write_text("new", encoding="utf-8")
+    exe = tmp_path / ".lake/build/bin/prooflens-extract.exe"
+    exe.parent.mkdir(parents=True)
+    monkeypatch.setattr(extract, "extractor_dir", lambda toolchain: tmp_path)
+    assert not extract.extractor_is_built()
+    exe.write_bytes(b"")
+    assert not extract.extractor_is_built()  # there, but from which source is not known
+    (exe.parent / extract.BUILT_FROM).write_text(extract._source_mark(tmp_path), encoding="utf-8")
+    assert extract.extractor_is_built()
+    (tmp_path / "Main.lean").write_text("newer", encoding="utf-8")
+    assert not extract.extractor_is_built()

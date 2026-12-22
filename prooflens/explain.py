@@ -439,7 +439,22 @@ def _what(sub: Node) -> str:
 
 _SUB_SUPER = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-_DAGGER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)✝(?![⁰¹²³⁴⁵⁶⁷⁸⁹])")
+# A name Lean gave by itself, and its number when there are several: x✝, x✝¹, x✝². (Of the
+# unnamed instances, inst✝¹, no sentence speaks by name: those stay as they are.)
+_DAGGER_RE = re.compile(r"(?<![\w.])(?!inst✝[⁰¹²³⁴⁵⁶⁷⁸⁹])([^\W\d]\w*?)✝([⁰¹²³⁴⁵⁶⁷⁸⁹]*)")
+
+
+def _primes(text: str, first: int = 1) -> str:
+    """Lean's x✝, x✝¹, x✝² as x', x'', x''': with the raised number a model reads powers of x."""
+    return _DAGGER_RE.sub(lambda m: m.group(1) + "'" * (first + int((m.group(2) or "0").translate(_SUB_SUPER))), text)
+
+
+def _daggers(text: str) -> str:
+    """The other way round, to compare with Lean's own text."""
+    def numbered(primes: re.Match) -> str:
+        nth = len(primes.group()) - 1
+        return "✝" + ("".join("⁰¹²³⁴⁵⁶⁷⁸⁹"[int(d)] for d in str(nth)) if nth else "")
+    return re.sub(r"(?<=\w)'+", numbered, text)
 
 
 @dataclass
@@ -622,13 +637,20 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
     # Lean marks a variable it named itself with a dagger: n✝ beside n. A model drops
     # the dagger and merges the two, so it is shown the name with a prime instead.
     everything = "\n".join([*head, *shown, *tail])
-    primed = set(_DAGGER_RE.findall(everything))
+    numbers_of: dict[str, set[int]] = {}
+    for name, nth in _DAGGER_RE.findall(everything):
+        numbers_of.setdefault(name, set()).add(int((nth or "0").translate(_SUB_SUPER)))
+    primed = set(numbers_of)
+    # The author's own n' is another variable: then the primes begin after those in use.
     # (As a name of its own: the n' of "Lean's record" is not a variable.)
-    mark = "'" if not any(re.search(r"(?<![A-Za-z0-9_'])" + re.escape(name) + r"'(?![A-Za-z'])", everything)
-                          for name in primed) else "''"
+    used = {name: {len(p) for p in re.findall(r"(?<![A-Za-z0-9_'])" + re.escape(name) + r"('+)(?![A-Za-z'])", everything)}
+            for name in primed}
+    first = 1
+    while any(first + n in used[name] for name, nths in numbers_of.items() for n in nths):
+        first += 1
 
     def plain(text: str) -> str:
-        text = _DAGGER_RE.sub(lambda m: m.group(1) + mark, text)
+        text = _primes(text, first)
         # Lean's goal labels (zero, succ, inl) read like descriptions of a case and get
         # taken for one ("the case where n is a successor"). Present them as labels.
         text = re.sub(r"\bCase (`[^`]+`)", r"The goal Lean labels \1", text)
@@ -896,7 +918,7 @@ def _misquotes(sh: Sheet, about: list[int], text: str) -> list[str]:
             if not lean.startswith("rfl"):
                 rules |= {_spaced(lean), _spaced(lean).removeprefix("← ")}
             continue
-        for shown in (lean, _DAGGER_RE.sub(r"\1'", lean)):  # the model is shown n✝ as n'
+        for shown in (lean, _primes(lean)):  # the model is shown n✝ as n'
             steps.setdefault(shown.split(" ")[0], set()).update(_ways_to_quote(shown))
     def tight(code: str) -> str:
         return "".join(code.split())  # `(a - b)^2` for `(a - b) ^ 2` is the same step
@@ -1005,20 +1027,37 @@ _SIZE_OF_ONE_RE = re.compile(r"\\#\s*\\\{\s*([A-Za-z]\w*(?:\([^(){},|:\\]*\)|_\w
 _UPRIGHT_RE = re.compile(r"(\\(?:text|textit|textrm|mathrm|mathit|operatorname)\{)([^{}]*)\}")
 
 
+_SUBSET_SIGN_RE = re.compile(r"\\subset(?:eq)?(?![a-z])|⊂")
+
+# A word of a formula that is no command, and does not stand in upright text already.
+_WORD_IN_MATHS_RE = re.compile(
+    r"\\(?:text\w*|math\w+|operatorname\*?|begin|end|left|right|big\w*)\s*\{[^{}]*\}|\\[A-Za-z]+"
+    r"|(?<![A-Za-z0-9_.])([A-Za-z]{3,})(?![A-Za-z0-9_'])"
+    r"(\s+(?=[A-Za-z]|\\(?:alpha|beta|gamma|delta|varepsilon|epsilon|lambda|mu|sigma|tau|varphi|phi|psi|omega)\b))?")
+
+
 def _names_in_maths(text: str, sh: Sheet) -> str:
     """Inside a formula an underscore makes a subscript, so Lean's name `h_zero` displays as
     h with a small z and then "ero", and `#` is not a sign LaTeX will print. Write the names
     of this part upright with their underscores, and the signs so that they display."""
     # Not `x_1` or `a_n`, which read well as a letter with a subscript.
     named = sorted({n for n in (*sh.facts, *sh.labels, *sh.objects, *sh.lemmas)
-                    if any(len(part) > 1 and not part.isdigit() for part in n.split("_")[1:])},
+                    if any(len(part) > 1 and not part.isdigit() for part in n.split("_")[1:])}
+                   # `this : a < b` in slanted letters reads as a product, t times h times i times s.
+                   | {n for n in sh.facts if len(n) > 1 and n.isascii() and n.isalpha()},
                    key=len, reverse=True)
+    # So do Lean's own words, `equivShrink α`, `card s`, `deriv f`.
+    words = set(re.findall(r"(?<![\w'])[A-Za-z]{3,}(?![\w'])", " ".join(re.findall(r"`([^`]*)`", " ".join(sh.shown)))))
     lone = re.search(r"#\{[^|{}]*\}|card \(?\{|Set\.ncard|encard", sh.text)
 
     def fix(found: re.Match) -> str:
         maths = found.group(0)
         # An unescaped `#` (Lean's count of a finite set), and the braces of the set after it.
         maths = re.sub(r"(?<!\\)#", r"\\#", maths)
+        # `e.symm` is Lean's name for a part of e, not an exponent.
+        maths = re.sub(r"\.\^\{(\\text\{\w+\})\}", r".\1", maths)
+        # Lean's f^[n], f applied n times: only the bracket would be raised.
+        maths = re.sub(r"\^\[([^\[\]]{1,30})\]", r"^{[\1]}", maths)
         out, at = [], 0
         while (start := maths.find("\\#{", at)) >= 0:
             depth, end = 0, -1
@@ -1038,10 +1077,51 @@ def _names_in_maths(text: str, sh: Sheet) -> str:
         for name in named:
             maths = re.sub(r"(?<![\\A-Za-z0-9_{.])" + re.escape(name) + r"(?![A-Za-z0-9_'])",
                            lambda _: "\\text{" + name + "}", maths)
+        maths = _WORD_IN_MATHS_RE.sub(
+            lambda m: "\\text{" + m.group(1) + "}" + ("\\, " if m.group(2) else "")  # not "cards" for card s
+            if m.group(1) in words else m.group(0), maths)
         # Upright text takes an underscore only when it is escaped.
         return _UPRIGHT_RE.sub(lambda m: m.group(1) + re.sub(r"(?<!\\)_", r"\\_", m.group(2)) + "}", maths)
 
     return _MATH_RE.sub(fix, text)
+
+
+def _image(maths: str) -> str:
+    maths = maths.replace("\\text{''}", "''")
+    maths = re.sub(r"(?<=[\w)}])\s*''\s*(?=\()", "", maths)
+    return re.sub(r"(?<=[\w)}])\s*''\s*(\\[A-Za-z]+|[A-Za-z])((?:_\{[^{}]*\}|_\w|')*)", r"(\1\2)", maths)
+
+
+_EXPONENT = r"(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\w)"
+_INVERSE_POWER_RE = re.compile(r"(?<![A-Za-z\\])([A-Za-z]'*)\s*\^\{-1\}\s*(?:\^\s*" + _EXPONENT
+                               + r"|\{\s*\^\s*" + _EXPONENT + r"\s*\})")
+_POWER_OF_MINUS_ONE_RE = re.compile(r"(?<![A-Za-z\\])([A-Za-z]'*)\s*\^\{-1\s*\^\s*" + _EXPONENT + r"\}")
+
+
+def _inverse_powers(maths: str, quoted: str) -> str:
+    """Lean's `g⁻¹ ^ n` is the power of an inverse. `g^{-1}^{n}` is no formula and does not display;
+    `g^{-1^{n}}` is another number."""
+    maths = _INVERSE_POWER_RE.sub(lambda m: f"({m[1]}^{{-1}})^{m[2] or m[3]}", maths)
+    return _POWER_OF_MINUS_ONE_RE.sub(
+        lambda m: f"({m[1]}^{{-1}})^{m[2]}" if f"{m[1]}⁻¹ ^" in quoted else m[0], maths)
+
+
+def _own_dots(text: str, sh: Sheet) -> str:
+    """A `\\cdot` inside quoted code is made Lean's `*`, though it may stand for Lean's `•`.
+    Where the quote is the lines' but for that sign, it gets the sign the lines have."""
+    whole = "".join(sh.text.split())
+    if "•" not in whole:
+        return text
+
+    def quote(m: re.Match) -> str:
+        said = "".join(m.group(1).split())
+        if "*" not in said or said in whole:
+            return m.group(0)
+        meant = re.search(re.escape(said).replace(r"\*", "[*•]"), whole)
+        signs = iter(re.findall(r"[*•]", meant.group(0))) if meant else None
+        return "`" + re.sub(r"[*•]", lambda _: next(signs), m.group(1)) + "`" if meant else m.group(0)
+
+    return re.sub(r"`([^`\n]+)`", quote, text)
 
 
 def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> str:
@@ -1051,9 +1131,17 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     # where a division or a subtraction rounds: there the arrows are what tells `↑n / ↑d`, an
     # exact quotient, from `n / d`, a rounded one.
     quoted = " ".join(sh.shown[n - 1] for n in lines)
-    kinds = quoted_traps(quoted.replace("'", "✝"), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
+    kinds = quoted_traps(_daggers(quoted), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
     casts = not kinds & {"natDiv", "intDiv", "mixedDiv", "natSub", "otherSub", "divZero"}
     text = _names_in_maths(_function_powers(_whole_quotes(_fix_latex(text, audience, casts), sh, lines), sh), sh)
+    text = _own_dots(text, sh)
+    text = _MATH_RE.sub(lambda m: _inverse_powers(m.group(0), quoted), text)
+    # `f '' s`, the image of s, displays as the second derivative of f. Written f(s), as usual.
+    if re.search(r" '' ", sh.text) and not re.search(r"\w''", sh.text):
+        text = _MATH_RE.sub(lambda m: _image(m.group(0)), text)
+    # `x : ↑X`, an element of X, told as x : 𝟙X, with the identity of X from the same line.
+    text = re.sub(r"(?<![\w\\])([A-Za-z]\w*'?)(\s*:\s*)\\mathbb\{1\}\s*([A-Za-z]\w*)",
+                  lambda m: m[1] + m[2] + m[3] if f"`{m[1]} : ↑{m[3]}`" in quoted else m[0], text)
     # Lean's ⊔ and ⊓ (join and meet) come back as \uplus and the like: signs of other operations.
     if "⊔" in sh.text and "⊎" not in sh.text:
         text = re.sub(r"\\uplus(?![A-Za-z])", r"\\sqcup", text)
@@ -1187,6 +1275,66 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
             found.append(f"It says \"for all\" about {name}. In these lines {name} is one fixed "
                          f"variable, and no formula in them is a statement about every {name}. "
                          "Give each formula as the line has it, without \"for all\".")
+    # `a \\" b` for `a \\cdot b` or `a \\mid b`: a slip in the writing of the reply. It displays as a
+    # quotation mark, and the relation is gone.
+    if any('"' in re.sub(r"\\text\{[^{}]*\}", "", m) for m in maths):
+        found.append("A formula has a quotation mark in it where a sign belongs, such as $\\cdot$ or "
+                     "$\\mid$. Write the formula of the line in full.")
+    if re.search(r"\breal(?:[- ]valued|[- ]numbers?)\b", text) and not re.search(r"ℝ|[Rr]eal", sh.text):
+        found.append("It speaks of real numbers. The lines have none: say what kind of thing it is as "
+                     "the line gives it.")
+    # "y ⊂ s" for the line's `y ∈ s`: the very same expression, with the other sign.
+    bare_lines = "".join(quoted.split())
+    for formula in maths:
+        said = "".join(_plain_code(_SUBSET_SIGN_RE.sub("⊆", formula)).split())
+        wrong = [m for m in re.finditer(r"(?=(.{3,8})⊆(\w'?))", said)
+                 if f"{m[1]}∈{m[2]}" in bare_lines and f"{m[1]}⊆{m[2]}" not in bare_lines]
+        if wrong:
+            found.append(f"It says that something is a subset of {wrong[0][2]}. The line says it is an "
+                         f"element: `∈`, not `⊆`. Write $\\in {wrong[0][2]}$.")
+            break
+    # 2^3^{n}: TeX refuses it, and (2^3)^n is not 2^(3^n).
+    if any(re.search(r"\^\s*" + _EXPONENT + r"\s*\^", _INVERSE_POWER_RE.sub("", m)) for m in maths):
+        found.append("It writes a power of a power without brackets, which does not display. Write "
+                     "$(a^b)^c$ or $a^{b^c}$, whichever the line has.")
+    # Seen for an iterated preimage, `f^[j] ⁻¹' s`: a superscript with a bar in it, which means nothing.
+    if any(re.search(r"\^\s*\{[^{}]*\\\|[^{}]*\}", m) for m in maths):
+        found.append("It writes a superscript with a bar in it, which the lines do not have. In Lean, `f^[j]` "
+                     "is f applied j times and `f ⁻¹' s` is the preimage of s under f. Say it in words.")
+    # Lean's `x₂` and `x2` are two names; set as x_2 they are one. Told apart, they were still mixed up
+    # (x2 + x2 for the line's x2 + x₂), so a formula with either must be the line's, sign for sign.
+    for name, index in sorted(set(re.findall(r"(?<!\w)([A-Za-z])([0-9])(?!\w)", quoted))):
+        low = name + "₀₁₂₃₄₅₆₇₈₉"[int(index)]
+        if not re.search(rf"(?<!\w){low}(?!\w)", quoted):
+            continue
+        either = re.compile(rf"(?<![A-Za-z\\]){name}_?(?:{index}|\{{{index}\}})(?!\d)")
+        for formula in filter(either.search, maths):
+            said = re.sub(r"_\{?(\d)\}?", lambda m: "₀₁₂₃₄₅₆₇₈₉"[int(m[1])], formula.strip("$"))
+            said = "".join(_plain_code(re.sub(r"\^\{(\w)\}", r"^\1", said)).split())
+            if low not in said and name + index not in said or not re.search(r"[=<>≤≥≠]", said):
+                looks_alike = len(re.findall(re.escape(low), said)) > 1  # "x_1, x_2, x_2 are integers"
+            else:
+                looks_alike = said.rstrip(".,") not in "".join(quoted.split())
+            if looks_alike:
+                found.append(f"The lines have two variables, {low} and {name}{index}, and this formula mixes "
+                             f"them up: {formula}. Write ${name}_{index}$ for {low} and $\\text{{{name}{index}}}$ "
+                             f"for {name}{index}, and give the formula exactly as the line has it.")
+                break
+    # A fact's name standing where a number belongs: `a' : b' = a` told as "a' = 2".
+    as_facts = set(re.findall(r"`([A-Za-z]\w*'*) : [^`{]*[=<>≤≥≠∈∣][^`{]*`", " ".join(sh.shown)))
+    for name in sorted(n for n in as_facts if n in sh.facts or n.endswith("'")):  # a': Lean's own name
+        if not re.search(rf"`(?:[^`:]* )?{re.escape(name)}(?: [^`:]*)? : (?:ℕ|ℤ|ℚ|ℝ|ℂ)`", sh.text) and any(
+                re.search(rf"(?<![A-Za-z0-9_\\'.^{{(]){re.escape(name)}\s*(?:=|<|>|\\(?:le|ge|lt|gt|ne|leq|geq|neq|in)(?![a-z]))", m)
+                for m in maths) or re.search(rf"\bvalues? of \${re.escape(name)}\$", text):
+            found.append(f"It writes {name} as if it were a number or an object. In the lines {name} is the "
+                         "name of a known fact. Use the names the lines give the variables.")
+    # A name of its own making: b' for the b of the lines. (Not f' for a derivative of f.)
+    if maths and not re.search(r"deriv|Deriv", sh.text):
+        made_up = {m.group(1) for formula in maths for m in re.finditer(r"(?<![A-Za-z\\])([A-Za-z])'(?!')", formula)}
+        for name in sorted(made_up):
+            if not re.search(rf"(?<!\w){name}'", sh.text) and re.search(rf"(?<!\w){name}(?!\w)", quoted):
+                found.append(f"It speaks of {name}', a name the lines do not have. They have {name}. "
+                             "Use the names of the lines.")
     for name in sorted(sh.primed):
         # The lines speak of n' (Lean's n✝); the sentence uses n in its formulas and never n'.
         bare = re.compile(rf"(?<![A-Za-z\\]){re.escape(name)}(?![A-Za-z0-9'_^])")
@@ -1195,8 +1343,14 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
                 and any(bare.search(m) for m in maths) and not any(marked.search(m) for m in maths):
             found.append(f"The lines are about {name}', which is a different variable from {name}. "
                          f"The formulas only use {name}. Write ${name}'$ wherever the lines have {name}'.")
+        # x'' taken for a square, though the lines have no power of anything called x.
+        power = re.compile(rf"(?<![A-Za-z\\]){re.escape(name)}'*\s*\^")
+        if any(power.search(m) for m in maths) and not re.search(
+                rf"(?<![\w.]){re.escape(name)}'*\s*(?:\^|[⁰¹²³⁴⁵⁶⁷⁸⁹])", quoted):
+            found.append(f"It writes a power of {name}. The lines have none: {name}', {name}'' and so on "
+                         "are names of different variables. Write them with their primes.")
     # Arithmetic that only looks ordinary: the natural-number root, and division that rounds.
-    kinds = quoted_traps(quoted.replace("'", "✝"), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
+    kinds = quoted_traps(_daggers(quoted), sh.sub.traps) | quoted_traps(quoted, sh.sub.traps)
     in_maths = " ".join(maths)
     says_rounding = "\\lfloor" in in_maths or re.search(
         r"natural-number|integer (part|quotient|division|square root)|rounded? down|whole-number|"

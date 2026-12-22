@@ -69,7 +69,10 @@ ProofLens therefore never explains the source text directly. Instead:
      "added to the known facts"; `IsCoprime a b` is not written as
      gcd(a, b) = 1 where the lines have no gcd; no number appears that the
      sub-proof does not contain; a variable
-     Lean keeps apart (`n✝` beside `n`) is not merged; a goal labelled
+     Lean keeps apart (`n✝` beside `n`, `x₂` beside `x2`) is not merged, no
+     primed name is made up, and a fact's name does not stand where a number
+     belongs; an element of a set is not called a subset of it; no real
+     numbers where the lines have none; a goal labelled
      `succ` is not told as "the case where n is a successor" unless the step
      that made the goal names n (`induction n`); a number read as an integer (`↑x`)
      is not written as a rounding; formulas are valid and will display;
@@ -128,6 +131,30 @@ ProofLens therefore never explains the source text directly. Instead:
 
 Only proofs Lean fully accepts are explained. Proofs with errors or `sorry` are
 shown but marked and left unexplained.
+
+A proof can also be accepted and still prove nothing yet: Lean reports no
+error at a theorem that uses a lemma whose own proof failed or says `sorry`.
+ProofLens asks Lean what every proof rests on. Such a proof is explained, but
+its badge reads "Rests on something unproved" instead of "Checked by Lean",
+and the lemma is named, on the page, in the exports and on the command line.
+A proof that rests on an axiom of its own, or on running compiled code
+(`native_decide`), says that too. This goes by the finished proof and not by
+Lean's messages, because a file can switch those off: a `sorry` under
+`set_option warn.sorry false`, or an error swallowed by `#guard_msgs`, is
+marked like any other. The theorems of a `mutual` block stand on the page as
+one, and one gap among them marks the block.
+
+This badge is tested against Lean itself: 128 statements written to mislead
+it (a `sorry` several lemmas deep or inside a definition or an instance,
+rejected lemmas, same names in different namespaces, added axioms, silenced
+messages), each compared with what `#print axioms` says. All 128 agree. The
+build before these cases showed seven of them wrongly as "Checked by Lean",
+doubted five wrongly, had a missing or wrong note on two, and left two
+theorems of `mutual` blocks out; the cases have been fitted since, so they
+guard against a relapse and do not measure what is still unknown
+([tests/test_badges.py](tests/test_badges.py)). One of them comes from a real
+file: Mathlib tests that a tactic fails on the false claim that every integer
+is at least 0, and hides the error it expects.
 
 So everything on the page is either a line built from Lean's goals by fixed
 rules, or a model-written sentence that passed both checks against such lines.
@@ -909,7 +936,7 @@ A reading that goes step by step does not say how the proof as a whole
 goes. Two things above each proof do.
 
 **A line counted from Lean's record**, with no model involved: "8 steps in 2
-parts · 4 steps are found by an automatic tactic · names 1 library lemma:
+parts · 4 steps are found by an automatic tactic · names 1 lemma:
 `le_or_gt`". Every proof has it.
 
 **In short**: two to four sentences by the model on the route the proof
@@ -1287,7 +1314,11 @@ page as it stands: what you have open stays open.
 - The bar under the toolbar says which proof and reading is being written,
   how many parts are left and roughly how long they will take. **Stop**
   keeps every part written so far; **Continue** goes on from there. It
-  answers at once, also while Lean is still checking the file.
+  answers at once, also while Lean is still checking the file. To open
+  another file while one is being written, press **Stop** first. Before the
+  first sentence the model has to be loaded into memory, which the bar says:
+  about three minutes the first time after the computer starts (measured
+  once, with a graphics card busy with other work), seconds after that.
 - **Lean is asked once.** With Mathlib most of the first wait is Lean
   loading the library (about 35 seconds for a five-line file). The result is
   kept, so opening a file that has not changed takes a second or two. It is
@@ -1317,7 +1348,13 @@ page as it stands: what you have open stays open.
   **Write again** (on one proof) do, for the reading in view.
 - If Lean, Ollama or the model is missing, the app says so, on the first
   screen and above an open page, with the button that puts it in place
-  (see [Setup](#setup)).
+  (see [Setup](#setup)). Once **Start Ollama** or **Download the model** is
+  done, the open file's explanations are begun by themselves.
+- An `example` has no name in Lean, so it is listed by its line
+  ("example, line 12").
+- A file that imports other files of its own project can only be checked
+  inside that project's folder. Elsewhere the app says so, and which import
+  it is.
 
 The app does not carry Lean, Ollama or the model inside it: they are large,
 they have their own installers and updates, and the app fetches or points to
@@ -1460,6 +1497,9 @@ in `build/fresh/`.
   Lake project gets that project's options; a loose file that imports Mathlib
   does not get the options Mathlib sets for its own files.
 - Proofs written as a single term (no tactics) are listed but have no steps.
+- With Lean versions older than the one ProofLens was built for, asking what
+  imported lemmas rest on can be slow; it is given up after ten seconds, and
+  a gap inside an imported file may then go unmentioned.
 - A proof written as a term with tactic blocks inside it (`fun x => by …`,
   `⟨by simp, by omega⟩`, a term-mode `calc`) is shown block by block, each
   with its own goal, and marked as not being the whole argument: Lean records
@@ -1475,7 +1515,11 @@ in `build/fresh/`.
   model on one computer: the first screen, Start Ollama, a file opened
   through the dialog, code pasted, Stop while Lean checks and while the
   model writes, all the readings, a sentence clicked, the four kinds of
-  document saved through the dialog, the window closed and opened again. The
+  document saved through the dialog, the window closed and opened again. It
+  was also taken from an empty settings folder through ten files it had not
+  met (a one-line proof, a long one, one with an error, one with `sorry`, one
+  whose import is missing, an empty one, one with 122 theorems and others),
+  which is where several of the messages above come from. The
   layout was looked at at 100%, 150% and 200%. No person who had not seen it
   before has been watched using it.
 - Windows only. The installer has been run without its window, into a

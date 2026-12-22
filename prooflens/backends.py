@@ -62,6 +62,10 @@ class AnswerError(BackendError):
     Unlike a connection problem, this concerns one request: others may still work."""
 
 
+class NotReady(BackendError):
+    """The local model cannot be asked at all: Ollama is not running, or has not got the model."""
+
+
 class SpendingLimit(BackendError):
     """The next paid request could go over the limit the user set, so it was not sent."""
 
@@ -199,7 +203,7 @@ class OllamaBackend:
         except (OSError, http.client.HTTPException, ValueError) as e:
             if stopped():
                 raise Stopped() from None
-            raise BackendError(
+            raise NotReady(
                 f"could not reach Ollama at {self.host}. Start the Ollama app and try again.") from e
         finally:
             conn.close()
@@ -224,13 +228,19 @@ class OllamaBackend:
                 pass
             raise BackendError(f"Ollama returned an error: {detail}") from e
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            raise BackendError(
+            raise NotReady(
                 f"could not reach Ollama at {self.host}. Start the Ollama app and try again."
             ) from e
 
     def installed_models(self, timeout: float = 10) -> list[str]:
         """Names of the models Ollama has downloaded. Raises BackendError if it is not running."""
         return [m["name"] for m in self._request("/api/tags", timeout=timeout).get("models", [])]
+
+    def in_memory(self, timeout: float = 10) -> bool:
+        """Whether Ollama has the model loaded. Until then the first answer waits for that, which
+        takes minutes where the file is read from disk for the first time."""
+        loaded = self._request("/api/ps", timeout=timeout).get("models", [])
+        return self.has_model([m["name"] for m in loaded])
 
     def has_model(self, installed: list[str]) -> bool:
         wanted = self.model if ":" in self.model else self.model + ":latest"
@@ -239,7 +249,7 @@ class OllamaBackend:
     def prepare(self) -> None:
         """Fail early, with a useful message, if the model is not available."""
         if not self.has_model(self.installed_models()):
-            raise BackendError(
+            raise NotReady(
                 f"the model '{self.model}' is not downloaded yet. Run:  ollama pull {self.model}")
         info = self._request("/api/show", {"model": self.model}, timeout=30)
         self._capabilities = info.get("capabilities", [])

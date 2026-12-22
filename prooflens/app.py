@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
-                       BackendError, Budget, ClaudeBackend, OllamaBackend)
+                       BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend)
 from .explain import (AUDIENCES, ExplainError, explain_document, explainable, missing_parts,
                       OVERVIEW, valid_cached, wants_overview)
 from .extract import (ExtractError, MathlibNeeded, app_data_dir, extract, extractor_is_built,
@@ -122,7 +122,7 @@ class Controller:
         self.again_summary: set[tuple[str, str]] = set()  # pairs whose summary alone is to be written anew
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
-                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None}
+                    "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True}
 
     # ---- environment ------------------------------------------------------
 
@@ -206,6 +206,12 @@ class Controller:
             ollama = True
         except BackendError:
             installed, ollama = [], False
+        loaded = False
+        if ollama:
+            try:
+                loaded = backend.in_memory(timeout=3)
+            except BackendError:
+                loaded = True  # not known, so nothing is said about it
         result = {
             "lean": lean,
             "mathlib": mathlib_ready(),
@@ -214,6 +220,7 @@ class Controller:
             # Embedding models cannot write text, so they are not offered.
             "models": sorted(m for m in installed if "embed" not in m),
             "modelReady": backend.has_model(installed),
+            "modelLoaded": loaded,
         }
         self._checks = (now, result)
         return result
@@ -253,7 +260,7 @@ class Controller:
             each = seconds / parts if parts else SECONDS_PER_PART
             changes = {"done": self._done, "total": self._done + left, "left": round(left * each)}
             if self.now is not None and self.doc is not None:
-                name = self.doc.theorem(self.now[0]).name
+                name = self.doc.theorem(self.now[0]).label
                 changes["message"] = f"Explaining {name} ({READER_NAMES[self.now[1]]} reading)"
             self.job.update(changes)
 
@@ -289,7 +296,7 @@ class Controller:
                 self.settings.data["reader"] = reader
             self.doc, self.wanted, self.again, self.gave_up, self.now, self._done = None, [], set(), set(), None, 0
             self.paid, self.asked, self.again_summary = {}, [], set()
-            self.job.update(state="running", file=str(file), done=0, total=0, left=None, error=None,
+            self.job.update(state="running", file=str(file), done=0, total=0, left=None, error=None, waitsFor=False,
                             summary=None, proofs=None, question=None, generation=self.job["generation"] + 1,
                             message="Checking the proofs with Lean…")
         threading.Thread(target=self._run, args=(file, force), daemon=True).start()
@@ -447,15 +454,18 @@ class Controller:
                 self._show()  # each part is on screen as soon as it is written
                 self._progress()
 
-        def finish(state: str, error: str | None = None) -> None:
+        def finish(state: str, error: str | None = None, waits: bool = False) -> None:
             with self._lock:
                 self.now = None
+                self.job["waitsFor"] = waits
                 final = self.result
                 self.job.update(state=state, message="", left=None, error=error, summary={
                     "proofs": len(doc.theorems),
                     "explained": sum(1 for t in final["theorems"].values() if t.get("subproofs")),
                     "flagged": sum(len(t.get("findings", [])) for t in final["theorems"].values()),
-                    "skipped": len(doc.theorems) - len(explainable(doc))})
+                    "skipped": len(doc.theorems) - len(explainable(doc)),
+                    "unproved": sum(1 for t in doc.theorems if t.status in ("error", "incomplete")
+                                    or any(r["kind"] == "unproved" for r in t.rests))})
 
         try:
             backend = None
@@ -481,6 +491,7 @@ class Controller:
                     wrote, summary_anew = False, force and summary and which != "steps"
                     if which != "steps":
                         self.again_summary.discard(pair)
+                    self.job["local"] = by != "claude" or steps > 0  # else only Claude is asked, and no model loaded
                 self._show()  # Lean's own steps are on screen within seconds, and what is being written
                 self._progress()
                 backend = backend or self.backend()
@@ -497,7 +508,8 @@ class Controller:
         except (ExplainError, BackendError, OSError, ValueError) as e:
             if summary_anew and not wrote:
                 self.again_summary.add(self.now)
-            finish("error", str(e))  # what Lean produced stays; the error is shown above it
+            # What Lean produced stays; the error is shown above it.
+            finish("error", str(e), isinstance(e, NotReady) or isinstance(e.__cause__, NotReady))
         except Exception as e:  # a bug: report it in the window instead of dying silently
             finish("error", f"Unexpected error: {e!r}")
         self._show()
@@ -566,6 +578,13 @@ class Controller:
             self._checks = (0.0, None)
             with self._lock:
                 self.setting_up = {"what": what, "state": state, "message": message}
+                # The explanations that stopped for want of this are taken up again by themselves.
+                go_on = state == "done" and what != "lean" and self.job["state"] == "error" and self.job["waitsFor"]
+            if go_on and self.checks(fresh=True)["modelReady"]:
+                try:
+                    self.explain([])
+                except ValueError:
+                    pass  # something else was begun meanwhile
 
         threading.Thread(target=work, daemon=True).start()
 

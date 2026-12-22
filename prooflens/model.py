@@ -1316,6 +1316,15 @@ class Theorem:
     root: Node | None
     # The proof is a term with tactic blocks inside it; `root` holds only those blocks.
     pieces: bool = False
+    # What Lean says the proof rests on without its being proved; see `_rests`.
+    rests: list[dict] = field(default_factory=list)
+    # The other theorems of a `mutual` block, which stands on the page as one proof.
+    others: list[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        """What to call the proof on screen: an `example` has no name, so its line is given."""
+        return f"example, line {self.start[0]}" if self.name == "example" else ", ".join([self.name, *self.others])
 
     def nodes(self) -> dict[str, Node]:
         return {n.id: n for n in self.root.walk()} if self.root else {}
@@ -1326,7 +1335,7 @@ class Theorem:
     def shape(self) -> dict | None:
         """The size of the proof, counted from Lean's record: its steps (one rule of a
         rewrite is not a step of its own), its parts, the steps that are searches by an
-        automatic tactic, and the library lemmas its steps name, in the order they come."""
+        automatic tactic, and the lemmas its steps name, in the order they come."""
         if self.root is None:
             return None
         nodes = [n for n in self.root.walk() if n is not self.root]
@@ -1342,6 +1351,7 @@ class Theorem:
         return {
             "id": self.id,
             "name": self.name,
+            "label": self.label,
             "declKind": self.decl_kind,
             "statement": self.statement,
             "signature": self.signature,
@@ -1350,6 +1360,7 @@ class Theorem:
             "status": self.status,
             "pieces": self.pieces,
             "problems": self.problems,
+            "rests": self.rests,
             "shape": self.shape(),
             "root": self.root.to_json(self.status == "verified") if self.root else None,
         }
@@ -1590,6 +1601,54 @@ def _statement(text: str) -> str:
     return text
 
 
+def _rests(said: dict | None, statuses: dict[str, str]) -> list[dict]:
+    """What a proof rests on without its being proved, in words. Lean accepts a theorem that uses
+    a lemma whose own proof failed, and says nothing at the theorem, so the page has to.
+    `statuses` holds how each statement of the file fared, by name."""
+    said = said or {}
+    out = []
+    if unproved := said.get("unproved"):
+        why = {"error": "Lean reports an error in it", "incomplete": "it uses sorry"}
+        named = [f"`{n}`" + (f" ({why[statuses[n]]})" if statuses.get(n) in why else "") for n in sorted(unproved)]
+        many = len(named) > 1
+        out.append({"kind": "unproved", "text":
+                    f"Not proved yet: Lean accepts the steps of this proof, but they rest on {_listed(named)}, "
+                    f"{'none of which is proved' if many else 'which is not proved'}. "
+                    "Until then this statement is not established."})
+    axioms = said.get("axioms") or []
+    # Named by Lean itself, `t._native.native_decide.ax_1`; not an axiom of the author's called alike.
+    runs = [a for a in axioms if "._native." in a or a in ("Lean.ofReduceBool", "Lean.trustCompiler")]
+    if own := sorted(set(axioms) - set(runs)):
+        out.append({"kind": "axiom", "text":
+                    f"This proof rests on {'the axioms' if len(own) > 1 else 'the axiom'} {_listed([f'`{a}`' for a in own])}, "
+                    "assumed without proof. Lean's three standard axioms are not counted here."})
+    if runs:
+        out.append({"kind": "compiler", "text":
+                    "A step of this proof is settled by running a compiled program (as `native_decide` does), "
+                    "so it also relies on Lean's compiler being correct."})
+    return out
+
+
+_USES_SORRY_RE = re.compile(r"declaration uses .?sorry|^The proof uses .?sorry")
+
+
+def _joined(said: list[dict | None]) -> dict | None:
+    """What several declarations shown as one proof rest on together."""
+    said = [s for s in said if s]
+    if len(said) < 2:
+        return said[0] if said else None
+    gaps = [s.get("gap") for s in said]
+    return {"unproved": sorted({n for s in said for n in s.get("unproved") or []}),
+            "axioms": sorted({n for s in said for n in s.get("axioms") or []}),
+            "gap": "error" if "error" in gaps else "sorry" if "sorry" in gaps else None}
+
+
+def _listed(items: list[str], most: int = 5) -> str:
+    if len(items) > most:
+        items = items[:most] + [f"{len(items) - most} more"]
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def build_document(trace: dict, source_text: str) -> Document:
     src = Source(source_text)
     consts = trace.get("consts", {})
@@ -1599,6 +1658,8 @@ def build_document(trace: dict, source_text: str) -> Document:
         tactics_by_cmd.setdefault(t["cmd"], []).append(t)
 
     theorems: list[Theorem] = []
+    rests: list[dict | None] = []
+    ranges = [tuple(_pos(c["pos"])) for c in trace.get("commands", []) if c.get("pos")]
     for cmd in trace.get("commands", []):
         if not cmd.get("pos"):
             continue
@@ -1617,18 +1678,35 @@ def build_document(trace: dict, source_text: str) -> Document:
             decl = decls_by_start[inside[0][0]] if inside else None
         name = (decl or {}).get("name") or cmd.get("name") or "example"
         tid = f"t{len(theorems)}"
+        others: list[str] = []
+        said = [(decl or {}).get("rests") or cmd.get("rests")]
+        if kind.split(".")[-1] == "mutual":
+            block = [d for pos, d in sorted(decls_by_start.items()) if start < pos < end]
+            said = [d.get("rests") for d in block]
+            others = [d["name"] for d in block if d["name"] != name and d.get("kind") == "theorem"]
+        said = _joined(said)
 
         problems: list[str] = []
         status = "verified"
         for m in trace.get("messages", []):
+            at = (m["line"], m["col"])
             if not (start[0] <= m["line"] <= end[0]):
                 continue
+            if not start <= at <= end and any(a <= at <= b for a, b in ranges):
+                continue  # about another statement on the same line
             if m["severity"] == "error":
                 status = "error"
                 problems.append(m["text"])
-            elif "sorry" in m["text"] and status != "error":
+            elif _USES_SORRY_RE.search(m["text"]) and status != "error":
                 status = "incomplete"
                 problems.append(m["text"])
+        if status == "verified" and (gap := (said or {}).get("gap")):
+            # A file can switch the warning about `sorry` off, or swallow what Lean reports with
+            # `#guard_msgs (drop error) in`. What Lean recorded as the proof still has the gap.
+            status = "error" if gap == "error" else "incomplete"
+            problems.append("Lean reported an error in this proof and went on without it. The file keeps the "
+                            "report from being shown." if gap == "error" else
+                            "This proof uses `sorry`. The file keeps Lean's warning about it from being shown.")
 
         root = None
         statement = _statement(src.slice(start, end))
@@ -1684,8 +1762,16 @@ def build_document(trace: dict, source_text: str) -> Document:
             id=tid, name=name, decl_kind=kind.split(".")[-1], statement=statement,
             pieces=bool(tactics) and not whole,
             signature=(decl or {}).get("signature") or "", doc=((decl or {}).get("doc") or "").strip(),
-            start=start, end=end, status=status, problems=problems, root=root,
+            start=start, end=end, status=status, problems=problems, root=root, others=others,
         ))
+        rests.append(said)
+    # How each statement fared, also the definitions and instances, which are not on the page.
+    statuses = {d["name"]: {"error": "error", "sorry": "incomplete"}[gap] for d in trace.get("decls", [])
+                if (gap := (d.get("rests") or {}).get("gap"))}
+    statuses |= {t.name: t.status for t in theorems if t.status in ("error", "incomplete") and not t.others}
+    for thm, said in zip(theorems, rests):
+        if thm.status in ("verified", "term"):
+            thm.rests = _rests(said, statuses)
 
     return Document(
         file=trace.get("file", ""), lean_version=trace.get("lean", ""),

@@ -1,0 +1,367 @@
+{
+ "deep_sorry": {
+  "gap": [
+   "sorryAx"
+  ],
+  "one": [
+   "sorryAx"
+  ],
+  "two": [
+   "sorryAx"
+  ],
+  "three": [
+   "sorryAx"
+  ],
+  "gap'": [
+   "sorryAx"
+  ],
+  "both": [
+   "sorryAx"
+  ],
+  "beside": [],
+  "on_beside": [],
+  "own_and_other": [
+   "sorryAx"
+  ]
+ },
+ "definitions_and_instances": {
+  "about_half": [
+   "sorryAx"
+  ],
+  "about_via": [
+   "sorryAx"
+  ],
+  "pt_bad": [
+   "sorryAx"
+  ],
+  "pt_good": [],
+  "magma_nat": [
+   "sorryAx"
+  ],
+  "magma_bool": [],
+  "about_slow": [
+   "Quot.sound",
+   "sorryAx"
+  ],
+  "about_broken_def": [
+   "sorryAx"
+  ],
+  "tree_size": [],
+  "about_spin": [],
+  "in_where": [
+   "sorryAx"
+  ]
+ },
+ "rejected": {
+  "rejected": [
+   "sorryAx"
+  ],
+  "uses_rejected": [
+   "sorryAx"
+  ],
+  "wrong_type": [
+   "sorryAx"
+  ],
+  "uses_wrong": [
+   "sorryAx"
+  ],
+  "circular": [
+   "sorryAx"
+  ],
+  "uses_circular": [
+   "sorryAx"
+  ],
+  "next_to_it": [],
+  "mentions_only": [],
+  "unsolved": [
+   "sorryAx"
+  ],
+  "uses_unsolved": [
+   "sorryAx"
+  ],
+  "tried": [],
+  "tried_gap": [],
+  "in_have": [
+   "sorryAx"
+  ]
+ },
+ "axioms": {
+  "direct": [
+   "extra"
+  ],
+  "through": [
+   "extra"
+  ],
+  "named_like_it": [
+   "native_decide_is_fine"
+  ],
+  "nat_dec": [
+   "nat_dec._native.native_decide.ax_1_1"
+  ],
+  "on_nat_dec": [
+   "nat_dec._native.native_decide.ax_1_1"
+  ],
+  "kernel": [],
+  "by_propext": [
+   "propext"
+  ],
+  "by_choice": [
+   "Classical.choice",
+   "Quot.sound",
+   "propext"
+  ],
+  "by_quot": [
+   "Quot.sound"
+  ],
+  "all_three": [
+   "Quot.sound",
+   "propext"
+  ],
+  "gap_d": [
+   "sorryAx"
+  ],
+  "axiom_and_gap": [
+   "extra",
+   "sorryAx"
+  ],
+  "about_secret": [],
+  "bits": [
+   "propext"
+  ]
+ },
+ "same_names": {
+  "Left.lem": [
+   "sorryAx"
+  ],
+  "Left.user": [
+   "sorryAx"
+  ],
+  "Right.lem": [],
+  "Right.user": [],
+  "lem": [],
+  "user": [],
+  "Priv.lem": [
+   "sorryAx"
+  ],
+  "Priv.user": [
+   "sorryAx"
+  ],
+  "Priv.other": [],
+  "Nat.add_zero'": [
+   "sorryAx"
+  ],
+  "Nat.core_one": [],
+  "opened": [
+   "sorryAx"
+  ],
+  "«odd name»": [
+   "sorryAx"
+  ],
+  "on_odd": [
+   "sorryAx"
+  ]
+ },
+ "quiet_gaps": {
+  "hushed": [
+   "sorryAx"
+  ],
+  "on_hushed": [
+   "sorryAx"
+  ],
+  "swallowed": [
+   "sorryAx"
+  ],
+  "swallowed_error": [
+   "sorryAx"
+  ],
+  "on_swallowed": [
+   "sorryAx"
+  ],
+  "admitted": [
+   "sorryAx"
+  ],
+  "by_name": [
+   "sorryAx"
+  ],
+  "magic_simp": [
+   "sorryAx"
+  ],
+  "by_simp": [
+   "propext",
+   "sorryAx"
+  ],
+  "by_simp_silent": [
+   "propext",
+   "sorryAx"
+  ],
+  "fine_simp": [
+   "propext"
+  ],
+  "ev": [
+   "sorryAx"
+  ],
+  "od": [
+   "sorryAx"
+  ],
+  "half_term": [
+   "sorryAx"
+  ]
+ },
+ "examples": {
+  "magic_simp": [
+   "sorryAx"
+  ],
+  "example, line 8": [
+   "sorryAx"
+  ],
+  "example, line 10": [
+   "propext",
+   "sorryAx"
+  ],
+  "example, line 12": [
+   "sorryAx"
+  ],
+  "example, line 14": [
+   "sorryAx"
+  ],
+  "example, line 16": [
+   "extra"
+  ],
+  "example, line 18": [
+   "extra"
+  ],
+  "example, line 20": [
+   "twin_20._native.native_decide.ax_1_1"
+  ],
+  "example, line 22": [
+   "Classical.choice",
+   "Quot.sound",
+   "propext"
+  ],
+  "example, line 24": [
+   "propext"
+  ],
+  "example, line 26": [],
+  "example, line 28": [
+   "sorryAx"
+  ],
+  "example, line 30": [
+   "sorryAx"
+  ],
+  "example, line 32": [
+   "Classical.choice",
+   "Quot.sound",
+   "propext"
+  ],
+  "magic_grind": [
+   "sorryAx"
+  ],
+  "odd9_eq": [
+   "sorryAx"
+  ],
+  "example, line 39": [
+   "Classical.choice",
+   "Quot.sound",
+   "propext",
+   "sorryAx"
+  ]
+ },
+ "wrappers": {
+  "gap": [
+   "sorryAx"
+  ],
+  "m_first": [],
+  "m_second": [
+   "sorryAx"
+  ],
+  "guarded": [
+   "sorryAx"
+  ],
+  "guarded_doc": [
+   "sorryAx"
+  ],
+  "two_ins": [
+   "sorryAx"
+  ],
+  "var_in": [
+   "sorryAx"
+  ],
+  "inc_in": [
+   "sorryAx"
+  ],
+  "doc_only": [
+   "sorryAx"
+  ],
+  "Q.prot": [
+   "sorryAx"
+  ],
+  "by_cases_eq": [
+   "sorryAx"
+  ],
+  "with_where": [
+   "sorryAx"
+  ],
+  "quiet_where": []
+ },
+ "example_shapes": {
+  "gap": [
+   "sorryAx"
+  ],
+  "fine": [],
+  "example, line 5": [
+   "sorryAx"
+  ],
+  "example, line 7": [],
+  "example, line 9": [
+   "sorryAx"
+  ],
+  "example, line 13": [
+   "sorryAx"
+  ],
+  "example, line 17": [
+   "sorryAx"
+  ],
+  "example, line 21": [
+   "sorryAx"
+  ],
+  "example, line 24": [
+   "sorryAx"
+  ],
+  "example, line 30": [
+   "sorryAx"
+  ],
+  "example, line 34": [
+   "propext",
+   "sorryAx"
+  ],
+  "example, line 40": [],
+  "example, line 45": [],
+  "example, line 49": [
+   "sorryAx"
+  ],
+  "example, line 52": [
+   "sorryAx"
+  ],
+  "example, line 54": [
+   "sorryAx"
+  ],
+  "example, line 66": [
+   "sorryAx"
+  ],
+  "example, line 69": [
+   "Quot.sound",
+   "sorryAx"
+  ]
+ },
+ "one_line_and_imitations": {
+  "left": [
+   "sorryAx"
+  ],
+  "right": [],
+  "sorry_not_sorry": [],
+  "says_sorry": [],
+  "two_errors": [
+   "sorryAx"
+  ]
+ }
+}

@@ -124,7 +124,7 @@ dialog.small { width: min(520px, 92vw); }
 <div id="notices"></div>
 <div class="progress" id="progress" hidden>
   <div class="track" id="track"><i></i></div><span id="message"></span>
-  <button id="stop">Stop</button>
+  <button id="stop" title="Stop here, for instance to open another file. What is written so far is kept.">Stop</button>
 </div>
 <main>
   <section class="welcome" id="welcome">
@@ -207,6 +207,7 @@ let state = null;      // last status from the server
 let shownVersion = -1; // which version of the page the frame shows
 let shownGeneration = -1; // ... and of which check of the file by Lean
 let messageShown = '', messageSince = 0; // what the progress line says, and since when
+let loadingSince = 0;  // since when the first answer waits for the model to be loaded
 let localError = '';   // a problem with the last thing the user tried
 
 const baseName = p => p.split(/[\\/]/).pop();
@@ -364,7 +365,10 @@ function draw() {
     let summary = '';
     if (job.state === 'done' && job.summary) {
       const s = job.summary;
-      summary = '  ·  ' + s.explained + ' of ' + s.proofs + ' proofs explained' +
+      const can = s.proofs - s.skipped;  // those with steps to explain that Lean accepted
+      summary = (s.unproved ? '  ·  ' + s.unproved + ' not proved' : '') + '  ·  ' +
+        (!s.proofs ? 'no proof in it' : !can ? 'no proof with steps to explain'
+          : s.explained + ' of ' + can + (can === 1 ? ' proof' : ' proofs') + ' explained') +
         (s.flagged ? ', ' + s.flagged + ' line' + (s.flagged === 1 ? '' : 's') +
           ' shown as Lean\'s exact line' : '');
     }
@@ -377,6 +381,12 @@ function draw() {
   $('open').disabled = $('open2').disabled = $('go').disabled = running;
   $('paste').disabled = $('paste2').disabled = running;
   $('again').disabled = running || !job.file || !job.proofs || !job.proofs.wanted;
+  // A grey button without a reason leaves a newcomer waiting for minutes.
+  for (const id of ['open', 'open2', 'go', 'paste', 'paste2', 'model', 'again']) {
+    const b = $(id);
+    if (b.dataset.says === undefined) b.dataset.says = b.title;
+    b.title = !running ? b.dataset.says : 'ProofLens is at work on the open file. Press Stop first: what is written so far is kept.';
+  }
   $('stop').disabled = job.stopping;
   $('model').disabled = running;
   $('readers').value = settings.readers;
@@ -403,7 +413,7 @@ function draw() {
   }
   $('model').value = settings.model;
 
-  $('export').disabled = checking || !job.proofs || !hasPage;
+  $('export').disabled = checking || !job.proofs || !job.proofs.all || !hasPage;
 
   // What is missing on this computer: listed on the opening screen, and above an open page.
   const needs = setupItems();
@@ -414,7 +424,9 @@ function draw() {
     $('setup').replaceChildren(...rows);
   }
   const notices = [];
-  if (hasPage) needs.filter(n => n.need && n.state !== 'ok').forEach(n => {
+  // With no proof in the file nothing is missing for it.
+  const noProofs = job.state === 'done' && job.proofs && !job.proofs.all;
+  if (hasPage && !noProofs) needs.filter(n => n.need && n.state !== 'ok').forEach(n => {
     const box = notice(n.error ? 'bad' : 'warn', n.text + (n.state === 'busy' ? ' ' + n.note : n.error ? ' ' + n.error : ''));
     if (n.action && n.state !== 'busy') box.appendChild(setupButton(n));
     notices.push(box);
@@ -436,8 +448,12 @@ function draw() {
     return box;
   };
   if (job.state === 'error' && job.error) {
-    const box = notice('bad', job.error);
-    notices.push(job.proofs && job.proofs.wanted ? resume(box, 'Try again') : box);
+    // Missing for want of Ollama or the model: the notice above says so, with a button that puts it right.
+    const there = checks.ollama && checks.modelReady;
+    const box = !job.waitsFor ? notice('bad', job.error)
+      : notice('warn', 'The explanations could not be written before. The model is ready now.');
+    if (!job.waitsFor || (there && state.setup.state !== 'running'))
+        notices.push(job.proofs && job.proofs.wanted ? resume(box, job.waitsFor ? 'Write them now' : 'Try again') : box);
   }
   if (job.state === 'stopped') notices.push(resume(notice('warn', 'Stopped. What was written so far is kept.'), 'Continue'));
   if (job.state === 'done' && job.proofs && job.proofs.all && !job.proofs.wanted) {
@@ -482,8 +498,15 @@ function draw() {
     // With nothing to count, the time spent so far says that it is still going.
     if (job.message !== messageShown) { messageShown = job.message; messageSince = Date.now(); }
     const spent = Math.round((Date.now() - messageSince) / 1000);
-    $('message').textContent = job.stopping ? 'Stopping…' : job.message + parts +
-      (job.left ? '  ·  ' + minutes(job.left) + ' left' : '') +
+    // The first answer waits until the model is in memory, and the estimate knows nothing of that.
+    const loading = job.total > 0 && job.local && checks.ollama && checks.modelReady && !checks.modelLoaded;
+    if (loading && !loadingSince) loadingSince = Date.now();
+    if (!loading) loadingSince = 0;
+    const loaded = Math.round((Date.now() - loadingSince) / 1000);
+    $('message').textContent = job.stopping ? 'Stopping…'
+      : loading ? 'Loading the model ' + settings.model + ' into memory. The first time after the computer starts this can take a few minutes, less from then on' +
+        (loaded >= 5 ? '  ·  ' + loaded + ' s so far' : '')
+      : job.message + parts + (job.left ? '  ·  ' + minutes(job.left) + ' left' : '') +
       (!job.total && spent >= 5 ? '  ·  ' + spent + ' s so far' : '');
     const known = job.total > 0 && job.done > 0;
     $('track').classList.toggle('busy', !known);
@@ -565,7 +588,10 @@ function openPaste() {
 }
 async function sendPaste() {
   let text = $('pasteText').value;
-  if ($('pasteImport').checked && text.trim() && !/^\s*import\s/m.test(text)) text = 'import Mathlib\n\n' + text;
+  if ($('pasteImport').checked && text.trim() && !/^\s*(public\s+|private\s+|meta\s+)*import\s/m.test(text)) {
+    // In a file that begins with the word `module` the imports come after it.
+    text = /^module\s*$/m.test(text) ? text.replace(/^module\s*$/m, 'module\n\npublic import Mathlib\n') : 'import Mathlib\n\n' + text;
+  }
   try {
     await api('/api/paste', {text, reader: readerInView()});
     $('pasteBox').close();

@@ -685,3 +685,34 @@ def test_tactic_proof_after_open_in_keeps_its_name_and_is_not_taken_for_a_term()
     lines = patterns()
     assert "succ_pos''" in lines and "example" not in lines
     assert lines["succ_pos''"][""] == "Given `n : ℕ`. To prove: `0 < n.succ`."
+
+
+def rests_doc():
+    folder = Path(__file__).resolve().parent / "fixtures"
+    trace = json.loads((folder / "Rests.trace.json").read_text(encoding="utf-8"))
+    return build_document(trace, (folder / "Rests.lean").read_text(encoding="utf-8"))
+
+
+def test_a_proof_that_uses_something_unproved_says_so():
+    """Lean accepts a theorem whose lemma has an error or a sorry, and reports nothing at it."""
+    doc = rests_doc()
+    kinds = {t.label: [r["kind"] for r in t.rests] for t in doc.theorems}
+    status = {t.label: t.status for t in doc.theorems}
+    assert {n for n, k in kinds.items() if k == ["unproved"]} == {
+        "uses_broken", "uses_through", "term_style", "example, line 40", "example, line 46"}
+    assert {n for n, k in kinds.items() if k == ["axiom"]} == {"uses_magic", "uses_hidden"}
+    assert {n for n, k in kinds.items() if k == ["compiler"]} == {"by_running"}
+    # Nothing is said of a proof that stands, nor twice of one that is marked already.
+    assert all(kinds[n] == [] for n in ("whole", "uses_whole", "classical", "recur", "example, line 43"))
+    assert status["broken"] == "error" and status["unfinished"] == status["inner_gap"] == "incomplete"
+    assert kinds["broken"] == kinds["unfinished"] == kinds["inner_gap"] == []
+    # The gap is named, also where another proof stands between: that one has none of its own.
+    through = next(t for t in doc.theorems if t.name == "uses_through").rests[0]["text"]
+    assert "`broken` (Lean reports an error in it), which is not proved" in through and "uses_broken" not in through
+
+
+def test_a_trace_from_before_says_nothing_about_what_a_proof_rests_on():
+    trace = json.loads((ROOT / "tests/fixtures" / "Basics.trace.json").read_text(encoding="utf-8"))
+    assert all("rests" not in d for d in trace["decls"])
+    doc = build_document(trace, (ROOT / "examples/Basics.lean").read_text(encoding="utf-8"))
+    assert all(t.rests == [] for t in doc.theorems)

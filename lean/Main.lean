@@ -227,10 +227,89 @@ def runCore (env : Environment) (x : CoreM α) : IO α := do
 def ppType (e : Expr) : CoreM String :=
   (do return (← ppExpr e).pretty : MetaM String).run'
 
+/-- What the proofs of this file rest on without its being proved. Lean accepts a theorem that
+uses a lemma whose own proof failed or says `sorry`, and reports nothing at the theorem. -/
+structure Rests where
+  /-- Statements used, directly or through others, that are themselves not proved. -/
+  unproved : NameSet := {}
+  /-- Axioms used, other than the three that ordinary mathematics in Lean is built on. -/
+  axioms : NameSet := {}
+  /-- The term itself has a gap (`sorry`, or an error Lean went on from). -/
+  gap : Bool := false
+  /-- The gap is one Lean put there itself, to go on after an error. -/
+  failed : Bool := false
+
+def Rests.join (a b : Rests) : Rests :=
+  { unproved := b.unproved.foldl (·.insert ·) a.unproved
+    axioms := b.axioms.foldl (·.insert ·) a.axioms, gap := a.gap || b.gap
+    failed := a.failed || b.failed }
+
+/-- What the gap in a declaration itself comes from. Its message can be missing: a file may
+switch off the warning about `sorry`, or swallow the report with `#guard_msgs (drop error)`. -/
+def gapKind (gap failed : Bool) : Json :=
+  if !gap then Json.null else if failed then "error" else "sorry"
+
+def Rests.json (r : Rests) (gap : Json) : Json :=
+  let names (s : NameSet) := toJson (s.toList.map fun n => ((privateToUserName? n).getD n).toString)
+  Json.mkObj [("unproved", names r.unproved), ("axioms", names r.axioms), ("gap", gap)]
+
+structure RestsSt where
+  seen : NameMap Rests := {}
+  /-- When to stop asking about imported statements. Lean versions that do not keep the
+  answer ready walk through the whole library for each of them. -/
+  deadline : Nat := 0
+
+def failedIn (ci : ConstantInfo) : Bool :=
+  ci.type.hasSyntheticSorry || (ci.value? (allowOpaque := true)).any (·.hasSyntheticSorry)
+
+def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- What the statement `c` contributes to a proof that uses it. -/
+partial def restsOf (env : Environment) (c : Name) : StateT RestsSt CoreM Rests := do
+  if c == ``sorryAx then return { gap := true }
+  if standardAxioms.contains c then return {}
+  if let some r := (← get).seen.find? c then return r
+  modify fun s => { s with seen := s.seen.insert c {} }  -- an inductive type and its constructors
+  let r ← if (env.getModuleIdxFor? c).isSome then imported c else inFile c
+  modify fun s => { s with seen := s.seen.insert c r }
+  return r
+where
+  imported (c : Name) : StateT RestsSt CoreM Rests := do
+    if (← IO.monoMsNow) > (← get).deadline then return {}
+    let axs ← (collectAxioms c : CoreM (Array Name))
+    let own := axs.filter fun a => a != ``sorryAx && !standardAxioms.contains a
+    return { unproved := if axs.contains ``sorryAx then ({} : NameSet).insert c else {}
+             axioms := own.foldl (·.insert ·) {} }
+  inFile (c : Name) : StateT RestsSt CoreM Rests := do
+    let some ci := env.find? c | return {}
+    if ci matches .axiomInfo _ then return { axioms := ({} : NameSet).insert c }
+    let ctors := match ci with | .inductInfo v => v.ctors.toArray | _ => #[]
+    let mut r : Rests := { failed := failedIn ci }
+    for n in ci.type.getUsedConstants ++ ((ci.value? (allowOpaque := true)).map (·.getUsedConstants)).getD #[] ++ ctors do
+      r := r.join (← restsOf env n)
+    if r.gap then
+      if let some owner ← writtenAs c then
+        return { r with unproved := r.unproved.insert owner, gap := false, failed := false }
+    return r
+  /-- A gap in a declaration the user wrote is that declaration's; one in a helper Lean made
+  (`foo._proof_1`, `foo.eq_1`) belongs to what the helper was made for. -/
+  writtenAs : Name → CoreM (Option Name)
+    | .anonymous => return none
+    | n => do if (← findDeclarationRanges? n).isSome then return some n else writtenAs n.getPrefix
+
+/-- For a declaration of this file: the rest of what it stands on, itself left out. -/
+def restsJson (env : Environment) (c : Name) : StateT RestsSt CoreM Json := do
+  let r ← restsOf env c
+  let failed := (env.find? c).any failedIn
+  return { r with unproved := r.unproved.erase c }.json (gapKind (r.gap || r.unproved.contains c) failed)
+
+def newRests : IO RestsSt := return { deadline := (← IO.monoMsNow) + 10000 }
+
 /-- Declarations added by this file, with Lean's own pretty-printed statement. -/
 def declsJson (env : Environment) : IO (Array Json) :=
   runCore env do
     let mut out : Array Json := #[]
+    let mut rests ← newRests
     for (n, ci) in env.constants.map₂.toList do
       let some r ← findDeclarationRanges? n | continue
       let kind := match ci with
@@ -248,7 +327,10 @@ def declsJson (env : Environment) : IO (Array Json) :=
         catch _ => pure ""
       let doc ← findDocString? env n
       let shown := (privateToUserName? n).getD n
+      let (standsOn, rests') ← (restsJson env n).run rests
+      rests := rests'
       out := out.push <| Json.mkObj [
+        ("rests", standsOn),
         ("name", toJson shown.toString), ("kind", toJson kind),
         ("type", toJson ty), ("signature", toJson sig), ("doc", toJson doc),
         ("line", toJson r.range.pos.line), ("col", toJson r.range.pos.column),
@@ -271,6 +353,43 @@ def constsJson (env : Environment) (names : NameSet) : IO Json :=
         let inst := Meta.isInstanceCore env n
         fields := (n.toString, Json.mkObj [("type", toJson ty), ("isInstance", toJson inst)]) :: fields
     return Json.mkObj fields
+
+/-- The finished terms of a command that Lean does not keep as a declaration: of its
+outermost terms and tactic blocks, with the environment holding the helpers made for them. -/
+partial def finishedTerms (ctx? : Option ContextInfo) (inTerm : Bool) :
+    InfoTree → StateT (Array (Environment × Expr)) IO Unit
+  | .context pc t => finishedTerms (pc.mergeIntoOuter? ctx?) inTerm t
+  | .hole _ => pure ()
+  | .node info children => do
+    let mut inTerm := inTerm
+    match info, ctx? with
+    | .ofTacticInfo ti, some ctx =>
+      let made ← tryIO (({ ctx with mctx := ti.mctxAfter } : ContextInfo).runMetaM {} do
+        ti.goalsBefore.toArray.mapM fun g => instantiateMVars (.mvar g)) #[]
+      modify (· ++ made.map (ctx.env, ·))
+      -- What is tried and given up inside the block is no part of the proof. (With something
+      -- left open in the term, as by `let rec`, look at the parts as well.)
+      if !made.any (·.hasExprMVar) then return
+    | .ofTermInfo ti, some ctx =>
+      if !inTerm then
+        let e ← tryIO (ctx.runMetaM ti.lctx (instantiateMVars ti.expr)) ti.expr
+        modify (·.push (ctx.env, e))
+        inTerm := !e.hasExprMVar
+    | _, _ => pure ()
+    let ctx' := info.updateContext? ctx?
+    for c in children do finishedTerms ctx' inTerm c
+
+/-- What an `example` rests on. Lean does not keep it as a declaration, so this goes by its
+finished proof. -/
+def exampleRests (t : InfoTree) : IO Json := do
+  let (_, terms) ← (finishedTerms none false t).run #[]
+  let mut r : Rests := {}
+  for (env, e) in terms do
+    r := { r with failed := r.failed || e.hasSyntheticSorry }
+    let step (r : Rests) (n : Name) : StateT RestsSt CoreM Rests := return r.join (← restsOf env n)
+    let (r', _) ← runCore env do (e.getUsedConstants.toList.foldlM step r).run (← newRests)
+    r := r'
+  return r.json (gapKind r.gap r.failed)
 
 /-- The options a project sets for a file, as Lake reports them, restricted to options
 that exist once the file's imports are loaded. Lake marks an option that may be absent
@@ -322,24 +441,27 @@ unsafe def run (input output : System.FilePath) (setupFile? : Option System.File
   let st ← IO.processCommands inputCtx parserState cmdState
   let fm := inputCtx.fileMap
 
+  let finalEnv := st.commandState.env
   let mut cmds : Array Json := #[]
   let mut s : St := {}
   let mut idx := 0
   for t in st.commandState.infoState.trees do
+    let (_, s') ← (walk fm idx none none t).run s
+    s := s'
     match topCommand? t with
     | some stx =>
       let (kind, name?) := declHeader stx
+      let rests ← if (stx.find? (·.getKind == ``Lean.Parser.Command.example)).isSome  -- also `open X in example`
+        then tryIO (exampleRests t) Json.null else pure Json.null
       let body? := declBody? stx
       cmds := cmds.push <| Json.mkObj [
         ("index", toJson idx), ("kind", toJson kind), ("name", toJson name?),
-        ("pos", toJson (posJson fm stx)),
+        ("pos", toJson (posJson fm stx)), ("rests", rests),
         ("body", toJson (body?.bind (posJson fm))),
         ("bodyKind", toJson (body?.map (·.getKind.toString)))]
     | none =>
       cmds := cmds.push <| Json.mkObj [
         ("index", toJson idx), ("kind", Json.null), ("name", Json.null), ("pos", Json.null)]
-    let (_, s') ← (walk fm idx none none t).run s
-    s := s'
     idx := idx + 1
 
   let mut msgs : Array Json := #[]
@@ -357,7 +479,6 @@ unsafe def run (input output : System.FilePath) (setupFile? : Option System.File
       ("severity", toJson sev), ("line", toJson m.pos.line), ("col", toJson m.pos.column),
       ("text", toJson text)]
 
-  let finalEnv := st.commandState.env
   let decls ← tryIO (declsJson finalEnv) #[]
   let consts ← tryIO (constsJson finalEnv s.consts) (Json.mkObj [])
 
