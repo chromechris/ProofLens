@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import safely, stopping
 from .accuracy import caution
 from .explain import AUDIENCES
 from .model import Document, Node, Theorem
@@ -526,16 +527,21 @@ def html_to_pdf(page: Path, pdf: Path, timeout: int = 120) -> None:
                    f"--user-data-dir={profile}", "--no-pdf-header-footer", "--virtual-time-budget=20000",
                    f"--print-to-pdf={pdf}", page.resolve().as_uri()]
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            proc = stopping.start(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                                  stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                said = proc.communicate(timeout=timeout)[1]
+            except subprocess.TimeoutExpired:
+                stopping.end_process(proc)
+                raise
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ExportError(f"The browser did not finish printing the PDF ({e}).") from e
         # Edge (since version 159) hands the page to another process and returns before the
         # file is there, so the file is waited for and not only the command.
-        end = time.monotonic() + (PDF_WAIT if done.returncode == 0 else 1)
+        end = time.monotonic() + (PDF_WAIT if proc.returncode == 0 else 1)
         while not _whole_pdf(pdf):
             if time.monotonic() > end:
-                raise ExportError("The browser printed no PDF. " + (done.stderr or "").strip()[-300:])
+                raise ExportError("The browser printed no PDF. " + (said or "").strip()[-300:])
             time.sleep(0.1)
     finally:
         for _ in range(20):  # that other process may hold the profile for a moment longer
@@ -565,19 +571,28 @@ def export(doc: Document, explanations: dict | None, reader: str, kind: str, tar
         raise ExportError(f"Unknown format {kind!r}. Choose one of: {', '.join(FORMATS)}.")
     data = collect(doc, explanations, reader, ids)
     target = target.with_suffix("." + kind)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    # Made whole elsewhere first: a document of that name that is there already is replaced by a
+    # finished one, or stays as it is.
     if kind == "md":
-        target.write_text(to_markdown(data), encoding="utf-8")
+        made = to_markdown(data)
     elif kind == "tex":
-        target.write_text(to_latex(data), encoding="utf-8")
+        made = to_latex(data)
     elif kind == "html":
-        target.write_text(to_html(data), encoding="utf-8")
+        made = to_html(data)
     else:
         base = katex_dir.resolve().as_uri() if katex_dir and katex_dir.is_dir() else KATEX_CDN
-        with tempfile.TemporaryDirectory(prefix="prooflens-page-") as folder:
-            page = Path(folder) / "page.html"
+        with tempfile.TemporaryDirectory(prefix="prooflens-page-", ignore_cleanup_errors=True) as folder:
+            page, pdf = Path(folder) / "page.html", Path(folder) / "page.pdf"
             page.write_text(to_html(data, katex_base=base, open_source=True), encoding="utf-8")
-            html_to_pdf(page, target)
+            html_to_pdf(page, pdf)
+            made = pdf.read_bytes()
+    try:
+        (safely.write_bytes if isinstance(made, bytes) else safely.write_text)(target, made)
+    except PermissionError as e:
+        raise ExportError(f"{target} could not be written. If it is open in another program, close it there, or choose "
+                          "another name or folder.") from e
+    except OSError as e:
+        raise ExportError(f"{target} could not be written: {e.strerror or e}. Choose another name or folder.") from e
     return target
 
 

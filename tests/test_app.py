@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from prooflens import app as app_module
+from prooflens import app as app_module, safely
 from prooflens.app import Controller, Settings, make_server
 from prooflens.backends import AnswerError, BackendError, NotReady
 from prooflens.explain import REVIEW_SCHEMA
@@ -56,11 +56,11 @@ class FakeModel:
 def controller(tmp_path, monkeypatch):
     trace = json.loads((ROOT / "tests/fixtures/Basics.trace.json").read_text(encoding="utf-8"))
 
-    def fake_extract(lean_file, trace_path, env=None, should_stop=None, reuse=False):
+    def fake_check(lean_file, trace_path, env=None, should_stop=None, reuse=False):
         trace_path.parent.mkdir(parents=True, exist_ok=True)
-        return trace
+        return trace, lean_file.read_text(encoding="utf-8")
 
-    monkeypatch.setattr(app_module, "extract", fake_extract)
+    monkeypatch.setattr(app_module, "check", fake_check)
     monkeypatch.setattr(app_module, "extractor_is_built", lambda toolchain=None: True)
     monkeypatch.setattr(app_module, "find_lake", lambda: "lake")
     c = Controller(tmp_path)
@@ -87,7 +87,7 @@ def run(controller, force=False):
 
 def page_data(controller):
     return json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>',
-                                controller.page.read_text(encoding="utf-8"), re.S).group(1))
+                                safely.read_bytes(controller.page).decode("utf-8"), re.S).group(1))
 
 
 def readers_written(controller):
@@ -105,7 +105,7 @@ def test_opening_a_file_explains_every_proof(controller):
     assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 0, "skipped": 0, "unproved": 0}
     assert job["done"] == job["total"] == 6  # the parts of the five proofs, for the one reader in view
     assert job["proofs"] == {"all": 5, "wanted": 5, "allSeconds": 0}
-    page = controller.page.read_text(encoding="utf-8")
+    page = safely.read_bytes(controller.page).decode("utf-8")
     assert "A fake title" in page and "/vendor/katex/katex.min.js" in page
     assert '"pending": false' in page
     assert controller.settings.data["recent"] == [str(SAMPLE)]
@@ -116,14 +116,14 @@ def test_second_open_reuses_saved_explanations_without_the_model(controller):
     controller.model = FakeModel(fail=True)  # as if Ollama were not running
     job = run(controller)
     assert job["state"] == "done" and controller.model.calls == 0
-    assert "A fake title" in controller.page.read_text(encoding="utf-8")
+    assert "A fake title" in safely.read_bytes(controller.page).decode("utf-8")
 
 
 def test_model_failure_still_shows_what_lean_produced(controller):
     controller.model = FakeModel(fail=True)
     job = run(controller)
     assert job["state"] == "error" and "could not reach Ollama" in job["error"]
-    page = controller.page.read_text(encoding="utf-8")
+    page = safely.read_bytes(controller.page).decode("utf-8")
     assert "zero_add" in page and '"pending": false' in page
 
 
@@ -136,7 +136,7 @@ def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 5, "skipped": 0, "unproved": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
-        controller.page.read_text(encoding="utf-8"), re.S).group(1))
+        safely.read_bytes(controller.page).decode("utf-8"), re.S).group(1))
     assert data["failed"] == {}
     swap = data["explanations"]["t1"]
     assert all(it["exact"] for it in swap["subproofs"]["t1"]["mathematician"])
@@ -155,12 +155,13 @@ def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkey
         if tactic["cmd"] == 1:
             for goal in tactic["goalsBefore"]:
                 goal["target"] = goal["target"].replace("0 + n = n", "n + 0 = n")
-    monkeypatch.setattr(app_module, "extract", lambda lean_file, trace_path, env=None, should_stop=None, reuse=False: trace)
+    monkeypatch.setattr(app_module, "check", lambda lean_file, trace_path, env=None, should_stop=None, reuse=False: (
+        trace, lean_file.read_text(encoding="utf-8")))
     controller.model = FakeModel(fail=True)
     run(controller)
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
-        controller.page.read_text(encoding="utf-8"), re.S).group(1))
+        safely.read_bytes(controller.page).decode("utf-8"), re.S).group(1))
     assert "t0" not in data["explanations"]  # changed proof: old prose dropped
     assert set(data["explanations"]) == {"t1", "t2", "t3", "t4"}  # unchanged ones kept
 
@@ -598,12 +599,14 @@ def test_a_batch_cancelled_midway_goes_on_when_asked_and_a_restart_asks_again(pa
     # The second was under way: it is paid for, but not whole, and is written again later.
     assert claude.summaries == 2 and len(summaries_of(c)) == 1 and c.budget.spent == pytest.approx(0.10)
 
-    again = Controller(c.data_dir)  # the app closed and opened: the choice and the limit are kept, the count is not
+    c._let_go()  # the app closed and opened: the choice and the limit are kept, the count is not
+    again = Controller(c.data_dir)
     again.backend = lambda: c.model
     assert again.budget.spent == 0 and again.settings.data["summaries"] == "claude"
     assert run(again)["question"]["summaries"] == 4 and again.budget.spent == 0
+    again._let_go()
 
-    c.explain([])  # "Continue", in the first window
+    c.explain([])  # "Continue", had it not been closed
     assert wait(c)["state"] == "done" and len(summaries_of(c)) == 5 and claude.summaries == 6
 
 
@@ -709,7 +712,7 @@ def test_the_toolbar_counts_what_is_not_proved(controller, monkeypatch, tmp_path
     source = tmp_path / "Rests.lean"
     source.write_bytes((ROOT / "tests/fixtures/Rests.lean").read_bytes())
     trace = json.loads((ROOT / "tests/fixtures/Rests.trace.json").read_text(encoding="utf-8"))
-    monkeypatch.setattr(app_module, "extract", lambda *a, **k: trace)
+    monkeypatch.setattr(app_module, "check", lambda file, *a, **k: (trace, file.read_text(encoding="utf-8")))
     controller.start(str(source))
     summary = wait(controller)["summary"]
     doc = controller.doc

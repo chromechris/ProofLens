@@ -30,7 +30,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
-from . import compose, names, signs
+from . import compose, facts, names, plain, safely, signs
 from .model import Document, Node, Theorem, _goal_line, _one_line, quoted_traps
 from .stopping import Stopped
 
@@ -1121,7 +1121,11 @@ def _names_in_maths(text: str, sh: Sheet) -> str:
 def _image(maths: str) -> str:
     maths = maths.replace("\\text{''}", "''")
     maths = re.sub(r"(?<=[\w)}])\s*''\s*(?=\()", "", maths)
-    return re.sub(r"(?<=[\w)}])\s*''\s*(\\[A-Za-z]+|[A-Za-z])((?:_\{[^{}]*\}|_\w|')*)", r"(\1\2)", maths)
+    called = r"\\(?:text|operatorname|mathrm)\{[^{}]*\}"  # a name in several letters, with its argument if any
+    maths = re.sub(r"(?<=[\w)}])\s*''\s*(\\uparrow\s*)?(" + called + r"(?:\s*\((?:[^()]|\([^()]*\))*\)|(?:\s|\\[ ,])+[A-Za-z]'*(?![A-Za-z]))?)",
+                   lambda m: f"({(m[1] or '')}{m[2]})", maths)
+    return re.sub(r"(?<=[\w)}])\s*''\s*((?:\\uparrow\s*)?)(\\(?!uparrow|text|operatorname|mathrm)[A-Za-z]+|[A-Za-z])((?:_\{[^{}]*\}|_\w|')*)",
+                  r"(\1\2\3)", maths)
 
 
 _EXPONENT = r"(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\w)"
@@ -1188,7 +1192,7 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     # Lean's ⊔ and ⊓ (join and meet) come back as \uplus and the like: signs of other operations.
     if "⊔" in sh.text and "⊎" not in sh.text:
         text = re.sub(r"\\uplus(?![A-Za-z])", r"\\sqcup", text)
-    return text
+    return plain.put_right(text, [sh.shown[n - 1] for n in lines], record, audience == "lean_learner")
 
 
 def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
@@ -1197,10 +1201,12 @@ def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
     quoted = " ".join(sh.shown[n - 1] for n in lines)
     return [p for p in (compose.problem(text, quoted, sh.text + " " + sh.known(lines)),
                         names.other_list(text, quoted + " " + sh.known(lines)),
-                        names.wrong_newcomer(text, quoted), names.misread(text, quoted, sh.text)) if p]
+                        names.wrong_newcomer(text, quoted), names.misread(text, quoted, sh.text),
+                        facts.problem(text, quoted + " " + sh.known(lines), sh.text + " " + sh.known(lines))) if p]
 
 
 _ALSO = " Also assumed"
+_GIVES = re.compile(r"(?:The goal Lean labels `[^`]*`\. )?Given ")  # a line that states a goal
 
 
 def _with_conditions(sh: Sheet, lines: list[int], text: str, audience: str = "lean_learner") -> str:
@@ -1209,8 +1215,8 @@ def _with_conditions(sh: Sheet, lines: list[int], text: str, audience: str = "le
     `IsProbabilityMeasure μ` it states something else."""
     text = text.split(_ALSO)[0]
     missing = [c for n in lines if sh.conditions and not sh.lines[n - 1]["lean"]
-               and sh.shown[n - 1].startswith("Given ") for c in names.unsaid(text, sh.shown[n - 1], sh.conditions)]
-    missing += [c for n in lines if sh.states_all and sh.shown[n - 1].startswith("Given ")
+               and _GIVES.match(sh.shown[n - 1]) for c in names.unsaid(text, sh.shown[n - 1], sh.conditions)]
+    missing += [c for n in lines if sh.states_all and _GIVES.match(sh.shown[n - 1])
                 for c in names.unsaid_structures(text, sh.shown[n - 1])]
     missing = list(dict.fromkeys(missing))
     said = {c: signs.in_words(c) for c in missing} if audience != "lean_learner" else {}
@@ -2167,9 +2173,19 @@ def missing_parts(entry: dict | None, thm: Theorem, audiences=AUDIENCES, which: 
     "overview"."""
     saved = (entry or {}).get("subproofs", {})
     over = (entry or {}).get("overview", {})
+    anew = (entry or {}).get("anew", {})  # parts that have a reading which is to be replaced
     return [(part, audience) for audience in audiences for part in parts_of(thm)
             if which in ("all", "overview" if part == OVERVIEW else "steps")
-            and not isinstance((over if part == OVERVIEW else saved.get(part, {})).get(audience), list)]
+            and (not isinstance((over if part == OVERVIEW else saved.get(part, {})).get(audience), list)
+                 or part in anew.get(audience, ()))]
+
+
+def _no_longer_anew(entry: dict, sub_id: str, audience: str) -> None:
+    left = [part for part in entry.get("anew", {}).pop(audience, []) if part != sub_id]
+    if left:
+        entry["anew"][audience] = left
+    elif not entry.get("anew"):
+        entry.pop("anew", None)
 
 
 def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
@@ -2221,9 +2237,13 @@ def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
             # One part the model could not handle: the other parts are requests of their own.
             failed[audience] = str(e)
             entry["failed"] = failed
+            _no_longer_anew(entry, sub_id, audience)  # an older reading is better than none
             checkpoint()
             continue
         part = entry["subproofs"].setdefault(sub_id, {"title": ""})
+        if audience in part:
+            entry["findings"] = [f for f in entry["findings"] if (f.get("subproof"), f.get("audience")) != (sub_id, audience)]
+        _no_longer_anew(entry, sub_id, audience)
         part[audience] = answer["items"]
         part["title"] = part.get("title") or answer["title"]
         entry["findings"] += [dict(f, subproof=sub_id, audience=audience) for f in found]
@@ -2338,7 +2358,7 @@ def careful_check(doc: Document, out_path: Path, backend, tid: str, audience: st
     entry, thm = result["theorems"].get(tid), doc.theorem(tid)
     if entry is None:
         raise ExplainError("This proof has no reading to check yet.")
-    whole = json.loads(out_path.read_text(encoding="utf-8"))
+    whole = saved_readings(out_path)[0]
     whole["theorems"][tid] = entry
     for sub in thm.subproofs():
         if audience not in (entry["subproofs"].get(sub.id) or {}):
@@ -2359,9 +2379,18 @@ def careful_check(doc: Document, out_path: Path, backend, tid: str, audience: st
                 now = entry["subproofs"][sub.id][audience]
                 _give_way(entry, sub.id, audience, sh, [other for other in now if other is not item],
                           {n: doubt for n in item["lines"]}, "careful")
-            out_path.write_text(json.dumps(whole, ensure_ascii=False, indent=1), encoding="utf-8")
+            safely.write_text(out_path, json.dumps(whole, ensure_ascii=False, indent=1))
             report({"type": "careful", "turned_down": bool(doubt), "answered": item["careful"] == "passed",
                     "seconds": time.monotonic() - started})
+
+
+def saved_readings(out_path: Path) -> tuple[dict, Path | None]:
+    """The saved explanations, whatever proofs they belong to: empty if there are none, or if the
+    file is damaged. It is then kept under another name, which is returned beside them."""
+    def right(data) -> bool:
+        return isinstance(data, dict) and all(isinstance(data.get(k, {}), dict) for k in ("theorems", "failed"))
+    data, aside = safely.read_json(out_path, right)
+    return {"theorems": {}, "failed": {}, **(data or {})}, aside
 
 
 def valid_cached(doc: Document, out_path: Path) -> dict:
@@ -2371,7 +2400,7 @@ def valid_cached(doc: Document, out_path: Path) -> dict:
     needed for this: it only compares hashes."""
     result = {"model": None, "theorems": {}, "failed": {}}
     if out_path.exists():
-        saved = json.loads(out_path.read_text(encoding="utf-8"))
+        saved = saved_readings(out_path)[0]
         for thm in explainable(doc):
             entry = saved.get("theorems", {}).get(thm.id)
             if entry and entry.get("hash") == _hash(entry.get("key", ""), thm, doc.consts):
@@ -2408,17 +2437,22 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
         if hasattr(part, "should_stop"):
             part.should_stop = should_stop  # so that it need not finish its answer first
     audiences = tuple(a for a in (audiences or AUDIENCES) if a in AUDIENCES)
-    previous, previous_failed = {}, {}
-    if out_path.exists():
-        saved = json.loads(out_path.read_text(encoding="utf-8"))
-        previous, previous_failed = saved.get("theorems", {}), saved.get("failed", {})
+    saved = saved_readings(out_path)[0]
+    previous, previous_failed = saved["theorems"], saved["failed"]
 
     prepared = False
     result = {"model": backend.name, "theorems": {}, "failed": {}}
 
-    def save() -> None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    def save(entry: dict | None = None, replaced: dict | None = None) -> None:
+        """`replaced`: older summaries of `entry` that are to be replaced. As long as the new one
+        is not there the older one is what is saved: the computer may go down before it is."""
+        absent = [a for a in replaced or {} if not isinstance((entry.get("overview") or {}).get(a), list)]
+        if absent:
+            _put_back(entry, {a: replaced[a] for a in absent})
+        safely.write_text(out_path, json.dumps(result, ensure_ascii=False, indent=1))
+        for audience in absent:  # out again, for the new one; why that could not be written stays noted
+            for notes in (entry["overview"], entry["overview"].get("by", {}), entry["overview"].get("dropped", {})):
+                notes.pop(audience, None)
 
     todo = explainable(doc)
     # A run that stops early, however it stops, must not throw away saved work on the
@@ -2445,11 +2479,11 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
             entry = {"subproofs": {}, "findings": [], "overview": kept}
         replaced = _take_overviews(entry, audiences) if entry is not None and force and which != "steps" else {}
         if entry is not None and force and which != "overview":
-            # Written again for the readers asked for; what another reader has is kept.
+            # Written again for the readers asked for; what another reader has is kept, and so is each
+            # older part until the new one is there.
             for audience in audiences:
-                for part in entry["subproofs"].values():
-                    part.pop(audience, None)
-            entry["findings"] = [f for f in entry["findings"] if f.get("audience") not in audiences]
+                if old := [sub for sub, part in entry["subproofs"].items() if isinstance(part.get(audience), list)]:
+                    entry.setdefault("anew", {})[audience] = old
         if entry is not None and not missing_parts(entry, thm, audiences, which):
             result["theorems"][thm.id] = entry
             save()
@@ -2471,7 +2505,7 @@ def explain_document(doc: Document, out_path: Path, backend, force: bool = False
                 entry.update(hash=digest, key=_key(backend), model=backend.name)
                 result["theorems"][thm.id] = entry
                 # Saved after every part, so an interrupted run keeps its work.
-                explain_theorem(backend, thm, doc.consts, report, should_stop, audiences, entry, checkpoint=save,
+                explain_theorem(backend, thm, doc.consts, report, should_stop, audiences, entry, checkpoint=lambda: save(entry, replaced),
                                 summaries=summaries, which=which)
             finally:
                 _put_back(entry, replaced)

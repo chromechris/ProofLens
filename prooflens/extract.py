@@ -21,14 +21,16 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import stopping
+from . import safely, stopping
 
 BUNDLED_LEAN_DIR = Path(__file__).resolve().parent.parent / "lean"
 EXTRACTOR_SOURCES = ("Main.lean", "lakefile.toml")
-BUILT_FROM = "built-from.txt"  # beside the compiled extractor: a mark of its source
+BUILT_FROM = "built-from.txt"  # beside the compiled extractor: a mark of its source and of itself
+UNFINISHED = "prooflens-unfinished.txt"  # there while something is being built or unpacked
 DEFAULT_TOOLCHAIN = (BUNDLED_LEAN_DIR / "lean-toolchain").read_text(encoding="utf-8").strip()
 
 # The Mathlib release built for DEFAULT_TOOLCHAIN. The two must move together.
@@ -103,7 +105,7 @@ def mathlib_dir() -> Path:
 
 def mathlib_ready() -> bool:
     built = mathlib_dir() / ".lake" / "packages" / "mathlib" / ".lake" / "build" / "lib" / "lean"
-    return (built / "Mathlib.olean").exists()
+    return (built / "Mathlib.olean").exists() and not (mathlib_dir() / UNFINISHED).exists()
 
 
 def find_lake() -> str:
@@ -115,7 +117,8 @@ def find_lake() -> str:
     if fallback.exists():
         return str(fallback)
     raise ExtractError(
-        "Lean is not installed (could not find 'lake'). See the README for the install command."
+        "Lean was not found on this computer, and without it no proof can be checked. Press \"Install Lean\" "
+        "on ProofLens's opening screen (or see the README), then open the file again."
     )
 
 
@@ -201,10 +204,10 @@ def extractor_dir(toolchain: str) -> Path:
     for name in EXTRACTOR_SOURCES:
         source, target = BUNDLED_LEAN_DIR / name, work / name
         if not target.exists() or target.read_bytes() != source.read_bytes():
-            shutil.copyfile(source, target)  # also picks up a newer app version
+            safely.write_bytes(target, source.read_bytes())  # also picks up a newer app version
     pin = work / "lean-toolchain"
-    if not pin.exists() or pin.read_text(encoding="utf-8").strip() != toolchain:
-        pin.write_text(toolchain + "\n", encoding="utf-8")
+    if not pin.exists() or pin.read_text(encoding="utf-8", errors="replace").strip() != toolchain:
+        safely.write_text(pin, toolchain + "\n")
     return work
 
 
@@ -216,29 +219,79 @@ def _source_mark(folder: Path) -> str:
     return hashlib.sha256(b"".join((folder / name).read_bytes() for name in EXTRACTOR_SOURCES)).hexdigest()
 
 
+def _built_mark(exe: Path, folder: Path) -> str:
+    manifest = folder / "lake-manifest.json"  # Lake reads it at every run
+    made = exe.read_bytes() + (manifest.read_bytes() if manifest.exists() else b"")
+    return _source_mark(folder) + " " + hashlib.sha256(made).hexdigest()
+
+
 def extractor_is_built(toolchain: str = DEFAULT_TOOLCHAIN) -> bool:
-    """Whether the extractor is there, compiled from the source this version came with."""
+    """Whether the extractor is there, compiled from the source this version came with, and
+    still what was compiled: a computer that loses power can leave a file of the right length
+    with nothing in it."""
     exe = _extractor_exe(toolchain)
     try:
-        return exe.exists() and (exe.parent / BUILT_FROM).read_text(encoding="utf-8") == _source_mark(
-            extractor_dir(toolchain))
-    except OSError:
+        return (exe.parent / BUILT_FROM).read_text(encoding="utf-8") == _built_mark(exe, extractor_dir(toolchain))
+    except (OSError, ValueError):
         return False
 
 
+def _clear_build(folder: Path) -> None:
+    """Remove what was compiled in our own folder of the extractor, and nothing else."""
+    build = folder / ".lake" / "build"
+    end = time.monotonic() + 10
+    while build.exists():
+        shutil.rmtree(build, ignore_errors=True)
+        if build.exists() and time.monotonic() > end:
+            raise ExtractError(
+                f"ProofLens has to prepare its Lean reader again, but another program is using the files in {build}. "
+                "Close other ProofLens windows, or restart the computer, and open the file again.")
+        time.sleep(0.2 if build.exists() else 0)
+    if folder != BUNDLED_LEAN_DIR:
+        (folder / "lake-manifest.json").unlink(missing_ok=True)  # Lake writes it again
+
+
+_COMPILE_ERROR = re.compile(r"error:\s*(?:\S*[\\/])?Main\.lean:\d+:\d+", re.I)
+
+
+def _not_built(toolchain: str, said: str) -> str:
+    """What to tell the user when the extractor could not be compiled even from a clean start."""
+    version = toolchain.split(":")[-1]
+    if toolchain != DEFAULT_TOOLCHAIN and _COMPILE_ERROR.search(said):
+        return (f"ProofLens's Lean reader does not compile with Lean {version}, the version this file's project uses. "
+                f"ProofLens was written for Lean {DEFAULT_TOOLCHAIN.split(':')[-1]} and may not support this version yet.\n{said}")
+    return (f"ProofLens could not prepare its Lean reader for Lean {version}. It started afresh and Lean stopped again. "
+            "A Lean version that is not on this computer yet has to be downloaded first, which needs the internet; "
+            f"the disk may also be full. Open the file again to try once more. Lean said:\n{said}")
+
+
 def build_extractor(toolchain: str, should_stop=None) -> Path:
-    """Compile the extractor for `toolchain` if needed (a no-op when up to date)."""
+    """Compile the extractor for `toolchain` if needed. A build that was cut short, by the app
+    being ended or the computer going down, is begun again from nothing: what it left may be
+    half-written, and Lean does not always notice."""
     lake, env = _lake_env()
-    proc = stopping.run([lake, "build"], should_stop, cwd=extractor_dir(toolchain), env=env,
-                        creationflags=_NO_WINDOW)
     exe = _extractor_exe(toolchain)
-    if proc.returncode != 0 or not exe.exists():
-        version = toolchain.split(":")[-1]
-        raise ExtractError(
-            f"could not build ProofLens's extractor for Lean {version}. ProofLens was written "
-            f"for Lean {DEFAULT_TOOLCHAIN.split(':')[-1]} and may not support this version yet.\n"
-            + (proc.stderr.strip() or proc.stdout.strip())[-2000:])
-    (exe.parent / BUILT_FROM).write_text(_source_mark(extractor_dir(toolchain)), encoding="utf-8")
+    if extractor_is_built(toolchain):
+        return exe
+    folder = extractor_dir(toolchain)
+    with safely.alone(folder / ".lake" / "prooflens.lock", should_stop):  # another window may be at it
+        if extractor_is_built(toolchain):
+            return exe
+        unfinished, mark = folder / ".lake" / UNFINISHED, exe.parent / BUILT_FROM
+        # Cut short, or finished once and no longer the same: nothing there can be relied on.
+        if unfinished.exists() or (mark.exists() and mark.read_bytes()[:64] == _source_mark(folder).encode()):
+            _clear_build(folder)
+        for last in (False, True):
+            clean = not (folder / ".lake" / "build").exists()
+            safely.write_text(unfinished, "Being compiled. If ProofLens is not running, this was cut short.\n")
+            proc = stopping.run([lake, "build"], should_stop, cwd=folder, env=env, creationflags=_NO_WINDOW)
+            if proc.returncode == 0 and exe.exists():
+                break
+            if clean or last:
+                raise ExtractError(_not_built(toolchain, (proc.stderr.strip() or proc.stdout.strip())[-2000:]))
+            _clear_build(folder)
+        safely.write_text(mark, _built_mark(exe, folder))
+        unfinished.unlink(missing_ok=True)
     return exe
 
 
@@ -292,6 +345,36 @@ def _checked_with(lean_file: Path, env: LeanEnv) -> str | None:
     return hashlib.sha256(b"".join(hashlib.sha256(p).digest() for p in parts)).hexdigest()
 
 
+def _gone(lean_file: Path) -> ExtractError:
+    return ExtractError(f"The file is no longer there: {lean_file}. It was moved, renamed or deleted. "
+                        "Open it from where it is now.")
+
+
+def source_read(lean_file: Path, trace: dict) -> str | None:
+    """The text of the file, if it is still the text Lean read for `trace`; else None. Lean's
+    record points into the text by line and place: beside another text it would be nonsense."""
+    try:
+        raw = lean_file.read_bytes()
+    except FileNotFoundError:
+        raise _gone(lean_file) from None
+    if trace.get("sourceHash", "") != hashlib.sha256(raw).hexdigest():
+        return None
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def check(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, should_stop=None,
+          reuse: bool = False) -> tuple[dict, str]:
+    """Lean's record of a file and the text it belongs to. A file that is saved anew while Lean
+    reads it is read again."""
+    for _ in range(3):
+        trace = extract(lean_file, trace_path, env, should_stop, reuse)
+        text = source_read(lean_file.resolve(), trace)
+        if text is not None:
+            return trace, text
+    raise ExtractError("The file was changed each time while Lean was reading it, so what Lean said does not belong to "
+                       "what is in it now. Save it, let it rest, and open it again.")
+
+
 def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, should_stop=None,
             reuse: bool = False) -> dict:
     """Elaborate `lean_file` with Lean and write its trace to `trace_path`. Raises
@@ -301,17 +384,17 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
     lean_file = lean_file.resolve()
     trace_path = trace_path.resolve()
     if not lean_file.exists():
-        raise ExtractError(f"no such file: {lean_file}")
+        raise _gone(lean_file)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     env = env or resolve_env(lean_file)
-    checked = _checked_with(lean_file, env)
+    checked, before = _checked_with(lean_file, env), hashlib.sha256(lean_file.read_bytes()).hexdigest()
     if reuse and checked and trace_path.exists():
         try:
             saved = json.loads(trace_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = {}  # cut short while it was written: have Lean read the file again
         if isinstance(saved, dict) and saved.get("checkedWith") == checked:
-            return saved
+            return {**saved, "sourceHash": before}
     exe = build_extractor(env.toolchain, should_stop)
     lake, process_env = _lake_env()
     # `lake env` runs the extractor with the workspace's packages on Lean's search
@@ -322,9 +405,11 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
         setup = project_setup(lean_file, workspace, lake, process_env, should_stop)
         if setup is not None:
             setup_path = trace_path.with_name(trace_path.name.removesuffix(".trace.json") + ".setup.json")
-            setup_path.write_text(setup, encoding="utf-8")
+            safely.write_text(setup_path, setup, last=False)
             command.append(str(setup_path))
     proc = stopping.run(command, should_stop, cwd=workspace, env=process_env, creationflags=_NO_WINDOW)
+    if not lean_file.exists():
+        raise _gone(lean_file)
     if proc.returncode != 0:
         raise ExtractError(f"the extractor failed:\n{proc.stderr.strip() or proc.stdout.strip()}")
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
@@ -333,9 +418,11 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
                            # Lean goes on with every folder it searched.
                            f"checked:\n{trace['importError'].split(chr(10) + chr(10) + 'No directory')[0]}")
     trace["environment"] = env.describe()
+    after = hashlib.sha256(lean_file.read_bytes()).hexdigest()
+    trace["sourceHash"] = after if after == before else ""  # "": which of the two Lean saw is not known
     if checked and checked == _checked_with(lean_file, env):  # not edited while Lean was reading it
         trace["checkedWith"] = checked
-    trace_path.write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+    safely.write_text(trace_path, json.dumps(trace, ensure_ascii=False), last=False)
     return trace
 
 
@@ -345,10 +432,9 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
 
 def _run_streaming(command: list[str], cwd: Path, env: dict, report, should_stop=None) -> int:
     """Run a long command, passing each line (or progress update) it prints to `report`."""
-    with stopping.launching():
-        proc = subprocess.Popen(
-            command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    proc = stopping.start(
+        command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
     pending = b""
     with stopping.when_stopped(should_stop, lambda: stopping.end_process(proc)):
         while True:
@@ -366,25 +452,36 @@ def _run_streaming(command: list[str], cwd: Path, env: dict, report, should_stop
     return code
 
 
+def _fetch_mathlib(root: Path, lake: str, env: dict, report, should_stop, was_there: bool) -> None:
+    lakefile = root / "lakefile.toml"
+    if not lakefile.exists() or lakefile.read_text(encoding="utf-8") != MATHLIB_LAKEFILE:
+        safely.write_text(lakefile, MATHLIB_LAKEFILE)
+    if not (root / "lean-toolchain").exists():
+        safely.write_text(root / "lean-toolchain", DEFAULT_TOOLCHAIN + "\n")
+    steps = [
+        ("Fetching Mathlib's source…", [lake, "update"]),
+        ("Downloading Mathlib's prebuilt files…", [lake, "exe", "cache", "get"]),
+    ]
+    # Mathlib's files are unpacked one by one: until the last is there, none is to be relied on.
+    if not was_there:  # a Mathlib that works stays in use if looking for a newer copy fails
+        safely.write_text(root / UNFINISHED, "Being downloaded. If ProofLens is not running, this was cut short.\n")
+    for title, command in steps:
+        report(title)
+        if _run_streaming(command, root, env, report, should_stop) != 0:
+            raise ExtractError(f"downloading Mathlib failed during: {' '.join(command[1:])}")
+    (root / UNFINISHED).unlink(missing_ok=True)
+
+
 def setup_mathlib(report=lambda line: None, should_stop=None) -> Path:
     """Download Mathlib and its prebuilt files into `mathlib_dir()`. Safe to run again:
     it continues an interrupted download and does nothing once everything is there."""
     root = mathlib_dir()
     root.mkdir(parents=True, exist_ok=True)
     lake, env = _lake_env()
-    lakefile = root / "lakefile.toml"
-    if not lakefile.exists() or lakefile.read_text(encoding="utf-8") != MATHLIB_LAKEFILE:
-        lakefile.write_text(MATHLIB_LAKEFILE, encoding="utf-8")
-    if not (root / "lean-toolchain").exists():
-        (root / "lean-toolchain").write_text(DEFAULT_TOOLCHAIN + "\n", encoding="utf-8")
-    steps = [
-        ("Fetching Mathlib's source…", [lake, "update"]),
-        ("Downloading Mathlib's prebuilt files…", [lake, "exe", "cache", "get"]),
-    ]
-    for title, command in steps:
-        report(title)
-        if _run_streaming(command, root, env, report, should_stop) != 0:
-            raise ExtractError(f"downloading Mathlib failed during: {' '.join(command[1:])}")
+    was_there = mathlib_ready()
+    with safely.alone(root / "prooflens.lock", should_stop):  # another window may be downloading it
+        if was_there or not mathlib_ready():
+            _fetch_mathlib(root, lake, env, report, should_stop, was_there)
     if not mathlib_ready():
         raise ExtractError("Mathlib was downloaded but its compiled files are missing.")
     return root

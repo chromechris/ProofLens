@@ -6,10 +6,11 @@ better and say nothing about a reader's own file. See "How often a sentence is w
 the README for how it was measured."""
 from __future__ import annotations
 
-# The second check of December 2026, on 30 proofs drawn at random from Mathlib files not used before.
+# The third check of December 2026, on 24 proofs drawn at random from Mathlib files not used before.
+# These are the sentences as written, before any careful check.
 MODEL = "gemma4:12b"
-PROOFS = 30
-WRONG = {"mathematician": (38, 279), "undergraduate": (41, 298), "lean_learner": (10, 368)}
+PROOFS = 24
+WRONG = {"mathematician": (32, 235), "undergraduate": (27, 247), "lean_learner": (11, 301)}
 
 
 def caution(reader: str, model: str | None) -> str:
@@ -25,13 +26,15 @@ def caution(reader: str, model: str | None) -> str:
             "The judges were AI models. ")
 
 
-# The trial of the careful check, December 2026: sentences judged wrong and how many of them it
-# turned down, and the same for sentences judged correct. The prompt was made on other proofs.
-CAREFUL = {"wrong": (44, 104), "correct": (1, 200), "proofs": 39}
+# The careful check on the same proofs, run as the app runs it: sentences judged wrong and how many
+# of them it turned down, the same for sentences judged correct, and what was wrong before and after.
+CAREFUL = {"wrong": (30, 70), "correct": (18, 557), "before": (70, 783), "after": (40, 714)}
 
 
 def careful_note() -> str:
     """What the careful check can be relied on for, and what it cannot."""
     (caught, wrong), (lost, correct) = CAREFUL["wrong"], CAREFUL["correct"]
-    return (f"In a trial on {CAREFUL['proofs']} proofs it had not been tuned on, with the model {MODEL}, it turned down {caught} of "
-            f"{wrong} wrong sentences and {lost} of {correct} correct ones. So more than half of the errors still get through.")
+    before, after = (f"{100 * n / of:.0f}%" for n, of in (CAREFUL["before"], CAREFUL["after"]))
+    return (f"On {PROOFS} proofs it had not been tuned on, with the model {MODEL}, it turned down {caught} of {wrong} "
+            f"wrong sentences and {lost} of {correct} correct ones. That took the wrong ones from {before} of all "
+            f"sentences to {after}. So more than half of the errors still get through.")

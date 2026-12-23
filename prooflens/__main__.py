@@ -25,7 +25,8 @@ from pathlib import Path
 from .backends import DEFAULT_SPENDING_LIMIT, BackendError, Budget, make_backend, make_summaries
 from .explain import AUDIENCES, ExplainError, explain_document, sheet, valid_cached
 from .export import FORMATS, ExportError, default_name, export
-from .extract import ExtractError, MathlibNeeded, extract, find_project, mathlib_dir, setup_mathlib
+from .extract import (ExtractError, MathlibNeeded, check, find_project, mathlib_dir, setup_mathlib,
+                      source_read)
 from .model import build_document
 from .render import render
 
@@ -57,7 +58,10 @@ def _load_doc(lean_file: Path):
     if not trace_path.exists():
         raise ExtractError(f"no trace for {lean_file.name} yet; run 'extract' first")
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
-    return build_document(trace, lean_file.read_text(encoding="utf-8"))
+    text = source_read(lean_file, trace) if "sourceHash" in trace else lean_file.read_text(encoding="utf-8")
+    if text is None:
+        raise ExtractError(f"{lean_file.name} has changed since Lean read it; run 'extract' or 'run' again")
+    return build_document(trace, text)
 
 
 def _summary(doc) -> None:
@@ -137,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in ("run", "extract"):
             print(f"Checking {args.file.name} with Lean...", file=sys.stderr)
-            extract(args.file, paths["trace"])
+            check(args.file, paths["trace"])
         doc = _load_doc(args.file)
         if args.command in ("run", "extract"):
             _summary(doc)

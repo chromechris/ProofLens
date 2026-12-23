@@ -182,7 +182,7 @@ def test_a_reading_is_put_right_and_completed_as_it_is_written():
     reading, findings = explain_subproof(Model(answer, OK, OK), thm, thm.root, "mathematician", doc.consts)
     first, second = reading["items"]
     assert first["text"] == (r"Let $f, g, u, v, w$ be maps in a category with $g \circ f = v \circ u$. "
-                             r"We prove $w \circ g \circ f = w \circ v \circ u$. Also assumed, in Lean's words: `HasPushouts C`.")
+                             r"We prove $w \circ g \circ f = w \circ v \circ u$. Also assumed: $C$ has pushouts.")
     assert second["text"].endswith(r"from $g \circ f = v \circ u$.")
     assert not findings
 

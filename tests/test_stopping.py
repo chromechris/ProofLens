@@ -93,7 +93,7 @@ def test_stop_while_lean_checks_goes_back_to_the_opening_screen(tmp_path, monkey
             time.sleep(0.02)
         raise Stopped()
 
-    monkeypatch.setattr(app, "extract", slow_lean)
+    monkeypatch.setattr(app, "check", slow_lean)
     controller = app.Controller(data_dir=tmp_path)
     file = tmp_path / "A.lean"
     file.write_text("theorem a : 1 = 1 := by rfl\n", encoding="utf-8")

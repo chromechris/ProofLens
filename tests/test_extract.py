@@ -209,7 +209,7 @@ def test_an_extractor_compiled_from_an_older_source_is_not_ready(tmp_path, monke
     assert not extract.extractor_is_built()
     exe.write_bytes(b"")
     assert not extract.extractor_is_built()  # there, but from which source is not known
-    (exe.parent / extract.BUILT_FROM).write_text(extract._source_mark(tmp_path), encoding="utf-8")
+    (exe.parent / extract.BUILT_FROM).write_text(extract._built_mark(exe, tmp_path), encoding="utf-8")
     assert extract.extractor_is_built()
     (tmp_path / "Main.lean").write_text("newer", encoding="utf-8")
     assert not extract.extractor_is_built()

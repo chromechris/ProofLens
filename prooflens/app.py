@@ -31,10 +31,10 @@ from urllib.parse import urlparse
 from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
                        BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend)
 from .explain import (AUDIENCES, ExplainError, careful_check, careful_left, explain_document, explainable, missing_parts,
-                      OVERVIEW, valid_cached, wants_overview)
-from .extract import (ExtractError, MathlibNeeded, app_data_dir, extract, extractor_is_built,
+                      OVERVIEW, valid_cached, wants_overview, saved_readings)
+from .extract import (ExtractError, MathlibNeeded, app_data_dir, check, extractor_is_built,
                       find_lake, mathlib_ready, resolve_env, setup_mathlib)
-from . import firstrun
+from . import __version__, firstrun, safely
 from .accuracy import careful_note
 from .export import FORMATS, ExportError, default_name, export
 from .model import build_document
@@ -52,8 +52,8 @@ AUTO_LIMIT = 8
 # Seconds the default local model takes for one part of a proof, for one reader, measured
 # over 49 proofs. Only the first estimate uses it: after that a run goes by its own pace.
 SECONDS_PER_PART = 25
-# Seconds the default local model reasons about one sentence in the careful check, measured over 304.
-SECONDS_PER_CAREFUL = 28
+# Seconds the default local model reasons about one sentence in the careful check, measured over 901.
+SECONDS_PER_CAREFUL = 27
 READER_NAMES = {"mathematician": "Mathematician", "lean_learner": "Learning Lean",
                 "undergraduate": "Undergraduate"}
 
@@ -66,14 +66,29 @@ class Settings:
         # "summaries": who writes "In short", the local model or (paid, if chosen) Claude.
         self.data = {"model": DEFAULT_OLLAMA_MODEL, "recent": [], "reader": AUDIENCES[0], "readers": "one",
                      "summaries": "local", "claudeLimit": DEFAULT_SPENDING_LIMIT}
+        self.aside: Path | None = None  # where damaged settings were put, until the user is told
+        self.data.update(self._on_disk())  # nothing there on a first run, or if it was damaged
+        self._was = json.loads(json.dumps(self.data))
+
+    def _on_disk(self) -> dict:
         try:
-            self.data.update(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            pass  # first run, or a damaged file: start from the defaults
+            data, aside = safely.read_json(self.path)
+        except OSError:
+            return {}
+        self.aside, data = aside or self.aside, data or {}
+        recent = data.get("recent")
+        data["recent"] = [r for r in recent if isinstance(r, str)] if isinstance(recent, list) else []
+        return data
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+        """Save what was changed here. Another window may have changed something else meanwhile,
+        or opened other files."""
+        disk = self._on_disk()
+        mine = {k: v for k, v in self.data.items() if k not in disk or v != self._was.get(k)}
+        ours = self.data["recent"]
+        recent = (ours + [r for r in disk.get("recent", []) if r not in ours])[:MAX_RECENT]
+        safely.write_text(self.path, json.dumps({**disk, **mine, "recent": recent}, indent=1))
+        self._was = json.loads(json.dumps(self.data))
 
     def remember(self, file: str) -> None:
         recent = [file] + [r for r in self.data["recent"] if r != file]
@@ -125,10 +140,12 @@ class Controller:
         self.again_summary: set[tuple[str, str]] = set()  # pairs whose summary alone is to be written anew
         self.careful: tuple[str, str] | None = None  # the pair whose sentences are being checked carefully now
         self._careful_pace = [0, 0.0]  # sentences checked so since the app started, and the seconds they took
+        self._hold: safely.Lock | None = None  # on the open file's folder: one window at a time writes there
+        self._source: dict | None = None  # the open file as Lean read it, to notice when it changes
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
                     "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True,
-                    "careful": None}
+                    "careful": None, "notice": None}
 
     # ---- environment ------------------------------------------------------
 
@@ -307,7 +324,7 @@ class Controller:
             self.doc, self.wanted, self.again, self.gave_up, self.now, self._done = None, [], set(), set(), None, 0
             self.paid, self.asked, self.again_summary = {}, [], set()
             self.job.update(state="running", file=str(file), done=0, total=0, left=None, error=None, waitsFor=False,
-                            summary=None, proofs=None, question=None, careful=None, generation=self.job["generation"] + 1,
+                            summary=None, proofs=None, question=None, careful=None, notice=None, generation=self.job["generation"] + 1,
                             message="Checking the proofs with Lean…")
         threading.Thread(target=self._run, args=(file, force), daemon=True).start()
 
@@ -320,7 +337,7 @@ class Controller:
         folder = self.data_dir / "pasted"
         folder.mkdir(parents=True, exist_ok=True)
         file = folder / f"Pasted-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:8]}.lean"
-        file.write_text(text + "\n", encoding="utf-8")
+        safely.write_text(file, text + "\n")
         self.start(str(file), reader=reader)
 
     def stop(self) -> None:
@@ -404,12 +421,62 @@ class Controller:
             with self._lock:
                 self.job.update(version=self.job["version"] + 1, proofs=self._proofs())
 
+    def _hold_on_to(self, file: Path, out: Path) -> None:
+        """Have this file to ourselves. Two windows writing its readings would each save what
+        they have, and so undo what the other wrote."""
+        lock = safely.Lock(out / "open.lock")
+        if self._hold is not None and self._hold.path == lock.path:
+            return
+        self._let_go()
+        if not lock.take():
+            raise ExtractError(f"{file.name} is open in another ProofLens window, and its explanations are written there. "
+                               "Go on in that window, or close it and open the file here again.")
+        self._hold = lock
+        safely.clear_leftovers(out, older=0)
+
+    def _let_go(self) -> None:
+        if self._hold is not None:
+            self._hold.release()
+            self._hold = None
+
+    def _damaged(self, out: Path) -> None:
+        """Say so if the saved readings cannot be read, and keep what is there under another name."""
+        said = []
+        if self.settings.aside is not None:
+            said.append("ProofLens's settings could not be read, because the file that held them is damaged. They are back to "
+                        "what they were when ProofLens was new: look at the model and the other choices before you go on.")
+            self.settings.aside = None
+        aside = saved_readings(out / "explanations.json")[1]
+        if aside is not None:
+            said.append("The explanations saved for this file could not be read: the file that held them is damaged, "
+                             "as can happen when a computer goes down while saving. They have to be written again. "
+                             f"The damaged file is kept as {aside}")
+        if said:
+            self._set(notice=" ".join(said))
+
+    def _file_now(self) -> str:
+        """Whether the open file is still what Lean read: "", "changed" or "gone"."""
+        source = self._source
+        if source is None or self.doc is None:
+            return ""
+        try:
+            stat = source["path"].stat()
+            if (stat.st_mtime_ns, stat.st_size) != source["seen"]:
+                now = hashlib.sha256(source["path"].read_bytes()).hexdigest()
+                source.update(seen=(stat.st_mtime_ns, stat.st_size), now="" if now == source["hash"] else "changed")
+        except FileNotFoundError:
+            source.update(seen=None, now="gone")
+        except OSError:
+            pass  # held by the program that is saving it: looked at again in a second
+        return source["now"]
+
     def _run(self, file: Path, force: bool) -> None:
         key = hashlib.sha1(str(file.resolve()).lower().encode("utf-8")).hexdigest()[:10]
         out = self.data_dir / "cache" / f"{file.stem}-{key}"
         try:
             self.settings.remember(str(file))
             self.page = None
+            self._hold_on_to(file, out)
             env = resolve_env(file)  # raises MathlibNeeded if Mathlib must be downloaded first
             if not extractor_is_built(env.toolchain):
                 self._set(message="Preparing Lean for first use. This can take a minute…")
@@ -417,9 +484,11 @@ class Controller:
                 self._set(message=f"Checking the proofs with Lean ({env.describe()}). "
                                   "Loading the library can take a minute after the computer starts, "
                                   "less from then on")
-            trace = extract(file, out / "trace.json", env, self._stop.is_set, reuse=not force)
-            doc = build_document(trace, file.read_text(encoding="utf-8"))
+            trace, text = check(file, out / "trace.json", env, self._stop.is_set, reuse=not force)
+            doc = build_document(trace, text)
             todo = explainable(doc)
+            self._damaged(out)
+            self._source = {"path": file, "hash": trace.get("sourceHash"), "seen": None, "now": ""}
             saved = valid_cached(doc, out / "explanations.json")
             with self._lock:
                 self.doc, self.out, self.result = doc, out, saved
@@ -431,16 +500,22 @@ class Controller:
                 self._set(message="Writing the explanations…")
         except Stopped:
             # Lean had not finished, so there is nothing to show: back to the opening screen.
+            self._let_go()
             self._set(state="idle", file=None, message="")
             return
         except MathlibNeeded as e:
+            self._let_go()
             # Not an error: the window offers the download and reopens the file after it.
             self._set(state="needs_mathlib", message="", error=str(e))
             return
         except (ExtractError, OSError, ValueError) as e:
-            self._set(state="error", message="", error=str(e))
+            self._let_go()
+            gone = not isinstance(e, ExtractError) and not file.exists()
+            self._set(state="error", message="", error=f"The file is no longer there: {file}. It was moved, renamed or "
+                                                       "deleted. Open it from where it is now." if gone else str(e))
             return
         except Exception as e:  # a bug: report it in the window instead of dying silently
+            self._let_go()
             self._set(state="error", message="", error=f"Unexpected error: {e!r}")
             return
         self._work()
@@ -775,6 +850,7 @@ class Controller:
         with self._lock:
             job = dict(self.job)
         # Shown until the work has really ended, whatever message the work itself sets meanwhile.
+        job["fileNow"] = self._file_now()
         job["stopping"] = job["state"] == "running" and self._stop.is_set()
         return {
             "job": job,
@@ -826,12 +902,12 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
             path = urlparse(self.path).path
             if path == "/":
                 html = SHELL.read_text(encoding="utf-8").replace("__TOKEN__", token).replace(
-                    "__CAREFUL__", careful_note())
+                    "__CAREFUL__", careful_note()).replace("__VERSION__", __version__)
                 return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             if path == "/page":
                 if controller.page is None or not controller.page.exists():
                     return self._json({"error": "no page yet"}, 404)
-                return self._send(200, controller.page.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, safely.read_bytes(controller.page), "text/html; charset=utf-8")
             if path == "/page-data":  # what an open page takes its updates from
                 if not controller.page_data:
                     return self._json({"error": "no page yet"}, 404)
@@ -936,6 +1012,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     controller = Controller()
+    safely.clear_leftovers(controller.data_dir)
+    safely.clear_leftovers(controller.data_dir / "pasted")
+    threading.Thread(target=safely.clear_temporary, daemon=True).start()
     server = make_server(controller, args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()

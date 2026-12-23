@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import safely
 from .accuracy import WRONG, caution
 from .model import Document
 
@@ -71,5 +72,5 @@ def render(doc: Document, explanations: dict | None, out_path: Path, pending: bo
     html = html.replace("__KATEX__", katex_base)
     html = html.replace("__TITLE__", Path(doc.file).name).replace("__DATA__", blob)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html, encoding="utf-8")
+    safely.write_text(out_path, html, last=False)
     return blob

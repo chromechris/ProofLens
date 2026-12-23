@@ -60,6 +60,45 @@ def when_stopped(should_stop, act):
         watcher.join(timeout=5)
 
 
+_job = None  # the Windows job that programs started by `start` belong to
+
+
+def _ends_with_us(proc: subprocess.Popen) -> None:
+    """Have Windows end `proc`, and what it starts, when this program ends, however that comes
+    about: closing the window left Lean at work unseen, and in the way of the next start."""
+    global _job
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("sizes", ctypes.c_size_t * 2),
+                    ("active", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD * 2),
+                    ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    with _launching:
+        if _job is None:
+            job, limits = k.CreateJobObjectW(None, None), Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+            if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                return  # without it everything works but this
+            _job = job  # never closed by us: Windows does it as this program ends
+    k.AssignProcessToJobObject(_job, int(proc._handle))
+
+
+def start(command: list[str], **options) -> subprocess.Popen:
+    """Start a program that works for this one and is not to outlive it."""
+    with launching():
+        proc = subprocess.Popen(command, **options)
+    _ends_with_us(proc)
+    return proc
+
+
 def end_process(proc: subprocess.Popen) -> None:
     """End a program this process started, and the programs that one started."""
     if proc.poll() is not None:
@@ -74,9 +113,8 @@ def end_process(proc: subprocess.Popen) -> None:
 def run(command: list[str], should_stop=None, **options) -> subprocess.CompletedProcess:
     """`subprocess.run` with its output captured as text, ended early (raising Stopped) when
     `should_stop` says so."""
-    with launching():
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **options)
+    proc = start(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                 encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **options)
     with when_stopped(should_stop, lambda: end_process(proc)):
         out, err = proc.communicate()
     if should_stop is not None and should_stop() and proc.returncode != 0:

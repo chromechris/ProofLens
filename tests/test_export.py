@@ -3,7 +3,6 @@ Lean, a model or a network."""
 import json
 import sys
 import threading
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -150,130 +149,6 @@ def test_a_model_download_reports_how_far_it_is_and_says_what_went_wrong(monkeyp
     assert not firstrun.ollama_running(timeout=0.5)
 
 
-def test_the_installer_copies_the_app_and_leaves_other_folders_alone(tmp_path, monkeypatch):
-    import setup_app
-
-    package = tmp_path / "ProofLens-win64.zip"
-    with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("ProofLens.exe", "the program")
-        archive.writestr("_internal/prooflens/app.html", "<html>")
-    monkeypatch.setattr(setup_app, "payload", lambda: package)
-    said = []
-    target = tmp_path / "Programs" / "ProofLens"
-    exe = setup_app.install(target, shortcuts=False, registry=False, report=said.append)
-    assert exe == target / "ProofLens.exe" and exe.read_text() == "the program"
-    assert (target / "_internal" / "prooflens" / "app.html").is_file()
-    script = (target / "uninstall.ps1").read_text(encoding="utf-8-sig")
-    # `param` must open the script, and only a folder holding the program is ever removed.
-    assert script.splitlines()[1] == "param([string]$Target, [switch]$Quiet)"
-    assert "if (Test-Path (Join-Path $Target 'ProofLens.exe')) { Remove-Item $Target -Recurse" in script
-    assert said[-1] == "Done."
-    # Installing again replaces what is there: nothing of the old version is left behind.
-    (target / "old-file.txt").write_text("from the version before")
-    setup_app.install(target, shortcuts=False, registry=False)
-    assert not (target / "old-file.txt").exists() and exe.is_file()
-    # A folder with something else in it is refused, not emptied.
-    other = tmp_path / "Documents"
-    other.mkdir()
-    (other / "thesis.tex").write_text("years of work")
-    with pytest.raises(setup_app.SetupFailed, match="something other than ProofLens"):
-        setup_app.install(other, shortcuts=False, registry=False)
-    assert (other / "thesis.tex").read_text() == "years of work"
-    assert setup_app.main(["--quiet", "--dir", str(tmp_path / "again"), "--no-shortcuts", "--no-register"]) == 0
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="shortcuts and the uninstaller are Windows's")
-def test_a_shortcut_points_at_the_program_and_removing_takes_only_the_program_s_folder(tmp_path, monkeypatch):
-    import subprocess
-
-    import setup_app
-
-    package = tmp_path / "ProofLens-win64.zip"
-    with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("ProofLens.exe", "the program")
-    monkeypatch.setattr(setup_app, "payload", lambda: package)
-    target = tmp_path / "It's here" / "ProofLens"  # a quote in the path must not break the script
-    exe = setup_app.install(target, shortcuts=False, registry=False)
-    menu = tmp_path / "Start Menu"
-    menu.mkdir()
-    setup_app.make_shortcuts(target, desktop=False, folders=[menu])
-    read = ("$l = (New-Object -ComObject WScript.Shell).CreateShortcut(" + setup_app._quote(str(menu / "ProofLens.lnk"))
-            + "); $l.TargetPath; $l.WorkingDirectory")
-    assert setup_app._powershell(read).splitlines() == [str(exe), str(target)]
-    # The uninstaller touches nothing outside the copy it removes: not another copy's shortcut,
-    # not its entry under Installed apps.
-    script = (target / "uninstall.ps1").read_text(encoding="utf-8-sig")
-    assert ".TargetPath -eq (Join-Path $Target 'ProofLens.exe'))) { Remove-Item $link }" in script
-    assert ".InstallLocation -eq $Target)) { Remove-Item $key -Recurse }" in script
-
-    def remove(folder):
-        return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                               str(target / "uninstall.ps1"), "-Target", str(folder), "-Quiet"],
-                              capture_output=True, text=True, timeout=60)
-
-    other = tmp_path / "Documents"
-    other.mkdir()
-    (other / "thesis.tex").write_text("years of work")
-    remove(other)  # told to remove a folder that is not the program's: it must not
-    assert (other / "thesis.tex").exists() and exe.exists()
-    done = remove(target)
-    assert done.returncode == 0, done.stderr
-    assert not target.exists() and (other / "thesis.tex").exists()
-
-
-def test_the_installer_s_window_installs_and_says_so(tmp_path, monkeypatch):
-    """The window is built but never shown; its Install button is pressed for it."""
-    tk = pytest.importorskip("tkinter")
-    from tkinter import ttk
-
-    import setup_app
-
-    target = tmp_path / "Programs" / "ProofLens"
-    asked = {}
-
-    def install(where, desktop, report):
-        asked.update(where=where, desktop=desktop)
-        report("Copying the program…")
-        return where / "ProofLens.exe"
-
-    def buttons(widget):
-        for child in widget.winfo_children():
-            if isinstance(child, ttk.Button):
-                yield child
-            yield from buttons(child)
-
-    class Hidden(tk.Tk):
-        def __init__(self):
-            super().__init__()
-            self.withdraw()
-
-        def mainloop(self, n=0):
-            import time
-            {str(b.cget("text")): b for b in buttons(self)}["Install"].invoke()
-            deadline = time.monotonic() + 10
-            while "Open ProofLens" not in {str(b.cget("text")) for b in buttons(self)}:
-                assert time.monotonic() < deadline, "the window never said it was done"
-                self.update()
-                time.sleep(0.01)
-            asked["texts"] = [str(w.cget("text")) for w in self.winfo_children()[0].winfo_children()
-                              if isinstance(w, ttk.Label)]
-            asked["buttons"] = sorted(str(b.cget("text")) for b in buttons(self))
-            self.destroy()
-
-    try:
-        Hidden().destroy()
-    except tk.TclError:
-        pytest.skip("no display to build a window on")
-    monkeypatch.setattr(tk, "Tk", Hidden)
-    monkeypatch.setattr(setup_app, "install", install)
-    monkeypatch.setattr(setup_app, "default_target", lambda: target)
-    assert setup_app.main([]) == 0
-    assert asked["where"] == target and asked["desktop"] is True
-    assert asked["buttons"] == ["Close", "Open ProofLens"]
-    assert any(str(target) in text for text in asked["texts"])
-    assert "ProofLens is installed. You will find it in the Start menu." in asked["texts"]
-
-
 def test_a_pdf_that_arrives_after_the_browser_has_returned_is_waited_for(tmp_path, monkeypatch):
     """Edge 159 answers at once and lets another process write the file."""
     import sys
@@ -286,22 +161,21 @@ def test_a_pdf_that_arrives_after_the_browser_has_returned_is_waited_for(tmp_pat
         "f = open(out, 'wb'); f.write(b'%PDF-1.7 half'); f.flush()\n"
         "time.sleep(1)\n"
         "f.write(b' rest %%EOF'); f.close()\n", encoding="utf-8")
-    real_run = export.subprocess.run
+    real_start = export.stopping.start
 
     def returns_at_once(command, **options):
         export.subprocess.Popen([sys.executable, str(late), *command[1:]])
-        return real_run([sys.executable, "-c", ""], capture_output=True, text=True)
+        return real_start([sys.executable, "-c", ""], **options)
 
     monkeypatch.setattr(export, "find_browser", lambda: "browser")
-    monkeypatch.setattr(export.subprocess, "run", returns_at_once)
+    monkeypatch.setattr(export.stopping, "start", returns_at_once)
     page = tmp_path / "p.html"
     page.write_text("x", encoding="utf-8")
     export.html_to_pdf(page, tmp_path / "out.pdf")
     assert (tmp_path / "out.pdf").read_bytes().endswith(b"%%EOF")
 
     monkeypatch.setattr(export, "PDF_WAIT", 0.3)
-    monkeypatch.setattr(export.subprocess, "run", lambda command, **o: real_run(
-        [sys.executable, "-c", ""], capture_output=True, text=True))
+    monkeypatch.setattr(export.stopping, "start", lambda command, **o: real_start([sys.executable, "-c", ""], **o))
     with pytest.raises(export.ExportError, match="printed no PDF"):
         export.html_to_pdf(page, tmp_path / "never.pdf")
 

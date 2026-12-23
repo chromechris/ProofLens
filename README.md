@@ -7,8 +7,8 @@ Turns a Lean 4 proof into explanations a person can read, for three readers:
 - **Undergraduate**: small steps, techniques explained.
 
 The model's sentences can be wrong: on proofs ProofLens had not been tuned on,
-about one in eleven was (see [How often a sentence is
-wrong](#how-often-a-sentence-is-wrong)).
+about one in eleven was, and about one in eighteen after the slow
+"careful check" (see [How often a sentence is wrong](#how-often-a-sentence-is-wrong)).
 
 A fourth reading, **Exact**, involves no model at all: it reads the proof out
 step by step from Lean's goals by fixed rules. It is stiff, but it is the one
@@ -102,7 +102,13 @@ ProofLens therefore never explains the source text directly. Instead:
      same way (`prooflens/signs.py`): $V = 1$ for Lean's `V = {1}`,
      $\psi a^n$ for `(ψ a)^n`, $f'x$ for a function applied, a union sign for
      a join of subspaces, "R is an algebra over S" for `Algebra R S`, which
-     says the reverse;
+     says the reverse. A sentence that is true but hard to read is put right
+     too, where the lines settle how (`prooflens/plain.py`): $(a, \infty)$ for
+     `Ioi a` and "$P$ is a unit" for `IsUnit P` (not for the reader learning
+     Lean), $(a^{-1})^{-1}$ for `a⁻¹⁻¹`, "short exact" for `ShortExact`, a Lie
+     bracket for angle brackets. And what the lines rule out is turned down
+     (`prooflens/facts.py`): $[a, \infty)$ for Lean's `Ioi a`, "for all" for
+     `∀ᵐ`, a product or a quotient that is not there;
    - by a second model request that is shown the sentence, its lines, what
      the lemmas named in them state, where the labelled goals of those lines
      come from, and what Lean has on record where those lines start (the
@@ -300,10 +306,107 @@ Ollama. What it is and is not:
 ### How often a sentence is wrong
 
 **On proofs ProofLens had not been tuned on, about one model-written sentence
-in eleven was wrong.** That is the figure to go by for a proof of your own. It
-was measured in December 2026 on 30 proofs drawn by a fixed random rule from
-Mathlib files that no earlier round had used, after the program had been
-frozen (`gemma4:12b` writing and checking):
+in eleven was wrong, and about one in eighteen after the careful check.** Those
+are the figures to go by for a proof of your own. They were measured in
+December 2026 on 24 proofs drawn by a fixed random rule from Mathlib files that
+no earlier round had used, after the program had been frozen (`gemma4:12b`
+writing and checking). What would be counted, and what would count as a
+success, was written down before the draw. This was the finished program, run
+as you would run it: the readings, then **Careful check…** on each.
+
+| Reading | Wrong as written | Range | Wrong after the careful check | Range |
+|---|---|---|---|---|
+| Mathematician | 32 of 235 (13.6%) | 9–19% | 16 of 205 (7.8%) | 4–12% |
+| Undergraduate | 27 of 247 (10.9%) | 7–15% | 16 of 226 (7.1%) | 3–12% |
+| Learning Lean | 11 of 301 (3.7%) | 2–7% | 8 of 283 (2.8%) | 1–6% |
+| All three | 70 of 783 (8.9%) | 6–12% | 40 of 714 (5.6%) | 3–8% |
+| *Category theory, 8 proofs, all three* | 18 of 157 (11.5%) | 6–19% | 8 of 137 (5.8%) | 2–12% |
+
+What the reader pays for it, all three readings together:
+
+| | As written | After the careful check |
+|---|---|---|
+| Lean's exact line shown instead of a sentence | 402 of 1,185 lines (34%) | 491 of 1,205 lines (41%) |
+| Imprecise sentences | 156 of 783 (20%) | 135 of 714 (19%) |
+| Time for one proof, usually | 3 minutes (1 to 9) | 12 minutes more (3 to 45) |
+
+- "Wrong" is a false statement about the mathematics or about what a step
+  does, or a statement that leaves out an assumption it needs. "Imprecise" is
+  true but loose, badly displayed, or Lean notation shown to someone who does
+  not know Lean. The range is where the figure would fall in 95 of 100
+  repeats with other proofs drawn the same way; it is wide because errors
+  come in clusters: five of the 24 proofs had none, and one had 13 of the 70.
+- **The careful check does what it did in its trial.** It turned down 30 of 70
+  wrong sentences (43%), 18 of 557 correct ones (3.2%) and 21 of 156 imprecise
+  ones. The gain, 3.3 points, has a range of 2.2 to 4.9, so it is not luck.
+  More than half of the errors still get through.
+- It took 27 seconds a sentence on average, half of them 12 seconds or less, on
+  the graphics card used here (RTX 4090 Laptop).
+- The category theory row is a sample of its own, planned before the draw:
+  the two such proofs among the 24 and six more drawn by the same rule.
+- The judges were AI models, not people, and were not told what the test was
+  for or that some sentences had been turned down. Eight read every sentence
+  against Lean's record. Three others then judged again, without the first
+  verdicts, everything called wrong, every opening sentence, and 60 sentences
+  that had passed; they confirmed 111 of 119 and objected to none of the 60.
+  Where the two differed another one decided. The author of the rules decided
+  nothing, unlike the time before.
+- **Left-out assumptions are probably undercounted.** Of 24 errors planted
+  among the sentences, the first judges called all 16 false statements wrong,
+  but none of the eight left-out assumptions: seven they called imprecise and
+  one they passed. The second judges called four of the eight wrong.
+- Fixed rules turned down another 184 sentences for good, most of them for Lean
+  notation or a formula that would not display. Of these 41 were wrong, 120
+  imprecise and 23 correct.
+- The lower figures elsewhere on this page (0.5% to 1.7%) are **not** what to
+  expect. They were counted on proofs whose errors had already been used to
+  improve the rules, or on a handful of files chosen by subject. They
+  show what a change did to those proofs, nothing more.
+- The **Exact** reading was not part of this check. No model writes it, and it
+  has audits of its own (above). Where a sentence matters, go by it.
+
+**Is it better than before?** The same kind of check on 30 other proofs, with
+the version before, had found 9.4% wrong:
+
+| | Wrong | Better than 9.4% by | Range |
+|---|---|---|---|
+| As written | 8.9% | 0.5 points | 3.6 worse to 4.9 better |
+| After the careful check | 5.6% | 3.8 points | 0.1 to 8.0 better |
+
+So the rules added since then have not been shown to lower the error rate of
+new proofs. The careful check has, but against the version before only just.
+
+**What has been changed since.** Some errors of this check can be read straight
+off Lean's own lines, and fixed code now turns them down: a closed interval
+$[a, \infty)$ for an open one, a product sign where nothing is multiplied, "for
+all" where Lean says "for almost every", a composition written for a multiple
+by a scalar, a quotient that is not there, "a monoid" where Lean gives only a
+multiplication, and "the set is non-empty" where Lean says that an injective
+map exists. Conditions of a goal that has a label from Lean are now added to
+the sentence when it leaves them out; before, they were skipped. **This is a
+replay, not a new error rate**: on the sentences already judged the new checks
+turn down 25 of the 70 wrong ones, and no correct or imprecise one, in this
+sample or in the 1,211 sentences of the one before. The rules were
+made from these very sentences. The last time such a gain was tested on new
+proofs, hardly anything of it was left.
+
+Imprecise sentences were gone through as well: 360 in this sample and the one
+before. The largest group has no common cause (100). Next come Lean names shown
+to a reader who does not know them (87), assumptions added in Lean's words (24),
+a wrong word for a structure or its strength (21) and intervals or images in
+Lean's form (21). Where the lines settle what is meant, fixed code now puts the
+sentence right instead of turning it down; elsewhere it stays as it was. **This
+too is a replay on used sentences, not a new rate**: 96 of the 360 now read
+differently, and so do 8 of the 1,544 correct ones. Two AI models that had made
+neither the rules nor the sentences judged them, without being told what had
+changed. They called 57 of the 96 correct, but also 6 of 16 imprecise sentences
+that had not changed, so part of that is a difference between judges. Of the 8
+they called 7 correct and one imprecise, for something the change had not
+touched. What was wrong before is mostly still wrong: these rules change how a
+sentence reads, not what it claims.
+
+**The check before this one**, on 30 random proofs, is where the 9.4% comes
+from:
 
 | Reading | Sentences | Wrong | Range | Imprecise | Lean's exact line shown instead |
 |---|---|---|---|---|---|
@@ -313,37 +416,21 @@ frozen (`gemma4:12b` writing and checking):
 | All three | 945 | 89 (9.4%) | 6–13% | 146 (15%) | 320 of 1,265 lines (25%) |
 | *Category theory, 12 proofs, all three* | 355 | 44 (12.4%) | 8–19% | 62 (17%) | 176 of 531 lines (33%) |
 
-- "Wrong" is a false statement about the mathematics or about what a step
-  does, or a statement that leaves out an assumption it needs. "Imprecise" is
-  true but loose, badly displayed, or Lean notation shown to someone who does
-  not know Lean. The range is where the figure would fall in 95 of 100
-  repeats with other proofs drawn the same way; it is wide because errors
-  come in clusters: six of the 30 proofs had none, and five had 39 of the 89.
-- The category theory row is a sample of its own, planned before the draw:
-  the three such proofs among the 30 and nine more drawn by the same rule.
-- The judges were AI models, not people. Eight of them read every sentence
-  against Lean's record without being told what the test was for. Of 31
-  errors planted among the sentences they called 27 wrong and the other four
-  only imprecise; all four were assumptions left out. So every opening
-  sentence was gone through once more for that, which made nine more wrong,
-  and every "wrong" verdict was checked again, which made five of 116
-  imprecise. That last check was made by an AI model too, and by the one that
-  had written the rules.
+- Of 31 errors planted among the sentences its judges called 27 wrong and the
+  other four only imprecise; all four were assumptions left out. So every
+  opening sentence was gone through once more for that, which made nine more
+  wrong, and every "wrong" verdict was checked again, which made five of 116
+  imprecise. That last check was made by the AI model that had written the
+  rules.
 - The run found a fault in the program: on one of the 39 proofs a check
   added just before stopped with an error, and the undergraduate's reading
   was not written. It was repaired and that one reading written again; nothing
   else was changed or rewritten.
-- The lower figures elsewhere on this page (0.5% to 1.7%) are **not** what to
-  expect. They were counted on proofs whose errors had already been used to
-  improve the rules, or on a handful of files chosen by subject. They
-  show what a change did to those proofs, nothing more.
-- The **Exact** reading was not part of this check. No model writes it, and it
-  has audits of its own (above). Where a sentence matters, go by it.
 
-**Compared with the check before.** The same kind of check, on 30 other proofs
-and the program of the version before, had found this:
+**And compared with the first one.** The same kind of check, on 30 other proofs
+and the version before that, had found this:
 
-| | Before | Now | Difference, with its range |
+| | First check | Second check | Difference, with its range |
 |---|---|---|---|
 | All 30 proofs | 109 of 991 (11.0%) | 89 of 945 (9.4%) | 1.6 points better (4 worse to 8 better) |
 | Category theory | 64 of 239 (27%), 8 proofs | 44 of 355 (12%), 12 proofs | 14 points better (3 to 23 better) |
@@ -385,8 +472,8 @@ in all three readings about 26 minutes longer (it takes 3 to 9 without), so
 it is not part of writing a reading. It has since become a check you can ask
 for (below).
 
-**What has been changed since, and what it does to those same proofs.** The
-errors of this check with a mechanical cause were then put under fixed rules:
+**What was changed after the second check, and what it does to those same proofs.** The
+errors of that check with a mechanical cause were then put under fixed rules:
 the braces of a set lost on the way ($V = 1$ for `V = {1}`), powers of values,
 unions for joins, "X over Y" turned round, conditions left out, and others
 like them. Replayed on the sentences already judged:
@@ -400,12 +487,11 @@ Another 59 of the 190 imprecise sentences read better: their sets have braces,
 their conditions are said in words. On the 30 proofs of the check before, no
 verdict changed. **This is not a new error rate.** The rules were made from
 these very sentences, and the author of the rules judged which ones they put
-right. On proofs of your own, go by the 9.4% above; the last time, a gain of
-this kind shrank to less than half on new proofs.
+right. On the new proofs of the third check the figure was 8.9%, not 7.7%.
 
-**The careful check: tried on new proofs, passed, and built in.** The slow
+**The trial of the careful check, before it was built in.** The slow
 second look from the table above ("Reasoning first") was tried again on the 39
-proofs of the new check. Nothing of it had been tuned on them; its prompt, its
+proofs of the second check. Nothing of it had been tuned on them; its prompt, its
 settings, the sentences and the mark were written down before it ran. It was
 asked about all 104 sentences that are wrong as the program now leaves them,
 and 200 correct ones drawn at random:
@@ -417,17 +503,10 @@ and 200 correct ones drawn at random:
 
 It caught 11 of 38 wrong sentences in the mathematician's reading, 24 of 48 in
 the undergraduate's and 9 of 18 in the one for learning Lean; 22 of 42 in
-category theory and 22 of 62 elsewhere. It takes 28 seconds a sentence on
-the graphics card used here (RTX 4090 Laptop), so about five minutes for one
-reading of a proof of average length. That is why it is off until you press
-**Careful check…** on a proof (see "The desktop app").
-
-What to expect from it: on the 30 random proofs it would have taken away 25 of
-the 73 wrong sentences that are left, about a third. Applied to the 9.4%
-above, that makes roughly **6% wrong after a careful check**. This is worked out from
-two measurements and not measured on proofs of its own. What it does to
-imprecise sentences was not tried. More than half of the errors still get
-through, so where a sentence matters, go by the exact line.
+category theory and 22 of 62 elsewhere. At about half a minute a sentence it is
+off until you press **Careful check…** on a proof (see "The desktop app"). From
+this trial about 6% wrong had been worked out for a reading after the check;
+measured on new proofs it is the 5.6% at the top of this section.
 
 ### Earlier measurements, on proofs used to improve the rules
 
@@ -1001,7 +1080,7 @@ real proofs) were then explained again and audited blind, twice:
   of rules written against those very sentences. Explained anew under new
   instructions, the same proofs came out at 9 in 618, the level of the
   second set. On a random sample of new proofs the rate was far higher
-  again: 11%, and 9% on a second one (see "How often a sentence is wrong").
+  again: 11%, then 9% and 9% on two others (see "How often a sentence is wrong").
 - Four kinds of error in that audit were ones a fixed rule can catch, and
   now does: a fact a step only uses told as "added to the known facts", an
   induction that generalizes a variable told as one "for a fixed n",
@@ -1079,8 +1158,8 @@ was written for, and a new run makes a few new ones elsewhere.
 Those figures, between one and two sentences in a hundred, were taken for the
 level to expect on any real proof. **They are not.** Both sets had been worked
 on, and both were chosen by subject. On proofs drawn at random from files
-never used, 11% of the sentences were wrong the first time and 9% the second,
-and 31% and 25% of the lines had to be shown as Lean's exact line (see [How often a sentence is
+never used, 11% of the sentences were wrong the first time and 9% the second
+and third, and 31%, 25% and 34% of the lines had to be shown as Lean's exact line (see [How often a sentence is
 wrong](#how-often-a-sentence-is-wrong)). Nothing on the page marks which
 sentence is the wrong one. Take every figure as the result of audits by
 AI models that do not always agree, on a model whose output varies: when the
@@ -1292,7 +1371,7 @@ papers describe them (looked up in December 2026; none of them was run here):
 | LeanExplain (VS Code, 2026) | the proof state in the editor | a hosted model | not checked | none |
 | Herald, FormL4, TheoremLlama (2024, 2025) | Mathlib proofs, to make training data | a model | FormL4: 60 samples checked by hand, 72% right | as stated |
 | Informath (2026) | Lean, Agda and Rocq through Dedukti | grammars, no model | by construction | statements and definitions; proofs not yet |
-| **ProofLens** | every tactic with all goals before and after, the lemmas used, and what Lean elaborated where the notation hides it | fixed rules for the Exact reading; a local model restates it for three readers | every sentence against the exact lines it cites, by fixed rules and by a second model pass; a sentence that fails twice is replaced by the exact line | on 30 new proofs, 9% of the model's sentences wrong (see "How often a sentence is wrong") |
+| **ProofLens** | every tactic with all goals before and after, the lemmas used, and what Lean elaborated where the notation hides it | fixed rules for the Exact reading; a local model restates it for three readers | every sentence against the exact lines it cites, by fixed rules and by a second model pass; a sentence that fails twice is replaced by the exact line | on 24 new proofs, 9% of the model's sentences wrong, 6% after the careful check (see "How often a sentence is wrong") |
 
 What ProofLens does that none of these describes: it keeps a complete
 reading that no model wrote, has the model restate that reading rather than
@@ -1382,6 +1461,25 @@ apps. Removing it keeps the readings it saved. If you would rather not run an
 installer, `ProofLens-win64.zip` is the same program as a folder: unpack it
 anywhere and start `ProofLens.exe`. Both files are made by
 `packaging\build.ps1` and land in `dist\`.
+
+Run a newer `ProofLens-Setup.exe` to update. It looks for the ProofLens that is
+installed, by its entry under Installed apps and in the usual folder, and says
+what it found before it does anything:
+
+| Installed is | The window offers |
+|---|---|
+| an older version | **Update**: the old one is uninstalled and the new one put where it was |
+| the same version | **Reinstall** or **Uninstall** |
+| a newer version | **Replace with** the older one, if you want that |
+
+**Close** changes nothing. What ProofLens saved and its settings are kept in
+every case, and so are files of yours in its folder. The new copy is unpacked
+and checked before the old one goes, so a failure on the way leaves the old one
+working. If the computer goes down in the instant between the two, running the
+setup program again puts it right. ProofLens has to be closed meanwhile; the
+window says so if it is open. `--quiet` does the same without a window and
+refuses to replace a newer version. The version number is in
+`prooflens/__init__.py` and nowhere else; the app's first screen shows it.
 
 The first screen lists, under **On this computer**, what ProofLens needs and
 whether it is there, with a button for whatever is missing:
@@ -1510,8 +1608,8 @@ page as it stands: what you have open stays open.
   A sentence it finds wrong gives way to Lean's exact line. It is off until
   you ask for it, and it says first how long it will take: about half a
   minute a sentence. **Cancel** keeps what has been checked, and asking again
-  goes on from there. In a trial on new proofs it caught 42% of the wrong
-  sentences and turned down 1 of 200 correct ones, so it makes a reading
+  goes on from there. On new proofs it took the wrong sentences from 8.9% to
+  5.6%, and turned down 3% of the correct ones, so it makes a reading
   better and not certain (see
   [How often a sentence is wrong](#how-often-a-sentence-is-wrong)).
 - **Show exact lines** puts under every sentence the lines of the Exact
@@ -1560,6 +1658,25 @@ piece), `dist\ProofLens-win64.zip` (the same, zipped) and
 installer is `packaging\setup_app.py`: a small program of our own, so that
 building it needs nothing beyond what builds the app.
 To run the app from source instead: `.venv\Scripts\python -m prooflens.app`.
+
+### When something is interrupted
+
+ProofLens may be closed or ended, or the computer may go down, at any moment:
+
+- What it saves is written beside the old file first and then put in its place,
+  so a file is either as it was or whole. If a file of explanations is damaged
+  all the same, it is kept under another name, the window says so, and the
+  explanations are written again.
+- If the preparation of its Lean reader was cut short, or a loss of power left
+  the reader damaged, it is cleared away and prepared again when a file is
+  opened. Lean and the browser that prints PDFs end together with ProofLens.
+- An older explanation, summary or exported document stays until its
+  replacement is finished.
+- A file can be open in one ProofLens window at a time; a second window says
+  where it is open. Different files can be open side by side.
+- A file that is saved while Lean reads it is read again, so that Lean's record
+  never stands beside another text. If the open file changes or disappears
+  later, the window says so and offers to open it again.
 
 ## The command line
 
@@ -1656,8 +1773,8 @@ were read wrongly or loosely on the later sets of proofs) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the audit rules, the overview, the app's job runner and its local server
 against scripted stand-ins, the careful check with its Cancel among them; the exported documents, the model download
-(against a stand-in for Ollama) and the installer (into a temporary folder,
-with a made-up program) are checked as well. One test prints a PDF with the
+(against a stand-in for Ollama) and the installer (into temporary folders,
+with a made-up program, in `tests/test_setup.py`) are checked as well. One test prints a PDF with the
 browser and is skipped where neither Edge nor Chrome is installed. The Claude backend is tested against a stand-in for the API, so no
 key is needed; four of those tests are skipped where the `anthropic` package
 is not installed.
@@ -1674,8 +1791,9 @@ in `build/fresh/`.
 ## Limits
 
 - About one model-written sentence in eleven was wrong on proofs ProofLens had
-  not been tuned on, and more in category theory (see [How often a sentence
-  is wrong](#how-often-a-sentence-is-wrong)). The page and every exported
+  not been tuned on, about one in eighteen after the careful check, and more in
+  category theory (see [How often a sentence is
+  wrong](#how-often-a-sentence-is-wrong)). The page and every exported
   document say so.
 - A loose file is checked with Lean's default options. Only a file inside a
   Lake project gets that project's options; a loose file that imports Mathlib
@@ -1707,14 +1825,14 @@ in `build/fresh/`.
   which is where several of the messages above come from. The
   layout was looked at at 100%, 150% and 200%. No person who had not seen it
   before has been watched using it.
-- Windows only. The installer has been run without its window, into a
-  folder of its own, and the installed copy then used through the app's local
-  interface (a file opened, the four kinds of document exported, code
-  pasted); its window, its shortcuts and its uninstaller are covered by
-  tests that build them out of sight in temporary folders. Clicking through
-  the installer by hand, the Start-menu entry and the entry under Installed
-  apps have not been tried: the tools this was built with cannot see them.
-  The installer is not signed, so Windows will ask before running it.
+- Windows only. The installer's real window was gone through, by keystrokes
+  sent to it, in a folder set aside for that, with shortcuts and an entry of
+  its own there: nothing installed, an older, the same and a newer version, a
+  copy in another folder, two copies, and ProofLens open. It was also ended 26
+  times midway through a replacement, and a whole ProofLens was there each
+  time. Not tried: the Start menu itself, and removing ProofLens from
+  Settings, Apps; the script that this starts was run by itself. The installer
+  is not signed, so Windows will ask before running it.
 - **Install Lean** in the app was tried against a folder set aside for it
   (Lean's installer ran in 12 seconds and the tools were there afterwards),
   not on a computer that had no Lean. **Start Ollama** was tried on this

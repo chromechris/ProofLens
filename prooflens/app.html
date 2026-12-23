@@ -146,6 +146,7 @@ dialog.small { width: min(520px, 92vw); }
       <h2>Recent files</h2>
       <ul class="recent" id="recent"></ul>
     </div>
+    <p style="color: var(--muted); font-size: 13px">ProofLens __VERSION__</p>
   </section>
   <iframe id="view" title="Explained proofs" hidden></iframe>
 </main>
@@ -468,6 +469,23 @@ function draw() {
       : notice('warn', 'The explanations could not be written before. The model is ready now.');
     if (!job.waitsFor || (there && state.setup.state !== 'running'))
         notices.push(job.proofs && job.proofs.wanted ? resume(box, job.waitsFor ? 'Write them now' : 'Try again') : box);
+  }
+  if (job.notice) notices.push(notice('warn', job.notice));
+  if (job.fileNow && job.proofs) {
+    const gone = job.fileNow === 'gone';
+    const box = notice('warn', gone
+      ? 'The file is no longer where it was opened: it was moved, renamed or deleted. What is shown here is the file as ProofLens read it, and it stays.'
+      : 'The file has changed since ProofLens read it. What is shown here is how it was then. ');
+    if (!gone) {
+      const btn = document.createElement('button');
+      btn.textContent = 'Open it again';
+      btn.disabled = running;
+      btn.title = running ? 'ProofLens is at work on the open file. Press Stop first: what is written so far is kept.'
+        : 'Lean checks the file as it is now. Proofs that are still the same keep their explanations.';
+      btn.addEventListener('click', () => openPath(job.file));
+      box.appendChild(btn);
+    }
+    notices.push(box);
   }
   if (job.state === 'stopped') notices.push(resume(notice('warn', 'Stopped. What was written so far is kept.'), 'Continue'));
   if (job.state === 'done' && job.proofs && job.proofs.all && !job.proofs.wanted) {
