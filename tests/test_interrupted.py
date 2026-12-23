@@ -12,6 +12,7 @@ import pytest
 from prooflens import app as app_module
 from prooflens import export, extract, safely, stopping
 from prooflens.app import Controller, Settings
+from prooflens.backends import OllamaBackend
 from prooflens.explain import AUDIENCES, ExplainError, explain_document, missing_parts, saved_readings, valid_cached
 from test_app import SAMPLE, FakeModel, controller, page_data, run, server, call, wait  # noqa: F401
 
@@ -246,6 +247,57 @@ def test_programs_end_with_the_one_that_started_them(tmp_path):
             and time.time() < end:
         time.sleep(0.1)
     assert pid and not there
+
+
+def test_an_ollama_that_prooflens_started_ends_with_the_last_window():
+    """Two programs join the job of one name; what the first starts lives until both are gone."""
+    child = "import time; time.sleep(60)"
+    name = f"ProofLens-test-{time.time_ns()}"
+    window = ("import subprocess, sys, time; from prooflens import stopping; stopping.join(%r); "
+              "p = stopping.start([sys.executable, '-c', %r], %r) if sys.argv[1] == 'starts' else None; "
+              "print(p.pid if p else 0, flush=True); time.sleep(60)" % (name, child, name))
+    one, two = (subprocess.Popen([sys.executable, "-c", window, w], stdout=subprocess.PIPE, text=True,
+                                 cwd=SAMPLE.parent.parent) for w in ("starts", "joins"))
+    pid = int(one.stdout.readline())
+    two.stdout.readline()
+    there = lambda: str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],  # noqa: E731
+                                               capture_output=True, text=True).stdout
+    one.kill()
+    one.wait()
+    time.sleep(0.5)
+    assert there()  # the second window still needs it
+    two.kill()
+    two.wait()
+    end = time.time() + 10
+    while there() and time.time() < end:
+        time.sleep(0.1)
+    assert not there()
+
+
+@pytest.mark.parametrize("ours", [False, True])
+def test_closing_takes_the_model_out_of_an_ollama_that_stays(controller, monkeypatch, ours):
+    asked = []
+    monkeypatch.setattr(OllamaBackend, "used", {("http://127.0.0.1:11434", "m:1b"), ("http://192.0.2.1:11434", "m:1b")})
+    monkeypatch.setattr(OllamaBackend, "_request", lambda self, path, payload=None, timeout=0: asked.append((path, payload)) or {})
+    monkeypatch.setattr(app_module.stopping, "at_work", lambda name: 1 if ours else 0)
+    controller.close()
+    assert asked == ([] if ours else [("/api/generate", {"model": "m:1b", "keep_alive": 0})])  # none on another computer
+
+
+def test_closing_while_the_model_writes_tells_it_to_stop_first(controller, monkeypatch):
+    class Slow(FakeModel):
+        def complete(self, *asked):
+            while not controller._stop.is_set():
+                time.sleep(0.01)
+            raise stopping.Stopped()
+
+    states = []
+    controller.model = Slow()
+    monkeypatch.setattr(app_module, "let_go_of_models", lambda: states.append(controller.job["state"]))
+    controller.start(str(SAMPLE))
+    time.sleep(0.5)
+    controller.close()
+    assert states == ["stopped"]
 
 
 # --- a second window -----------------------------------------------------------------------------

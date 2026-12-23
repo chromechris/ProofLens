@@ -29,12 +29,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
-                       BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend)
+                       BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend, let_go_of_models)
 from .explain import (AUDIENCES, ExplainError, careful_check, careful_left, explain_document, explainable, missing_parts,
                       OVERVIEW, valid_cached, wants_overview, saved_readings)
 from .extract import (ExtractError, MathlibNeeded, app_data_dir, check, extractor_is_built,
                       find_lake, mathlib_ready, resolve_env, setup_mathlib)
-from . import __version__, firstrun, safely
+from . import __version__, firstrun, safely, stopping
 from .accuracy import careful_note
 from .export import FORMATS, ExportError, default_name, export
 from .model import build_document
@@ -142,6 +142,9 @@ class Controller:
         self._careful_pace = [0, 0.0]  # sentences checked so since the app started, and the seconds they took
         self._hold: safely.Lock | None = None  # on the open file's folder: one window at a time writes there
         self._source: dict | None = None  # the open file as Lean read it, to notice when it changes
+        # The windows that keep their files in the same folder have one Ollama between them.
+        self.shares = "ProofLens-" + hashlib.sha256(str(self.data_dir.resolve()).lower().encode("utf-8")).hexdigest()[:16]
+        stopping.join(self.shares)
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
                     "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True,
@@ -470,6 +473,18 @@ class Controller:
             pass  # held by the program that is saving it: looked at again in a second
         return source["now"]
 
+    def close(self) -> None:
+        """The window is closed. What is saved is saved; the model is not needed any more. An Ollama
+        that a ProofLens started ends with the last window. Any other is left running, since other
+        programs may use it, but without our model in its memory."""
+        self._stop.set()
+        self.stop_setup()
+        end = time.monotonic() + 3  # until the model has been told to stop writing
+        while self.job["state"] == "running" and time.monotonic() < end:
+            time.sleep(0.05)
+        if not stopping.at_work(self.shares):
+            let_go_of_models()
+
     def _run(self, file: Path, force: bool) -> None:
         key = hashlib.sha1(str(file.resolve()).lower().encode("utf-8")).hexdigest()[:10]
         out = self.data_dir / "cache" / f"{file.stem}-{key}"
@@ -719,7 +734,7 @@ class Controller:
                 if what == "lean":
                     firstrun.install_lean(report)
                 elif what == "ollama":
-                    firstrun.start_ollama(report)
+                    firstrun.start_ollama(report, self.shares)
                 else:
                     firstrun.download_model(model, report, self._stop_setup.is_set)
                 state, message = "done", self.setting_up["message"]
@@ -1030,6 +1045,7 @@ def main(argv: list[str] | None = None) -> int:
             while True:
                 time.sleep(3600)
         except KeyboardInterrupt:
+            controller.close()
             return 0
 
     import webview
@@ -1038,6 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
     controller.window = webview.create_window(
         "ProofLens", url, width=width, height=height, min_size=(min(960, width), min(600, height)))
     webview.start()
+    controller.close()
     return 0
 
 

@@ -144,6 +144,8 @@ def repeats_itself(text: str, longest: int = 80, least: int = 240) -> bool:
 
 
 class OllamaBackend:
+    used: set = set()  # (server, model) pairs that were asked for something
+
     def __init__(self, model: str | None = None, think: bool = False):
         self.model = model or DEFAULT_OLLAMA_MODEL
         # Letting the model reason before it answers was roughly ten times slower on
@@ -176,6 +178,7 @@ class OllamaBackend:
         content, reply, unchecked = "", {}, 0
         try:
             conn.connect()
+            self.used.add((self.host, self.model))
             with when_stopped(self.should_stop, hang_up):
                 conn.request("POST", where.path + "/api/chat", json.dumps({**payload, "stream": True}).encode("utf-8"),
                              {"Content-Type": "application/json"})
@@ -321,6 +324,18 @@ class OllamaBackend:
             except ValueError:
                 last_error = "the answer was not valid JSON"
         raise AnswerError(f"{self.model}: {last_error}")
+
+
+def let_go_of_models(timeout: float = 5) -> None:
+    """Have Ollama take the models that were used here out of memory now, and not after the five
+    minutes it waits by itself. Not on another computer's Ollama, which others may be using."""
+    for host, model in list(OllamaBackend.used):
+        if urllib.parse.urlsplit(host).hostname in ("127.0.0.1", "localhost", "::1"):
+            try:
+                OllamaBackend(model)._request("/api/generate", {"model": model, "keep_alive": 0}, timeout=timeout)
+            except (BackendError, OSError, ValueError):
+                pass  # it is not running any more
+    OllamaBackend.used.clear()
 
 
 class ClaudeBackend:

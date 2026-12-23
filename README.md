@@ -1487,7 +1487,7 @@ whether it is there, with a button for whatever is missing:
 | Needed | If it is missing |
 |---|---|
 | Lean | **Install Lean** downloads Lean's own installer (`elan`, from `elan.lean-lang.org`) and runs it for your user account. About a minute. |
-| Ollama, which runs the model | **Get Ollama** opens its download page: Ollama has its own installer, with terms of its own to accept, so that step is yours. If Ollama is installed and only not running, **Start Ollama** starts it. |
+| Ollama, which runs the model | **Get Ollama** opens its download page: Ollama has its own installer, with terms of its own to accept, so that step is yours. If Ollama is installed and only not running, **Start Ollama** starts it, and it closes with ProofLens. |
 | The model (`gemma4:12b`, about 8 GB) | **Download the model** fetches it through Ollama and shows how far it is; it can be stopped and taken up again. |
 | Mathlib (optional, several GB) | **Download Mathlib**, needed only for files that import it. |
 
@@ -1670,6 +1670,9 @@ ProofLens may be closed or ended, or the computer may go down, at any moment:
 - If the preparation of its Lean reader was cut short, or a loss of power left
   the reader damaged, it is cleared away and prepared again when a file is
   opened. Lean and the browser that prints PDFs end together with ProofLens.
+- So does Ollama if ProofLens started it, with the last ProofLens window. An
+  Ollama that was running already is left running, since other programs may
+  use it; closing ProofLens takes the model out of its memory.
 - An older explanation, summary or exported document stays until its
   replacement is finished.
 - A file can be open in one ProofLens window at a time; a second window says

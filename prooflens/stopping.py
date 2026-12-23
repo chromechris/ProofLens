@@ -60,15 +60,29 @@ def when_stopped(should_stop, act):
         watcher.join(timeout=5)
 
 
-_job = None  # the Windows job that programs started by `start` belong to
+_jobs: dict = {}  # the Windows jobs that programs started by `start` belong to, by name
 
 
-def _ends_with_us(proc: subprocess.Popen) -> None:
-    """Have Windows end `proc`, and what it starts, when this program ends, however that comes
-    about: closing the window left Lean at work unseen, and in the way of the next start."""
-    global _job
+def _kernel():
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    return k
+
+
+def join(name: str | None = None):
+    """The job of this name. Windows ends the programs in a job, and what they started, when the
+    last program that has joined it ends, however that comes about: closing the window left Lean
+    at work unseen, and in the way of the next start. Without a name the job is ours alone; one
+    with a name is shared by the ProofLens windows that ask for it."""
     if sys.platform != "win32":
-        return
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -77,25 +91,41 @@ def _ends_with_us(proc: subprocess.Popen) -> None:
                     ("active", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD * 2),
                     ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
 
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateJobObjectW.restype = wintypes.HANDLE
-    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     with _launching:
-        if _job is None:
-            job, limits = k.CreateJobObjectW(None, None), Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+        if name not in _jobs:
+            k = _kernel()
+            job, limits = k.CreateJobObjectW(None, name), Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
             if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-                return  # without it everything works but this
-            _job = job  # never closed by us: Windows does it as this program ends
-    k.AssignProcessToJobObject(_job, int(proc._handle))
+                return None  # without it everything works but this
+            _jobs[name] = job  # never closed by us: Windows does it as this program ends
+        return _jobs[name]
 
 
-def start(command: list[str], **options) -> subprocess.Popen:
-    """Start a program that works for this one and is not to outlive it."""
+def at_work(name: str) -> int:
+    """How many programs are in the job of this name."""
+    job = join(name)
+    if job is None:
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class Count(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 4), ("faults", wintypes.DWORD), ("total", wintypes.DWORD),
+                    ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
+
+    count = Count()
+    _kernel().QueryInformationJobObject(job, 1, ctypes.byref(count), ctypes.sizeof(count), None)
+    return count.active
+
+
+def start(command: list[str], shared: str | None = None, **options) -> subprocess.Popen:
+    """Start a program that works for this one and is not to outlive it, or not the last of
+    those that have joined the job named `shared`."""
     with launching():
         proc = subprocess.Popen(command, **options)
-    _ends_with_us(proc)
+    job = join(shared)
+    if job is not None:
+        _kernel().AssignProcessToJobObject(job, int(proc._handle))
     return proc
 
 

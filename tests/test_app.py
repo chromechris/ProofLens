@@ -428,7 +428,7 @@ def test_a_reading_is_exported_and_what_is_missing_can_be_set_up_from_the_window
             time.sleep(0.02)
         assert call("/api/status")["setup"]["state"] == "done"
 
-        def fails(report):
+        def fails(report, shared):
             raise app_module.firstrun.SetupError("Ollama is not installed.")
 
         monkeypatch.setattr(app_module.firstrun, "start_ollama", fails)
@@ -655,7 +655,7 @@ def test_writing_goes_on_by_itself_once_ollama_is_started_from_the_window(contro
     job = run(controller)
     assert job["state"] == "error" and job["waitsFor"] and readers_written(controller) == {}
     # Started, but the model is not there yet: nothing is tried again.
-    monkeypatch.setattr(app_module.firstrun, "start_ollama", lambda report: None)
+    monkeypatch.setattr(app_module.firstrun, "start_ollama", lambda report, shared: None)
     controller.set_up("ollama")
     settled(controller)
     assert controller.status()["job"]["state"] == "error"

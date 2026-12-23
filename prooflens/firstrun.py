@@ -14,8 +14,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from . import stopping
 from .backends import _ollama_host
-from .stopping import launching
 
 ELAN_SCRIPT = "https://elan.lean-lang.org/elan-init.ps1"  # Lean's own installer for Windows
 OLLAMA_PAGE = "https://ollama.com/download"
@@ -76,22 +76,21 @@ def ollama_running(timeout: float = 3) -> bool:
         return False
 
 
-def start_ollama(report=lambda line: None) -> None:
-    """Start the Ollama server and wait until it answers."""
+def start_ollama(report=lambda line: None, shared: str | None = None) -> None:
+    """Start the Ollama server and wait until it answers. It ends with ProofLens: with the last
+    of the windows that have joined the job named `shared`."""
     program = find_ollama()
     if program is None:
         raise SetupError("Ollama is not installed. Get it from ollama.com, install it, then come back.")
     report("Starting Ollama…")
     try:
-        # It outlives the app, so it must hold nothing of the app's: neither DLLs nor the folder.
-        with launching():
-            subprocess.Popen([program, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, cwd=Path(program).parent)
+        stopping.start([program, "serve"], shared, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW, cwd=Path(program).parent)
     except OSError as e:
         raise SetupError(f"Could not start Ollama ({e}).") from e
     for _ in range(40):
         if ollama_running(1):
-            report("Ollama is running.")
+            report("Ollama is running. It closes with ProofLens.")
             return
         time.sleep(0.5)
     raise SetupError("Ollama was started but does not answer. Start the Ollama app from the Start menu.")
