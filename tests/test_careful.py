@@ -1,9 +1,11 @@
 """The careful check: the model reasons about finished sentences, one at a time, when asked to."""
 import json
+import time
 
 import pytest
 from test_app import SAMPLE, call, controller, page_data, run, server, wait  # noqa: F401 (fixtures)
 
+from prooflens import safely
 from prooflens.backends import AnswerError, BackendError
 from prooflens.explain import CAREFUL_SCHEMA, CAREFUL_SYSTEM, careful_left
 
@@ -70,6 +72,58 @@ def test_a_sentence_turned_down_gives_way_to_lean_s_line(controller):  # noqa: F
     assert items(controller, tid) == after
     with pytest.raises(ValueError, match="no sentence"):
         controller.check_carefully(tid, READER)
+
+
+@pytest.mark.parametrize("end", ["checked", "written", "stopped", "failed"])
+def test_the_last_page_is_there_before_the_work_is_said_to_be_over(controller, monkeypatch, end):  # noqa: F811
+    """Else an export at that moment holds a sentence the check has just turned down."""
+    from prooflens import app as app_module
+    if end == "checked":
+        run(controller)
+        tid, _ = longest(controller)
+    real = app_module.render
+
+    def slowly(*args, **more):
+        time.sleep(0.15)
+        return real(*args, **more)
+
+    monkeypatch.setattr(app_module, "render", slowly)
+    if end == "checked":
+        controller.reasoning_backend = lambda: Reasoner(wrong=[1, 2, 3])
+        controller.check_carefully(tid, READER)
+    else:
+        whole = type(controller.model).complete
+        calls = []
+
+        def complete(self, *asked):
+            calls.append(1)
+            if len(calls) == 3 and end == "stopped":
+                controller.stop()
+            if len(calls) == 3 and end == "failed":
+                raise app_module.BackendError("could not reach Ollama")
+            return whole(self, *asked)
+
+        monkeypatch.setattr(type(controller.model), "complete", complete)
+        controller.start(str(SAMPLE))
+    limit = time.monotonic() + 60
+    while controller.job["state"] == "running" and time.monotonic() < limit:
+        time.sleep(0.002)
+    at_once = (controller.job["version"], page_data(controller), json.dumps(controller.result, sort_keys=True))
+    time.sleep(0.6)
+    assert (controller.job["version"], page_data(controller), json.dumps(controller.result, sort_keys=True)) == at_once
+    assert '"pending": false' in safely.read_bytes(controller.page).decode("utf-8")
+
+
+def test_the_window_is_not_left_waiting_when_the_last_page_cannot_be_drawn(controller):  # noqa: F811
+    run(controller)
+    tid, _ = longest(controller)
+    controller._stop.clear()
+    controller.reasoning_backend = Reasoner
+    controller.job.update(state="running")
+    controller.careful = (tid, READER)
+    controller._show = lambda over=False: (_ for _ in ()).throw(OSError("disk full")) if over else None
+    controller._check("done", "t", 1)
+    assert controller.job["state"] == "done"
 
 
 def test_a_check_that_is_cancelled_keeps_what_it_did_and_goes_on_from_there(controller):  # noqa: F811

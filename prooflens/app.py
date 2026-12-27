@@ -403,8 +403,10 @@ class Controller:
         threading.Thread(target=self._work, daemon=True).start()
         return True
 
-    def _show(self) -> None:
-        """Put the page on screen as things now stand."""
+    def _show(self, over: bool = False) -> None:
+        """Put the page on screen as things now stand. `over`: the work is, though it has not been
+        said yet. The last page comes first, since whoever hears that it is done, the window or an
+        export, takes what is there for the result."""
         with self._render:
             doc, out = self.doc, self.out
             if doc is None or out is None:
@@ -412,7 +414,7 @@ class Controller:
             result = valid_cached(doc, out / "explanations.json")
             with self._lock:
                 self.result = result
-                running = self.job["state"] == "running" and self.careful is None
+                running = self.job["state"] == "running" and self.careful is None and not over
                 waiting: dict[str, list[str]] = {}
                 for tid, reader, _ in self._queue() if running else []:
                     waiting.setdefault(tid, []).append(reader)
@@ -423,6 +425,14 @@ class Controller:
             self.page = out / "page.html"
             with self._lock:
                 self.job.update(version=self.job["version"] + 1, proofs=self._proofs())
+
+    def _show_last(self) -> None:
+        """The last page of work that ended otherwise than well: if even that cannot be drawn, what
+        went wrong still has to be said, and the window must not wait for ever."""
+        try:
+            self._show(over=True)
+        except Exception:
+            pass
 
     def _hold_on_to(self, file: Path, out: Path) -> None:
         """Have this file to ourselves. Two windows writing its readings would each save what
@@ -566,8 +576,14 @@ class Controller:
             backend = None
             while True:
                 with self._lock:
-                    queue = self._queue()
+                    waiting = bool(self._queue())
+                if not waiting:
+                    self._show(over=True)
+                with self._lock:
+                    queue = self._queue()  # something may have been asked for meanwhile
                     if not queue:
+                        if waiting:
+                            continue  # taken back: the last page is still to be drawn
                         finish("done")
                         break
                     tid, reader, _ = queue[0]
@@ -599,15 +615,17 @@ class Controller:
         except Stopped:
             if summary_anew and not wrote:
                 self.again_summary.add(self.now)  # stopped before the new summary was there
+            self._show_last()
             finish("stopped")
         except (ExplainError, BackendError, OSError, ValueError) as e:
             if summary_anew and not wrote:
                 self.again_summary.add(self.now)
             # What Lean produced stays; the error is shown above it.
+            self._show_last()
             finish("error", str(e), isinstance(e, NotReady) or isinstance(e.__cause__, NotReady))
         except Exception as e:  # a bug: report it in the window instead of dying silently
+            self._show_last()
             finish("error", f"Unexpected error: {e!r}")
-        self._show()
 
     def _summary(self) -> dict:
         """What the toolbar says of the file once nothing is being written."""
@@ -671,15 +689,13 @@ class Controller:
         except Exception as e:  # a bug: report it in the window instead of dying silently
             told["error"] = f"Unexpected error: {e!r}"
         self.careful = None
+        self._show_last()
         with self._lock:
             # As it stood before: a file whose writing had been stopped can still be gone on with.
             self.job.update(state=before, message="", left=None, careful=told)
-        self._show()
-        with self._lock:
-            if self.job["state"] != "running":
-                self.job["summary"] = self._summary()
-                if before == "done" and self._queue():
-                    self._kick()  # asked for in the meantime
+            self.job["summary"] = self._summary()
+            if before == "done" and self._queue():
+                self._kick()  # asked for in the meantime
 
     def download_mathlib(self) -> None:
         """Download Mathlib in the background, then reopen the file that needed it."""
