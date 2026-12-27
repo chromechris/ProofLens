@@ -26,9 +26,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import safely, stopping
+from .ahead import Ahead
 
 BUNDLED_LEAN_DIR = Path(__file__).resolve().parent.parent / "lean"
 EXTRACTOR_SOURCES = ("Main.lean", "lakefile.toml")
+# In the packaged app: the extractor, compiled already for the Lean version the app was made with.
+SHIPPED = BUNDLED_LEAN_DIR / "compiled"
 BUILT_FROM = "built-from.txt"  # beside the compiled extractor: a mark of its source and of itself
 UNFINISHED = "prooflens-unfinished.txt"  # there while something is being built or unpacked
 DEFAULT_TOOLCHAIN = (BUNDLED_LEAN_DIR / "lean-toolchain").read_text(encoding="utf-8").strip()
@@ -129,6 +132,53 @@ def _lake_env() -> tuple[str, dict]:
     return lake, env
 
 
+def _workspace_state(workspace: Path, lake: str, env: dict) -> str:
+    """Everything the answer of `lake env` in a workspace of ours depends on, in one hash."""
+    parts = [str(workspace).lower(), lake.lower()]
+    parts += [f"{k}={v}" for k, v in sorted(env.items()) if k.upper().startswith(("LEAN", "LAKE", "ELAN"))]
+    packages = workspace / ".lake" / "packages"
+    files = [workspace / n for n in ("lakefile.toml", "lake-manifest.json", "lean-toolchain")]
+    files += sorted(packages.glob("*/.git/HEAD")) + sorted(packages.glob("*/lakefile.*"))
+    files.append(Path(env.get("ELAN_HOME") or Path.home() / ".elan") / "settings.toml")
+    for file in files:
+        parts += [str(file).lower(), hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else "-"]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _workspace_env(workspace: Path, lake: str, env: dict, should_stop=None) -> tuple[dict, str] | None:
+    """The environment `lake env` gives a program in a workspace of ours, and the state of the
+    workspace it goes with. Lake looks at every package with git for it, which takes from 5 to 10
+    seconds and gives the same until something there changes, so the answer is kept.
+    None if it cannot be had so: then `lake env` is to run the program itself."""
+    path = env.get("PATH")
+    if not path:
+        return None
+    state, kept = _workspace_state(workspace, lake, env), app_data_dir() / "lean-env.json"
+    try:
+        known = json.loads(safely.read_bytes(kept).decode("utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    known = known if isinstance(known, dict) else {}
+    found = known.get(state)
+    if not (isinstance(found, dict) and all(isinstance(v, str) for v in found.values())
+            and Path(found.get("LEAN_SYSROOT") or "-", "bin", "lean.exe").exists()):
+        proc = stopping.run([lake, "env"], should_stop, cwd=workspace, env=env, creationflags=_NO_WINDOW)
+        found = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+        if (proc.returncode != 0 or not found.get("PATH", "").endswith(path) or not found.get("LEAN_PATH")
+                or not Path(found.get("LEAN_SYSROOT") or "-", "bin", "lean.exe").exists()):
+            return None
+        found = {k: v for k, v in found.items() if v}
+        found["PATH"] = found["PATH"][:-len(path)]  # what comes after it is this computer's own, and may change
+        if _workspace_state(workspace, lake, env) != state:
+            return None  # Lake has just put something right there
+        newest = dict([*known.items()][-7:])
+        try:
+            safely.write_text(kept, json.dumps({**newest, state: found}, indent=1), last=False)
+        except OSError:
+            pass  # asked again the next time
+    return {**env, **found, "PATH": found["PATH"] + path}, state
+
+
 # ---------------------------------------------------------------------------
 # Which environment does a file need?
 # ---------------------------------------------------------------------------
@@ -219,10 +269,10 @@ def _source_mark(folder: Path) -> str:
     return hashlib.sha256(b"".join((folder / name).read_bytes() for name in EXTRACTOR_SOURCES)).hexdigest()
 
 
-def _built_mark(exe: Path, folder: Path) -> str:
+def _built_mark(exe: Path, folder: Path, source: Path | None = None) -> str:
     manifest = folder / "lake-manifest.json"  # Lake reads it at every run
     made = exe.read_bytes() + (manifest.read_bytes() if manifest.exists() else b"")
-    return _source_mark(folder) + " " + hashlib.sha256(made).hexdigest()
+    return _source_mark(source or folder) + " " + hashlib.sha256(made).hexdigest()
 
 
 def extractor_is_built(toolchain: str = DEFAULT_TOOLCHAIN) -> bool:
@@ -265,6 +315,35 @@ def _not_built(toolchain: str, said: str) -> str:
             f"the disk may also be full. Open the file again to try once more. Lean said:\n{said}")
 
 
+def _take_shipped(toolchain: str, folder: Path, exe: Path, lake: str, env: dict, should_stop=None) -> bool:
+    """Use the compiled extractor the app came with, which saves the two minutes of compiling it
+    here. Only for the very source and Lean version it was compiled from, and if it runs."""
+    shipped = SHIPPED / exe.name
+    try:
+        if toolchain != DEFAULT_TOOLCHAIN or folder == BUNDLED_LEAN_DIR or (
+                (SHIPPED / BUILT_FROM).read_text(encoding="utf-8") != _built_mark(shipped, SHIPPED, folder)):
+            return False
+    except (OSError, ValueError):
+        return False
+    _clear_build(folder)
+    unfinished = folder / ".lake" / UNFINISHED
+    safely.write_text(unfinished, "Being put in place. If ProofLens is not running, this was cut short.\n")
+    safely.write_bytes(folder / "lake-manifest.json", (SHIPPED / "lake-manifest.json").read_bytes())
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    safely.write_bytes(exe, shipped.read_bytes())
+    found = _workspace_env(folder, lake, env, should_stop)
+    try:
+        # Without arguments it says how it is used, and ends with 2.
+        works = found is not None and stopping.run([str(exe)], should_stop, cwd=folder, env=found[0],
+                                                   creationflags=_NO_WINDOW).returncode == 2
+    except OSError:
+        works = False
+    if works:
+        safely.write_text(exe.parent / BUILT_FROM, _built_mark(exe, folder))
+        unfinished.unlink(missing_ok=True)
+    return works  # if not, `unfinished` has it cleared away and compiled
+
+
 def build_extractor(toolchain: str, should_stop=None) -> Path:
     """Compile the extractor for `toolchain` if needed. A build that was cut short, by the app
     being ended or the computer going down, is begun again from nothing: what it left may be
@@ -276,6 +355,8 @@ def build_extractor(toolchain: str, should_stop=None) -> Path:
     folder = extractor_dir(toolchain)
     with safely.alone(folder / ".lake" / "prooflens.lock", should_stop):  # another window may be at it
         if extractor_is_built(toolchain):
+            return exe
+        if _take_shipped(toolchain, folder, exe, lake, env, should_stop):
             return exe
         unfinished, mark = folder / ".lake" / UNFINISHED, exe.parent / BUILT_FROM
         # Cut short, or finished once and no longer the same: nothing there can be relied on.
@@ -331,13 +412,35 @@ def project_setup(lean_file: Path, root: Path, lake: str, process_env: dict,
     return proc.stdout if isinstance(setup, dict) else None
 
 
-def _checked_with(lean_file: Path, env: LeanEnv) -> str | None:
+def library_mark(env: LeanEnv) -> str:
+    """Which compiled files the library consists of now: their names, sizes and times, in one hash.
+    Its version does not say: a library compiled again in its folder may prove something else, and
+    a Lean that had loaded it before still answered by the old one. For all of Mathlib, 55,000
+    files, this takes a quarter of a second."""
+    if env.kind != "mathlib":
+        return ""
+    seen, folders = [], [str(p) for p in (env.root / ".lake" / "packages").glob("*/.lake/build/lib")]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir():
+                        folders.append(entry.path)
+                    elif ".olean" in entry.name:
+                        s = entry.stat()
+                        seen.append(f"{entry.path}|{s.st_size}|{s.st_mtime_ns}|{s.st_ctime_ns}")
+        except OSError:
+            seen.append("changing")  # it is being compiled just now
+    return hashlib.sha256("\n".join(sorted(seen)).encode("utf-8", "replace")).hexdigest()
+
+
+def _checked_with(lean_file: Path, env: LeanEnv, library: str) -> str | None:
     """Everything Lean's reading of a file depends on, in one hash: the file, the Lean version,
-    the library's versions and the extractor. None for a file of a project, whose other
-    modules may change without the file changing."""
+    the library and the extractor. None for a file of a project, whose other modules may
+    change without the file changing."""
     if env.kind == "project":
         return None
-    parts = [str(lean_file).lower().encode("utf-8"), lean_file.read_bytes(), env.describe().encode("utf-8"),
+    parts = [str(lean_file).lower().encode("utf-8"), lean_file.read_bytes(), env.describe().encode("utf-8"), library.encode("utf-8"),
              *((BUNDLED_LEAN_DIR / name).read_bytes() for name in EXTRACTOR_SOURCES)]
     manifest = env.root / "lake-manifest.json" if env.root else None
     if manifest is not None:
@@ -363,11 +466,11 @@ def source_read(lean_file: Path, trace: dict) -> str | None:
 
 
 def check(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, should_stop=None,
-          reuse: bool = False) -> tuple[dict, str]:
+          reuse: bool = False, ahead: Ahead | None = None) -> tuple[dict, str]:
     """Lean's record of a file and the text it belongs to. A file that is saved anew while Lean
     reads it is read again."""
     for _ in range(3):
-        trace = extract(lean_file, trace_path, env, should_stop, reuse)
+        trace = extract(lean_file, trace_path, env, should_stop, reuse, ahead)
         text = source_read(lean_file.resolve(), trace)
         if text is not None:
             return trace, text
@@ -376,18 +479,20 @@ def check(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, should_
 
 
 def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, should_stop=None,
-            reuse: bool = False) -> dict:
+            reuse: bool = False, ahead: Ahead | None = None) -> dict:
     """Elaborate `lean_file` with Lean and write its trace to `trace_path`. Raises
     stopping.Stopped, and ends Lean, as soon as `should_stop` says so. With `reuse`, a trace
     already at `trace_path` is returned if nothing it depends on has changed since: loading
-    Mathlib alone takes Lean the better part of a minute."""
+    Mathlib alone takes Lean the better part of a minute. `ahead` may have a Lean waiting that
+    has loaded it already."""
     lean_file = lean_file.resolve()
     trace_path = trace_path.resolve()
     if not lean_file.exists():
         raise _gone(lean_file)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     env = env or resolve_env(lean_file)
-    checked, before = _checked_with(lean_file, env), hashlib.sha256(lean_file.read_bytes()).hexdigest()
+    library = library_mark(env)
+    checked, before = _checked_with(lean_file, env, library), hashlib.sha256(lean_file.read_bytes()).hexdigest()
     if reuse and checked and trace_path.exists():
         try:
             saved = json.loads(trace_path.read_text(encoding="utf-8"))
@@ -407,23 +512,87 @@ def extract(lean_file: Path, trace_path: Path, env: LeanEnv | None = None, shoul
             setup_path = trace_path.with_name(trace_path.name.removesuffix(".trace.json") + ".setup.json")
             safely.write_text(setup_path, setup, last=False)
             command.append(str(setup_path))
-    proc = stopping.run(command, should_stop, cwd=workspace, env=process_env, creationflags=_NO_WINDOW)
+        found = None  # Lake may have to build or fetch something there: let it
+    else:
+        found = _workspace_env(workspace, lake, process_env, should_stop)
+        if found is not None:
+            command, process_env = command[2:], found[0]
+    waiting = None
+    if ahead is not None and env.kind == "mathlib" and found is not None:
+        waiting = ahead.take(_ahead_key(header_of(lean_file), env, exe, found[1], library))
+    if waiting is None or not waiting.read(lean_file, trace_path, should_stop):
+        waiting = None
+        proc = stopping.run(command, should_stop, cwd=workspace, env=process_env, creationflags=_NO_WINDOW)
+        if proc.returncode != 0:
+            if not lean_file.exists():
+                raise _gone(lean_file)
+            raise ExtractError(_broken_off(proc.returncode, proc.stderr.strip() or proc.stdout.strip()))
     if not lean_file.exists():
         raise _gone(lean_file)
-    if proc.returncode != 0:
-        raise ExtractError(f"the extractor failed:\n{proc.stderr.strip() or proc.stdout.strip()}")
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     if trace.get("importError"):
+        unread = _UNREAD.search(trace["importError"])
+        if unread and Path(unread[1]).is_file():
+            raise ExtractError(f"Lean could not load a file that is there: {unread[1]}. {SHORT_OF_MEMORY} If it happens "
+                               "again with memory free, that file may be damaged.")
         raise ExtractError("Lean could not load what this file imports, so nothing in it can be "
                            # Lean goes on with every folder it searched.
                            f"checked:\n{trace['importError'].split(chr(10) + chr(10) + 'No directory')[0]}")
     trace["environment"] = env.describe()
     after = hashlib.sha256(lean_file.read_bytes()).hexdigest()
     trace["sourceHash"] = after if after == before else ""  # "": which of the two Lean saw is not known
-    if checked and checked == _checked_with(lean_file, env):  # not edited while Lean was reading it
+    if waiting is None:
+        library = library_mark(env)  # it was loaded just now, and not before `library` was looked at
+    if checked and checked == _checked_with(lean_file, env, library):  # nothing changed while Lean was reading it
         trace["checkedWith"] = checked
     safely.write_text(trace_path, json.dumps(trace, ensure_ascii=False), last=False)
     return trace
+
+
+SHORT_OF_MEMORY = ("Most likely this computer was short of memory: with Mathlib, Lean needs about 8 GB. Close other "
+                   "programs, or another ProofLens window, and open the file again.")
+_UNREAD = re.compile(r"failed to read file '([^']+)'")
+
+
+def _broken_off(code: int, said: str) -> str:
+    """What to tell the user when Lean ended without having read the file to its end."""
+    if "bad_alloc" in said or "out of memory" in said.lower():
+        return f"Lean ran out of memory, so the file was not checked. {SHORT_OF_MEMORY}"
+    return ("Lean broke off before it had read the whole file, so nothing in it was checked. Open the file again; if it "
+            "happens each time, something in this file is too much for Lean, or memory is short."
+            f"\nLean said: {said or f'nothing (it ended with code {code & 0xFFFFFFFF:#x})'}")
+
+
+def header_of(lean_file: Path) -> str:
+    """The imports of a file, on one line, for a Lean to load ahead. Lean compares them with the
+    file's own before it uses what it loaded, so nothing depends on this being right."""
+    source = lean_file.read_text(encoding="utf-8", errors="replace")
+    kind = "module " if re.search(r"^\s*module\s*$", source, re.M) else ""  # it sees less of what it imports
+    return kind + " ".join(" ".join(m.group(0).split()) for m in _IMPORT_RE.finditer(source))
+
+
+def _ahead_key(header: str, env: LeanEnv, exe: Path, state: str, library: str) -> tuple:
+    return header, env.describe(), str(exe).lower(), hashlib.sha256(exe.read_bytes()).hexdigest(), state, library
+
+
+def _lean_is_here(toolchain: str) -> bool:
+    """Whether this Lean version is on the computer. If it is not, elan downloads it as soon as
+    anything asks for it, which is for a file someone has opened and not for the background."""
+    home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan") / "toolchains"
+    return not home.exists() or (home / toolchain.replace("/", "--").replace(":", "---")).exists()
+
+
+def load_ahead(ahead: Ahead, header: str = "import Mathlib") -> bool:
+    """Have Lean load Mathlib for a file still to come. Whether it is at it."""
+    if not header or not mathlib_ready():
+        return False
+    env = LeanEnv("mathlib", mathlib_dir(), _toolchain_of(mathlib_dir()))
+    if not _lean_is_here(env.toolchain):
+        return False
+    exe, library = build_extractor(env.toolchain), library_mark(env)  # looked at before it is loaded
+    found = _workspace_env(env.root, *_lake_env())
+    return found is not None and ahead.start(_ahead_key(header, env, exe, found[1], library), [str(exe), "--wait"],
+                                             cwd=env.root, env=found[0], creationflags=_NO_WINDOW)
 
 
 # ---------------------------------------------------------------------------

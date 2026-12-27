@@ -9,6 +9,10 @@ if (-not (Test-Path .venv\Scripts\python.exe)) {
 }
 .\.venv\Scripts\python.exe -m pip install --quiet --disable-pip-version-check pywebview pyinstaller
 
+# The Lean reader, compiled here so that it need not be on every computer the app goes to.
+.\.venv\Scripts\python.exe packaging\reader.py
+if ($LASTEXITCODE -ne 0) { throw "Could not compile the Lean reader" }
+
 # PyInstaller's working files go to build-app\ so they stay clear of build\,
 # where the command-line tool writes its pages.
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean `

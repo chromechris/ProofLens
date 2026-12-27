@@ -379,3 +379,30 @@ def test_the_command_line_takes_a_limit_for_all_that_a_run_pays_for(monkeypatch,
     assert run("--backend", "claude") == 1
     with pytest.raises(SystemExit):
         run("--spending-limit", "-3")
+
+
+def test_ollama_on_this_computer_is_not_asked_through_a_proxy(monkeypatch):
+    import http.server
+    import threading
+
+    from prooflens import firstrun
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models": [{"name": "m"}]}')
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("OLLAMA_HOST", f"127.0.0.1:{server.server_address[1]}")
+    try:
+        assert OllamaBackend("m").installed_models() == ["m"] and firstrun.ollama_running()
+    finally:
+        server.shutdown()
+        server.server_close()

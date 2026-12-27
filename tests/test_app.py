@@ -56,7 +56,7 @@ class FakeModel:
 def controller(tmp_path, monkeypatch):
     trace = json.loads((ROOT / "tests/fixtures/Basics.trace.json").read_text(encoding="utf-8"))
 
-    def fake_check(lean_file, trace_path, env=None, should_stop=None, reuse=False):
+    def fake_check(lean_file, trace_path, env=None, should_stop=None, reuse=False, ahead=None):
         trace_path.parent.mkdir(parents=True, exist_ok=True)
         return trace, lean_file.read_text(encoding="utf-8")
 
@@ -155,7 +155,7 @@ def test_stale_explanations_are_not_shown_for_a_changed_proof(controller, monkey
         if tactic["cmd"] == 1:
             for goal in tactic["goalsBefore"]:
                 goal["target"] = goal["target"].replace("0 + n = n", "n + 0 = n")
-    monkeypatch.setattr(app_module, "check", lambda lean_file, trace_path, env=None, should_stop=None, reuse=False: (
+    monkeypatch.setattr(app_module, "check", lambda lean_file, trace_path, env=None, should_stop=None, reuse=False, ahead=None: (
         trace, lean_file.read_text(encoding="utf-8")))
     controller.model = FakeModel(fail=True)
     run(controller)

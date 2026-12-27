@@ -15,7 +15,7 @@ import webbrowser
 from pathlib import Path
 
 from . import stopping
-from .backends import _ollama_host
+from .backends import _ollama_host, ask_ollama
 
 ELAN_SCRIPT = "https://elan.lean-lang.org/elan-init.ps1"  # Lean's own installer for Windows
 OLLAMA_PAGE = "https://ollama.com/download"
@@ -70,7 +70,7 @@ def find_ollama() -> str | None:
 
 def ollama_running(timeout: float = 3) -> bool:
     try:
-        with urllib.request.urlopen(_ollama_host() + "/api/tags", timeout=timeout):
+        with ask_ollama(_ollama_host() + "/api/tags", timeout):
             return True
     except (urllib.error.URLError, OSError):
         return False
@@ -110,7 +110,7 @@ def download_model(model: str, report=lambda line: None, should_stop=lambda: Fal
         _ollama_host() + "/api/pull", data=json.dumps({"model": model, "stream": True}).encode("utf-8"),
         headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=120) as reply:
+        with ask_ollama(request, 120) as reply:
             for raw in reply:
                 if should_stop():
                     raise SetupError("The download was stopped. What was fetched is kept and it goes on from there next time.")

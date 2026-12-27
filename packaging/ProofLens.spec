@@ -8,7 +8,10 @@ datas = [
     (str(package / "viewer.html"), "prooflens"),
     (str(package / "app.html"), "prooflens"),
     (str(package / "vendor"), "prooflens/vendor"),
-    # The extractor ships as Lean source; the app builds it once with the user's Lean.
+    # The extractor ships compiled for the Lean version the app was made with, and as source: for
+    # other versions, or if the compiled one does not run, the app compiles it with the user's Lean.
+    *[(str(root / "lean" / ".lake" / "compiled" / name), "lean/compiled")
+      for name in ("prooflens-extract.exe", "lake-manifest.json", "built-from.txt")],
     *[(str(root / "lean" / name), "lean") for name in ("Main.lean", "lakefile.toml", "lean-toolchain")],
 ]
 

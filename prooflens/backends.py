@@ -110,6 +110,15 @@ def _ollama_host() -> str:
     return host.replace("0.0.0.0", "127.0.0.1").rstrip("/")
 
 
+def ask_ollama(request, timeout: float):
+    """`urlopen`, but an Ollama on this computer is asked directly, also where a proxy is set for
+    the web: a proxy cannot reach it, and "could not reach Ollama" was all the user learned."""
+    address = request if isinstance(request, str) else request.full_url
+    if urllib.parse.urlsplit(address).hostname in ("127.0.0.1", "localhost", "::1"):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 # What the text fields of an answer may hold, in the spelling of JSON: any character, but a
 # backslash only as `\\` (one backslash of LaTeX) or before a quotation mark. JSON also has
 # `\t`, `\n` and the like, and a model held to valid JSON that has written one backslash
@@ -221,7 +230,7 @@ class OllamaBackend:
         req = urllib.request.Request(
             self.host + path, data=data, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with ask_ollama(req, timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")

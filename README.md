@@ -1527,8 +1527,8 @@ It goes into `%LOCALAPPDATA%\ProofLens\mathlib` unless you set
 
 The downloaded Mathlib is release `v4.36.0`, the one built for Lean 4.36.
 A project on another Lean version gets its own build of ProofLens's extractor
-for that version; versions far from 4.36 may fail to build it. This has not
-been tried: only Lean 4.36 is installed where ProofLens was developed.
+for that version; versions far from 4.36 may fail to build it. It was tried
+with Lean 4.37.1, on small files, and with no other.
 
 For a file in a project, ProofLens asks Lake what the file is to be checked
 with (`lake setup-file`, the same question an editor asks) and checks it that
@@ -1594,6 +1594,22 @@ page as it stands: what you have open stays open.
   checked anew when the file, the Lean version, Mathlib or ProofLens's
   extractor changes, on **Explain again**, and always for a file inside a
   Lake project, where another file may have changed.
+- **Mathlib is loaded before you need it.** If Mathlib is there, the app has a
+  Lean load it in the background as soon as it opens, and again after every
+  check, so that the next file is checked at once. It loads what the last
+  file imported; Lean itself compares that with the new file's header, and
+  if they differ, if one of Mathlib's compiled files has changed since, or anything else is not as expected, the file is checked
+  in the ordinary way. A three-line Mathlib proof is then checked in 1.5
+  seconds instead of 33 to 42; a file opened in the first 40 seconds or so
+  still waits for the loading (measured on December 23, 2026, on one
+  computer, twice each, with other programs at work). Each such Lean reads one file and ends. While it waits
+  it holds about 400 MB (Mathlib's own files, which Windows may take back at
+  any time, not counted) and has 8 GB set aside on paper, so it is only
+  begun with 6 GB of memory free and 18 GB still to be promised, and let go
+  when memory runs short, after half an hour without a file, and when the
+  window closes. The records of 24 files, among them 18 from Mathlib and its
+  Archive and four with errors, gaps or a header that cannot be loaded, were
+  compared with those of the version before: the same to the last byte.
 - Every part of a proof stands on the page, one below the other. Only the
   raw tactics with their goals fold away, under **Lean steps**.
 - Under each proof's statement a line says what kind of proof it is, counted
@@ -1636,8 +1652,10 @@ page as it stands: what you have open stays open.
 
 The app does not carry Lean, Ollama or the model inside it: they are large,
 they have their own installers and updates, and the app fetches or points to
-each. It keeps its settings, saved explanations and its own build of the Lean
-extractor in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
+each. Its own Lean extractor comes compiled for Lean 4.36, and is compiled on
+your computer for any other version, or if the one it came with does not run.
+It keeps its settings, saved explanations and the extractor
+in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
 talks only to Lean and to Ollama on this computer, and works offline. The one
 exception is yours to make: with **Summaries: Claude** the proofs whose
 summaries are written go to Anthropic (see [The Claude API](#the-claude-api)).

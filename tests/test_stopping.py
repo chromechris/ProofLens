@@ -87,7 +87,7 @@ def test_both_models_of_a_pair_hear_the_stop(tmp_path):
 def test_stop_while_lean_checks_goes_back_to_the_opening_screen(tmp_path, monkeypatch):
     began = threading.Event()
 
-    def slow_lean(file, out, env=None, should_stop=None, reuse=False):
+    def slow_lean(file, out, env=None, should_stop=None, reuse=False, ahead=None):
         began.set()
         while not should_stop():
             time.sleep(0.02)

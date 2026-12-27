@@ -28,12 +28,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .ahead import Ahead
 from .backends import (DEFAULT_OLLAMA_MODEL, DEFAULT_SPENDING_LIMIT, SUMMARY_COST, SUMMARY_COST_MOST, SUMMARY_MAX_TOKENS,
                        BackendError, Budget, ClaudeBackend, NotReady, OllamaBackend, let_go_of_models)
 from .explain import (AUDIENCES, ExplainError, careful_check, careful_left, explain_document, explainable, missing_parts,
                       OVERVIEW, valid_cached, wants_overview, saved_readings)
-from .extract import (ExtractError, MathlibNeeded, app_data_dir, check, extractor_is_built,
-                      find_lake, mathlib_ready, resolve_env, setup_mathlib)
+from .extract import (ExtractError, MathlibNeeded, app_data_dir, build_extractor, check, extractor_is_built,
+                      find_lake, header_of, load_ahead, mathlib_ready, resolve_env, setup_mathlib)
 from . import __version__, firstrun, safely, stopping
 from .accuracy import careful_note
 from .export import FORMATS, ExportError, default_name, export
@@ -145,6 +146,7 @@ class Controller:
         # The windows that keep their files in the same folder have one Ollama between them.
         self.shares = "ProofLens-" + hashlib.sha256(str(self.data_dir.resolve()).lower().encode("utf-8")).hexdigest()[:16]
         stopping.join(self.shares)
+        self.ahead = Ahead()  # a Lean that has loaded Mathlib before there is a file to check
         self.exported: Path | None = None  # the last document written, which may be shown in its folder
         self.job = {"state": "idle", "file": None, "message": "", "done": 0, "total": 0, "left": None,
                     "version": 0, "generation": 0, "error": None, "summary": None, "proofs": None, "question": None, "waitsFor": False, "local": True,
@@ -489,11 +491,24 @@ class Controller:
         programs may use it, but without our model in its memory."""
         self._stop.set()
         self.stop_setup()
+        self.ahead.let_go(for_good=True)
         end = time.monotonic() + 3  # until the model has been told to stop writing
         while self.job["state"] == "running" and time.monotonic() < end:
             time.sleep(0.05)
         if not stopping.at_work(self.shares):
             let_go_of_models()
+
+    def load_ahead(self) -> None:
+        """Have Lean load Mathlib in the background, as the last file that needed it imports it, so
+        that the next one is checked within seconds. Nothing depends on it: if it cannot be done,
+        that file is checked in the ordinary way, and what is wrong is said then."""
+        def work() -> None:
+            try:
+                load_ahead(self.ahead, self.settings.data.get("imports") or "import Mathlib")
+            except (ExtractError, OSError, ValueError, Stopped):
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _run(self, file: Path, force: bool) -> None:
         key = hashlib.sha1(str(file.resolve()).lower().encode("utf-8")).hexdigest()[:10]
@@ -505,11 +520,16 @@ class Controller:
             env = resolve_env(file)  # raises MathlibNeeded if Mathlib must be downloaded first
             if not extractor_is_built(env.toolchain):
                 self._set(message="Preparing Lean for first use. This can take a minute…")
-            elif env.kind != "core":
+                build_extractor(env.toolchain, self._stop.is_set)
+            if env.kind != "core":
                 self._set(message=f"Checking the proofs with Lean ({env.describe()}). "
                                   "Loading the library can take a minute after the computer starts, "
                                   "less from then on")
-            trace, text = check(file, out / "trace.json", env, self._stop.is_set, reuse=not force)
+            trace, text = check(file, out / "trace.json", env, self._stop.is_set, reuse=not force, ahead=self.ahead)
+            if env.kind == "mathlib":
+                self.settings.data["imports"] = header_of(file)
+                self.settings.save()
+                self.load_ahead()  # for the next file, or for this one once it is edited
             doc = build_document(trace, text)
             todo = explainable(doc)
             self._damaged(out)
@@ -527,6 +547,7 @@ class Controller:
             # Lean had not finished, so there is nothing to show: back to the opening screen.
             self._let_go()
             self._set(state="idle", file=None, message="")
+            self.load_ahead()  # the one that waited may have been ended with it
             return
         except MathlibNeeded as e:
             self._let_go()
@@ -706,6 +727,7 @@ class Controller:
             self._stop.clear()
             self.job.update(state="running", done=0, total=0, left=None, error=None, summary=None,
                             message="Starting the Mathlib download…")
+        self.ahead.let_go()  # a program that has a file open keeps it from being replaced
 
         def work() -> None:
             try:
@@ -1049,6 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
     server = make_server(controller, args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    controller.load_ahead()
     if args.file:
         try:
             controller.start(args.file)

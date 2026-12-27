@@ -404,22 +404,35 @@ def projectOptions (setup : ModuleSetup) : IO Options := do
       opts := opts.set name val
   return opts
 
+/-- What a header imports, for telling whether two of them import the same. -/
+def importsOf (header : HeaderSyntax) : String :=
+  s!"{header.isModule} {repr header.imports}"
+
 /-- `setupFile?`: for a file inside a Lake project, what `lake setup-file` printed for
-it: the module's name, where its imports were built, and the project's options. -/
-unsafe def run (input output : System.FilePath) (setupFile? : Option System.FilePath) : IO Unit := do
-  enableInitializersExecution
-  initSearchPath (← findSysroot)
+it: the module's name, where its imports were built, and the project's options.
+`loaded?`: imports that are loaded already, and the environment they gave. False, with nothing
+written, if the file imports something else. -/
+unsafe def run (input output : System.FilePath) (setupFile? : Option System.FilePath)
+    (loaded? : Option (String × Environment) := none) : IO Bool := do
+  if loaded?.isNone then
+    enableInitializersExecution
+    initSearchPath (← findSysroot)
   let src ← IO.FS.readFile input
   let inputCtx := Parser.mkInputContext src input.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  if let some (imports, _) := loaded? then
+    if importsOf header != imports then return false
   let setup? ← setupFile?.mapM ModuleSetup.load
   -- Elaborate proofs synchronously so every info tree is complete when we read it.
   let sync (opts : Options) : Options := opts.setBool `Elab.async false
   let (env, messages, opts) ← match setup? with
     | none =>
       let opts := sync Options.empty
-      let (env, messages) ← processHeader header opts messages inputCtx
-      pure (env, messages, opts)
+      match loaded? with
+      | some (_, env) => pure (env, messages, opts)
+      | none =>
+        let (env, messages) ← processHeader header opts messages inputCtx
+        pure (env, messages, opts)
     | some setup =>
       setup.dynlibs.forM Lean.loadDynlib
       let header : HeaderSyntax := header
@@ -493,17 +506,47 @@ unsafe def run (input output : System.FilePath) (setupFile? : Option System.File
     ("tactics", Json.arr s.nodes),
     ("consts", consts)]
   IO.FS.writeFile output result.compress
+  return true
+
+/-- One line from standard input, without its end. -/
+def readLine : IO String := do
+  return (((← (← IO.getStdin).getLine).splitOn "\n").headD "").replace "\r" ""
+
+/-- Load a library before there is a file to read. The first line of standard input is the
+header to load; once that is done this prints `ready`, and the next two lines are the file and
+where its trace goes. One file is read, in the environment `run` would have made for it. Lean
+itself says here whether the file imports what was loaded; if not, nothing is written. -/
+unsafe def wait : IO UInt32 := do
+  enableInitializersExecution
+  initSearchPath (← findSysroot)
+  let inputCtx := Parser.mkInputContext ((← readLine) ++ "\n") "<header>"
+  let (header, _, messages) ← Parser.parseHeader inputCtx
+  let (env, messages) ← processHeader header (Options.empty.setBool `Elab.async false) messages inputCtx
+  -- Anything Lean has to say about the imports belongs in the file's own trace.
+  unless messages.toList.isEmpty do return 3
+  let out ← IO.getStdout
+  out.putStrLn "ready"
+  out.flush
+  let input ← readLine
+  let output ← readLine
+  if output.isEmpty then return 3  -- no file came
+  return if ← run input output none (some (importsOf header, env)) then 0 else 3
 
 end ProofLens
 
 unsafe def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--wait"] =>
+    try ProofLens.wait
+    catch e =>
+      IO.eprintln s!"prooflens-extract: {e}"
+      return 1
   | input :: output :: rest =>
     if rest.length > 1 then
       IO.eprintln "usage: prooflens-extract <input.lean> <output.json> [<setup.json>]"
       return 2
     try
-      ProofLens.run input output (rest.head?.map System.FilePath.mk)
+      discard <| ProofLens.run input output (rest.head?.map System.FilePath.mk)
       return 0
     catch e =>
       IO.eprintln s!"prooflens-extract: {e}"
