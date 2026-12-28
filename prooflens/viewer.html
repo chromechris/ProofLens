@@ -104,6 +104,8 @@ body[data-aud="exact"] .sub > h3 .t-exact { display: inline; }
 .seg button.exact { border-left-width: 3px; border-left-style: double; }
 .sent { cursor: pointer; border-radius: 3px; padding: 1px 0; }
 .sent:hover, .sent.pin { background: var(--accent-soft); }
+.sent.goalsaid { display: block; margin: 0 0 6px; }
+.sent.goalsaid:not(:first-child) { margin-top: 6px; }
 .sent.flag { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
 .flagnote { font: 13px/1.45 var(--sans); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
 .none { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
@@ -243,9 +245,10 @@ function trustHtml(aud) {
       'It says what each step did to the goal, not why the author chose it. Click a line to see the step in the Lean source.';
   }
   return FROM_LEAN + (hasAny()
-    ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> the explanations, which restate the <b>Exact</b> reading ' +
+    ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> what is said of the steps, which restates the <b>Exact</b> reading ' +
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
-      'Each sentence was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
+      'What is given and what is to be proved is put into words by fixed rules too. ' +
+      'Each of the model\'s sentences was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
       'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
       summaryNote(aud) +
       '<b>A sentence that passed can still be wrong.</b> ' + esc((DATA.caution || {})[aud] || '') +
@@ -380,7 +383,7 @@ function written(t, a) {
 function carefulCount(t, a) {
   const expl = DATA.explanations[t.id], c = {left: 0, passed: 0, none: 0};
   if (expl) Object.values(expl.subproofs).forEach(s => (s[a] || []).forEach(x => {
-    if (!x.exact) c[!x.careful ? 'left' : x.careful === 'passed' ? 'passed' : 'none']++;
+    if (!x.exact && !x.fixed) c[!x.careful ? 'left' : x.careful === 'passed' ? 'passed' : 'none']++;
   }));
   c.gone = expl ? new Set((expl.findings || []).filter(f => f.audience === a && f.source === 'careful').map(f => f.problem)).size : 0;
   return c;
@@ -409,7 +412,7 @@ function readingText(t, a) {
     const code = x => x.lean ? '`' + x.lean.split('\n')[0] + '` ' : '';
     if (a === 'exact') node.exact.forEach(x => out.push('- ' + code(x) + x.text));
     else if (sp && Array.isArray(sp[a])) {
-      out.push(sp[a].map(x => x.exact ? '[Exact line: ' + code(x) + x.text + ']' : x.text).join(' '));
+      out.push(sp[a].map(x => x.exact ? '[Exact line: ' + code(x) + x.text + '] ' : x.fixed ? x.text + '\n\n' : x.text + ' ').join('').trim());
     } else out.push('(Not written.)');
     out.push('');
     (function kids(n) { n.children.forEach(c => c.isSubproof ? walk(c, false) : kids(c)); })(node);
@@ -629,9 +632,10 @@ function subproofEl(node, expl, isRoot, t) {
         p.appendChild(box);
         return;
       }
-      const span = el('span', 'sent');
+      const span = el('span', s.fixed ? 'sent goalsaid' : 'sent');
       span.innerHTML = proseHtml(s.text);
       span.dataset.steps = steps.join(',');
+      if (s.fixed) span.title = 'What is given and what is to be proved: put into words from Lean\'s record by fixed rules, not by the model.';
       if (findings.length) {
         span.classList.add('flag');
         span.title = findings.map(checkLabel).join('\n');

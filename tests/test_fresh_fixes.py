@@ -116,7 +116,7 @@ def test_sentence_for_too_many_lines_is_asked_for_again_in_pieces(monkeypatch):
     assert "line 2:" in asked[0] and "line 3:" in asked[0] and "line 4:" not in asked[0]
     assert "line 4:" in asked[1] and "line 5:" in asked[1] and "line 3:" not in asked[1]
     goal, one, two = answer["items"]
-    assert goal["exact"] and (one["text"], one["lines"]) == (first["text"], [1, 2])
+    assert goal["fixed"] and (one["text"], one["lines"]) == (first["text"], [1, 2])
     assert (two["text"], two["lines"]) == (second["text"], [3, 4]) and findings == []
 
 

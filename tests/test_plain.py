@@ -143,31 +143,3 @@ def test_an_image_under_a_map():
     assert _image("$(x \\mapsto x + d) '' \\text{Ioi } a$") == "$(x \\mapsto x + d)(\\text{Ioi } a)$"
     assert _image("$(x \\mapsto x + d) '' \\text{Ioi} a$") == "$(x \\mapsto x + d)(\\text{Ioi} a)$"
     assert _image("$f '' s$") == "$f(s)$"
-
-
-@pytest.mark.parametrize("lean, words", [
-    ("Module.FaithfullyFlat R S", "$S$ is faithfully flat over $R$"),
-    ("∀ x ∈ uIoo a b, DifferentiableAt ℝ f x", "$f$ is differentiable at $x$ for every $x$ between $a$ and $b$"),
-    ("∀ x ∈ Ioo a b, f' x ≤ 0", "$f'(x) \\le 0$ for every $x \\in (a, b)$"),
-    ("(i : I) → Abelian (D i)", "$D(i)$ is abelian for every $i \\in I$"),
-    ("CharP (R ⧸ I) p", "$R / I$ has characteristic $p$"),
-    ("ξ a ⟂ₘ η a", "$\\xi(a)$ and $\\eta(a)$ are mutually singular"),
-    ("∀ (j j' : J) (φ : j ⟶ j'), Mono (Y.map φ)", ""), ("Fact κ.IsRegular", ""), ("Module.Finite R (f (g x))", "")])
-def test_conditions_in_words(lean, words):
-    assert signs.in_words(lean) == words
-
-
-def test_a_condition_already_told_is_not_added():
-    line = "Given `inst' : Module.FaithfullyFlat R S`, `h : ∀ x ∈ Ioo a b, HasDerivAt f (f' x) x`. To prove: `I.FG`."
-    facts = {"inst'", "h"}
-    said = "Let $S$ be a faithfully flat $R$-algebra and let $f$ have a derivative on $(a, b)$."
-    assert names.unsaid(said, line, facts) == []
-    assert len(names.unsaid("Let $S$ be an $R$-algebra and $f$ a function.", line, facts)) == 2
-    two = line.replace("To prove", "`inst'' : Module.FaithfullyFlat S T`. To prove")
-    assert "Module.FaithfullyFlat R S" in names.unsaid(said, two, facts)
-
-
-def test_a_raised_one_is_no_variable():
-    line = "Given `a b : α`, `h : a⁻¹⁻¹ = b`. To prove: `b = a⁻¹⁻¹`."
-    assert names.unsaid("Let $(a^{-1})^{-1} = b$.", line, {"h"}) == []
-    assert names.unsaid("Let $b$ be given.", line, {"h"}) == ["a⁻¹⁻¹ = b"]

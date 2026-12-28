@@ -60,7 +60,9 @@ def test_a_sentence_turned_down_gives_way_to_lean_s_line(controller):  # noqa: F
     assert (told["checked"], told["turnedDown"], told["noAnswer"], told["left"], told["error"]) == (n, 1, 1, 0, None)
     after = items(controller, tid)
     assert [i["lines"] for i in after] == [i["lines"] for i in before]  # every line is still there, in its place
-    sentences = [k for k, i in enumerate(before) if not i.get("exact")]
+    # What fixed code says is not the model's, and the model is not asked about it.
+    assert any(i.get("fixed") for i in before) and not any("careful" in i for i in after if i.get("fixed"))
+    sentences = [k for k, i in enumerate(before) if not i.get("exact") and not i.get("fixed")]
     gone = after[sentences[1]]
     assert gone["exact"] and gone["text"] != "It remains to check this."
     assert after[sentences[0]]["careful"] == "passed" and after[sentences[2]]["careful"] == "no answer"
@@ -144,7 +146,7 @@ def test_a_check_that_breaks_off_says_so_and_keeps_the_page(controller):  # noqa
     tid, n = longest(controller)
     job = check(controller, tid, Reasoner(breaks=2))
     assert job["state"] == "done" and "broke off" in job["careful"]["error"] and job["careful"]["checked"] == 1
-    assert len([i for i in items(controller, tid) if not i.get("exact")]) == n
+    assert len([i for i in items(controller, tid) if not i.get("exact") and not i.get("fixed")]) == n
 
 
 def test_writing_anew_asks_for_a_new_check(controller):  # noqa: F811

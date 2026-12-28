@@ -131,15 +131,16 @@ def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     controller.model = FakeModel(cut_off="and_swap")
     job = run(controller)
     assert job["state"] == "done" and job["done"] == 6
-    # The 5 lines of and_swap (its goal and four steps), each shown exactly; the other
-    # proofs are untouched.
-    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 5, "skipped": 0, "unproved": 0}
+    # The 4 steps of and_swap, each shown exactly; its goal is said by fixed code as ever, and
+    # the other proofs are untouched.
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 4, "skipped": 0, "unproved": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
         safely.read_bytes(controller.page).decode("utf-8"), re.S).group(1))
     assert data["failed"] == {}
     swap = data["explanations"]["t1"]
-    assert all(it["exact"] for it in swap["subproofs"]["t1"]["mathematician"])
+    goal, *steps = swap["subproofs"]["t1"]["mathematician"]
+    assert goal["fixed"] and len(steps) == 4 and all(it["exact"] for it in steps)
     assert "no usable answer" in swap["findings"][0]["problem"]
     assert not any(e["findings"] for tid, e in data["explanations"].items() if tid != "t1")
 

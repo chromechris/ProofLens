@@ -55,11 +55,3 @@ def test_french_intervals_have_matching_brackets():
     for formula in (r"$]a, \infty[$", r"$[a, \infty[$", r"$]-\infty, b]$", r"$]-\infty, b[$", r"$x \in [a, b] \cup [c, \infty[$"):
         assert signs.unclosed(formula) == ""
     assert signs.unclosed(r"$f([a, \infty)$") and signs.unclosed("$[a, b$")
-
-
-def test_structures_a_claim_needs_are_added():
-    line = ("Given `R : Type`, `C : Type u`, `inst✝² : Category.{v, u} C`, `inst✝¹ : Preadditive C`, `inst' : Linear R C`, "
-            "`M : Type w`, `inst : L.Structure M`. To prove: `r • f = f`.")
-    assert names.unsaid_structures("Let $C$ be a category and $M$ a type.", line) == ["Preadditive C", "Linear R C", "L.Structure M"]
-    assert names.unsaid_structures("Let $C$ be an additive, $R$-linear category and $M$ an $L$-structure.", line) == []
-    assert names.unsaid_structures("Given `inst✝¹ : Preadditive C`, `inst' : Linear R C`, `inst : L.Structure M`", line) == []

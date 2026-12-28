@@ -54,7 +54,7 @@ AUTO_LIMIT = 8
 # over 49 proofs. Only the first estimate uses it: after that a run goes by its own pace.
 SECONDS_PER_PART = 25
 # Seconds the default local model reasons about one sentence in the careful check, measured over 901.
-SECONDS_PER_CAREFUL = 27
+SECONDS_PER_CAREFUL = 30
 READER_NAMES = {"mathematician": "Mathematician", "lean_learner": "Learning Lean",
                 "undergraduate": "Undergraduate"}
 

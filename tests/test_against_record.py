@@ -7,7 +7,7 @@ import pytest
 from handmade import composition_doc, primed_dagger_doc
 
 from prooflens import compose, names
-from prooflens.explain import (_settled, _with_conditions, brought_up_to_date, explain_subproof,
+from prooflens.explain import (_settled, brought_up_to_date, explain_subproof,
                                sentence_problems, sheet)
 
 LIFT = "Proves `lift m x ≫ γ = f ∧ x = g ↔ x = g ∧ lift m x ≫ γ = f` outright."
@@ -142,21 +142,6 @@ def test_where_a_map_goes_is_taken_from_the_line():
         assert names.misread(right, line, line) == ""
 
 
-# --- hypotheses left out -------------------------------------------------------------------------
-
-STATES = ("Given `μ : Measure α`, `inst' : IsProbabilityMeasure μ`, `inst✝ : TrivialStar R`, "
-          "`hf : ContinuousOn f (s ∩ closure {a | p a})`, `h0 : 0 < c`. To prove: `P μ`.")
-FACTS = {"inst'", "inst✝", "hf", "h0"}
-
-
-def test_conditions_a_sentence_leaves_out_are_found():
-    said = r"Let $\mu$ be a measure and $f$ continuous on the part of $s$ where $p$ holds. We prove $P(\mu)$."
-    assert names.unsaid(said, STATES, FACTS) == [
-        "IsProbabilityMeasure μ", "TrivialStar R", "ContinuousOn f (s ∩ closure {a | p a})", "0 < c"]
-    assert names.unsaid(r"Let $\mu$ be a probability measure, let the star operation of $R$ be trivial, let $f$ be "
-                        r"continuous on $s$ within the closure of $\{a \mid p(a)\}$, and let $0 < c$.", STATES, FACTS) == []
-
-
 # --- all of it in the program --------------------------------------------------------------------
 
 class Model:
@@ -179,17 +164,13 @@ def test_a_reading_is_put_right_and_completed_as_it_is_written():
         {"lines": [1], "text": r"Let $f, g, u, v, w$ be maps in a category with $f \circ g = u \circ v$. "
                                r"We prove $f \circ g \circ w = u \circ v \circ w$."},
         {"lines": [2], "text": r"This follows by routine simplification from $f \circ g = u \circ v$."}]}
-    reading, findings = explain_subproof(Model(answer, OK, OK), thm, thm.root, "mathematician", doc.consts)
+    reading, findings = explain_subproof(Model(answer, OK), thm, thm.root, "mathematician", doc.consts)
     first, second = reading["items"]
-    assert first["text"] == (r"Let $f, g, u, v, w$ be maps in a category with $g \circ f = v \circ u$. "
-                             r"We prove $w \circ g \circ f = w \circ v \circ u$. Also assumed: $C$ has pushouts.")
+    assert first["text"] == (r"What is given: $C$ is a category; $C$ has pushouts; $f : X \to Y$, $g : Y \to Z$, $u : X \to W$, "
+                             r"$v : W \to Z$ and $w : Z \to T$ are morphisms; and $g \circ f = v \circ u$. "
+                             r"To prove: $w \circ g \circ f = w \circ v \circ u$.")
     assert second["text"].endswith(r"from $g \circ f = v \circ u$.")
     assert not findings
-
-    # Said in the sentence, the condition is not added; and only the theorem's own line gets one.
-    sh = sheet(thm, thm.root, doc.consts)
-    assert _with_conditions(sh, [1], "Let $C$ be a category with pushouts and $f$, $g$, $u$, $v$ maps.").endswith("maps.")
-    assert _with_conditions(sh, [2], "This is routine.") == "This is routine."
 
 
 def test_a_saved_sentence_that_the_record_contradicts_gives_way_to_lean_s_line():

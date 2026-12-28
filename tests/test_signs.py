@@ -115,44 +115,6 @@ def test_over_is_left_alone_where_lean_does_not_contradict_it(said, record):
     assert fixed(said, record) == said
 
 
-@pytest.mark.parametrize("condition, words", [
-    ("FiniteDimensional ℝ E", r"$E$ is finite-dimensional over $\mathbb{R}$"),
-    ("CompactSpace A", "$A$ is compact"),
-    ("RingHomSurjective τ₁₂", r"$\tau_{12}$ is surjective"),
-    ("Function.Bijective ⇑(ConcreteCategory.hom f)", "$f$ is bijective"),
-    ("ContinuousOn f (Icc a b)", "$f$ is continuous on $[a, b]$"),
-    ("T.EssSurj", "the functor $T$ is essentially surjective"),
-    ("CompactSpace (A × B)", ""), ("HasEnoughRootsOfUnity M n", ""), ("Finite G H", ""),  # Lean's words then
-])
-def test_a_condition_in_ordinary_words(condition, words):
-    assert signs.in_words(condition) == words
-
-
-def test_a_group_told_as_less_than_a_group_is_noticed():
-    line = "Given `inst✝¹ : CommGroup α`, `inst✝ : Preorder α`, `s : Set α`. To prove: `IsOpen s`."
-    assert names.unsaid_structures(r"Let $\alpha$ be an ordered monoid.", line) == ["CommGroup α"]
-    assert names.unsaid_structures(r"Let $\alpha$ be an ordered commutative group.", line) == []
-    assert names.unsaid_structures("Let $s$ be open.", line) == []  # says nothing of α
-
-
 def test_brackets_that_do_not_match_are_reported():
     assert "do not match" in signs.unclosed(r"so $f(g(x) = 1$")
     assert signs.unclosed(r"$x \in [0, 1)$ and $\left( a \right]$ and `f (x`") == ""
-
-
-DUAL = ("Given `A : Type u_1`, `G : Type u_2`, `inst✝³ : Monoid A`, `inst✝² : Group G`, `inst✝¹ : IsTopologicalGroup G`, "
-        "`inst' : CompactSpace A`. To prove: `DiscreteTopology (PontryaginDual A)`.")
-MAP = ("Given `A : Type u_1`, `G : Type u_2`, `inst✝ : IsTopologicalGroup G`, `f : A → G`, `hf : Continuous f`, `x : ℝ`, "
-       "`hx : x ∈ Icc 0 1`. To prove: `P f x`.")
-
-
-@pytest.mark.parametrize("said, line, facts, missing", [
-    # G is a variable of the section, with no part in this theorem; and "compact" is there.
-    ("Let $A$ be a compact monoid.", DUAL, {"inst✝¹", "inst'"}, []),
-    ("Let $A$ be a monoid.", DUAL, {"inst✝¹", "inst'"}, ["CompactSpace A"]),
-    ("Let $A$ be a compact monoid and $G$ a group.", DUAL, {"inst✝¹", "inst'"}, ["IsTopologicalGroup G"]),  # spoken of
-    (r"Let $f$ be continuous and $x \in [0, 1]$.", MAP, {"inst✝", "hf", "hx"}, ["IsTopologicalGroup G"]),   # f goes into G
-    (r"Let $f$ be continuous and $x \in (0, 1]$.", MAP, {"hf", "hx"}, ["x ∈ Icc 0 1"]),
-])
-def test_only_conditions_that_matter_and_are_not_said_are_added(said, line, facts, missing):
-    assert names.unsaid(said, line, facts) == missing

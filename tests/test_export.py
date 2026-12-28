@@ -60,7 +60,7 @@ def test_a_document_names_who_wrote_a_summary_and_how_far_to_trust_it():
     assert "one summary sentence in 10" in made and "392" not in made
     saved["theorems"][thm.id]["overview"]["by"] = {"mathematician": {"name": "claude-opus-5-5 (Claude API)"}}
     data = export.collect(doc, saved, "mathematician")
-    assert "in 10" not in data["made"] and "by claude-opus-5-5 (Claude API) instead: in an audit none" in data["made"]
+    assert "summary sentence in 10" not in data["made"] and "by claude-opus-5-5 (Claude API) instead: in an audit none" in data["made"]
     assert "**In short (by claude-opus-5-5 (Claude API)).** Two cases" in export.to_markdown(data)
     assert "(by claude-opus-5-5 (Claude API))" in export.to_latex(data)
 
@@ -207,9 +207,26 @@ def test_the_measured_error_rate_is_stated_for_the_reading_and_the_model_that_wr
     saved["model"] = "gemma4:12b (local, via Ollama)"
     made = export.collect(doc, saved, "mathematician")["made"]
     wrong, of = WRONG["mathematician"]
-    assert f"one sentence in {round(of / wrong)} of this reading was wrong ({wrong} of {of})" in made
+    assert f"one sentence in {round(of / wrong)} that the model wrote about the steps for this reading was wrong ({wrong} of {of})" in made
+    assert "What is given and what is to be proved is put into words by fixed rules" in made
     assert "category theory" in made and "AI models" in made
     # Another model's sentences were not part of that check, and the Exact reading has none.
     assert "has not been measured" in caution("undergraduate", "claude-opus-5-5 (Claude API)")
     assert caution("exact", "gemma4:12b (local, via Ollama)") == ""
     assert "one sentence in" not in export.collect(doc, None, "exact")["made"]
+
+
+def test_what_fixed_rules_say_of_the_goal_stands_in_a_paragraph_of_its_own():
+    doc = load()
+    thm = doc.theorems[1]  # and_swap
+    items = [{"text": "What is given: $p$ and $q$ are statements. To prove: $p \\land q \\to q \\land p$.", "steps": ["t1"],
+              "lines": [0], "fixed": True},
+             {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
+             {"text": "Both halves hold.", "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]}]
+    saved = {"model": "gemma4:12b (local, via Ollama)", "theorems": {thm.id: {
+        "findings": [], "subproofs": {"t1": {"title": "Swap", "mathematician": items}}}}}
+    data = export.collect(doc, saved, "mathematician")
+    assert "\n\nWhat is given: $p$ and $q$ are statements. To prove: $p \\land q \\to q \\land p$.\n\nAssume $p \\land q$. Both halves hold.\n" \
+        in export.to_markdown(data)
+    assert "\n\nAssume $p \\land q$. Both halves hold." in export.to_latex(data)
+    assert ".</p>" in export.to_html(data).split("What is given")[1].split("Assume")[0]

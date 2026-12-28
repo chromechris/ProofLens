@@ -82,23 +82,6 @@ def wrong_newcomer(text: str, quoted: str) -> str:
     return ""
 
 
-# --- hypotheses left out ----------------------------------------------------------------------
-
-_NOT_TELLING = {"is", "has", "of", "on", "at", "in", "for", "to", "and", "or", "fact", "mk", "coe", "fun", "with", "within",
-                "val", "set", "type", "sort", "prop"}
-
-
-def _stems(formula: str) -> set[str]:
-    """What a fact speaks of: the beginnings of the words in the names it uses."""
-    words = set()
-    for name in re.findall(r"[^\W\d_]{3,}", formula):
-        for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[α-ω]+", name):
-            if len(w) > 2 and w.lower() not in _NOT_TELLING:
-                words.add(w.lower()[:5])
-    # "Compact" says all that `CompactSpace A` does.
-    return words - {"space"} or words
-
-
 def given(line: str) -> list[tuple[str, str]]:
     """(name, what it says) of everything a line that states a goal gives."""
     found = []
@@ -107,110 +90,6 @@ def given(line: str) -> list[tuple[str, str]]:
         if colon:
             found.append((name, says))
     return found
-
-
-def _idle(line: str) -> set[str]:
-    """The objects a line gives that have no part in its goal, not even through another object
-    or a hypothesis: the variables of a section, which Lean lists whether they are used or not."""
-    things = given(line)
-    objects = {n for name, says in things if not name.startswith("inst") for n in name.split()}
-    speaks = [(set(name.split()) & objects, set(re.findall(r"(?<![\w.])[^\W\d]\w*'*", says)) & objects) for name, says in things]
-    used = set(re.findall(r"(?<![\w.])[^\W\d]\w*'*", line.rpartition("To prove:")[2])) & objects
-    while True:
-        more = set().union(*(own | of for own, of in speaks if (own | of) & used)) - used
-        if not more:
-            return objects - used
-        used |= more
-
-
-_INTERVAL = {"Icc": "[]", "Ico": "[)", "Ioc": "(]", "Ioo": "()"}
-
-
-def _said_in_brackets(says: str, text: str) -> bool:
-    """`x ∈ Icc 0 1`, where the sentence has x \\in [0, 1]."""
-    m = re.fullmatch(r"(\w+) ∈ (?:Set\.)?(I[co][co]) (\w+) (\w+)", says)
-    return bool(m) and f"{m[1]}\\in{_INTERVAL[m[2]][0]}{m[3]},{m[4]}{_INTERVAL[m[2]][1]}" in "".join(text.split())
-
-
-# Conditions that are told in words which share nothing with the name Lean has for them.
-_TOLD = {"Module.FaithfullyFlat": "faithfully flat", "HasPullbacks": "has (?:all )?pullbacks", "HasPushouts": "has (?:all )?pushouts",
-         "Preadditive": "preadditive", "IsKilling": "killing form is non-?degenerate"}
-
-
-def told(says: str, line: str, text: str) -> bool:
-    """Whether the sentence has the condition in other words. Only where the line has no second
-    condition of the kind, of which the words could speak instead."""
-    low = text.lower()
-    if says.endswith(".FG"):
-        return len(re.findall("finitely generated", low)) >= line.count(".FG")
-    if re.fullmatch(r"eval \w+ \(derivative \w+\) = 0", says):
-        return "root of the derivative" in low
-    head = says.split()[0].removeprefix("Limits.").removeprefix("CategoryTheory.")
-    if head in _TOLD:
-        return bool(re.search(_TOLD[head], low)) and len(re.findall(r"\b" + re.escape(head) + r"\b", line)) == 1
-    ends = re.search(r"\bI([co])([co]) (\w+) (\w+)\)?", says)
-    if ends and (says.startswith("∀ ") or says.startswith("ContinuousOn ") and line.count("Continuous") == 1):
-        # `x ∈ Ioo a b` said as x \in (a, b): then only the rest has to be spoken of.
-        left, right = _INTERVAL["I" + ends[1] + ends[2]]
-        close = "".join(text.split())
-        rest = says[ends.end():] if says.startswith("∀ ") else says[:ends.start()]
-        value = re.fullmatch(r", (\w+'*) (\w+) (≤|<) 0", rest)
-        if value:  # f' x ≤ 0
-            return f"{left}{ends[3]},{ends[4]}{right}" in close and f"{value[1]}({value[2]}){chr(92) + 'le' if value[3] == '≤' else '<'}0" in close
-        return f"{left}{ends[3]},{ends[4]}{right}" in close and bool(_stems(rest)) \
-            and all(s in re.sub(r"[^a-z]", "", low) for s in _stems(rest))
-    return False
-
-
-def unsaid(text: str, line: str, facts: set[str]) -> list[str]:
-    """The conditions of a line that states a goal which the sentence for it does not speak
-    of. `facts`: the names that stand for conditions and not for objects. Left out as well:
-    what Lean assumes of an object that neither the goal nor the sentence speaks of."""
-    idle = {x for x in _idle(line) if not re.search(_spelled(x) + r"(?![A-Za-z'])", " ".join(_FORMULA.findall(text)))} \
-        if "To prove:" in line else set()
-    words = re.sub(r"[^a-zα-ω]", " ", text.lower())
-    joined = words.replace(" ", "")
-    missing = []
-    for name, says in given(line):
-        if name not in facts or says in text or _said_in_brackets(says, text) or told(says, line, text):
-            continue
-        if name.startswith("inst") and idle & set(re.findall(r"(?<![\w.])[^\W\d]\w*'*", says)):
-            continue
-        stems = _stems(says)
-        if any(s not in joined for s in stems):
-            missing.append(says)
-        elif not stems:
-            # Only signs and one-letter names: some formula has to speak of the same things.
-            letters = {x for x in re.findall(r"(?<![\w.])[^\W\d_]'*(?![\w'])", says) if x[0].isalpha()}  # not ¹
-            maths = re.sub(r"\\([A-Za-z]+)", lambda m: _GREEK.get(m[1], " "), " ".join(_FORMULA.findall(text)))
-            if any(not re.search(r"(?<![^\W\d_])" + re.escape(x) + r"(?![^\W\d_'])", maths) for x in letters):
-                missing.append(says)
-    return missing
-
-
-_STRUCTURE_WORDS = {"Group": "group", "Ring": "ring|domain|field|algebra", "Field": "field", "Order": "order|poset|lattice"}
-
-
-# Without these the claim about the object makes no sense, or is false: how Lean writes them, and
-# the words by which a sentence says so.
-_NEEDED = [(re.compile(r"(?:\(\w+ : [^()]+\) → )?Abelian (?:\w+|\(.*\))"), "abelian"),
-           (re.compile(r"(?:\(\w+ : [^()]+\) → )?Preadditive (?:\w+|\(.*\))"), "additive|abelian"),
-           (re.compile(r"(?:Category)?Linear \w+ (?:\w+|\(.*\))"), "linear"),
-           (re.compile(r"LieAlgebra \w+ \w+"), "lie algebra"), (re.compile(r"\w+\.Structure \w+"), "structure")]
-
-
-def unsaid_structures(text: str, line: str) -> list[str]:
-    """The groups, rings, fields and orders of a line that states a goal of which the sentence
-    says nothing, though it speaks of the thing itself: "an ordered monoid" for an ordered group."""
-    low, missing = text.lower(), []
-    for name, says in given(line):
-        m = re.fullmatch(r"(?:Comm|Division|Linear|Partial|Pre)?(Group|Ring|Field|[Oo]rder) (\w+)", says)
-        if m and name.startswith("inst") and not re.search(_STRUCTURE_WORDS[m[1].capitalize()], low) \
-                and re.search(_spelled(m[2]) + r"(?![A-Za-z'])", " ".join(_FORMULA.findall(text))):
-            missing.append(says)
-        elif name.startswith("inst") and says not in text and any(lean.fullmatch(says) and not re.search(words, low) for lean, words in _NEEDED):
-            missing.append(says)
-    return missing
 
 
 # --- objects misread --------------------------------------------------------------------------

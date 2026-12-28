@@ -88,13 +88,13 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
             is_root = sub is thm.root
             plain = "Proof" if is_root else (sub.label or "part of the proof")
             if reader == "exact":
-                items = [{"text": line["text"], "lean": line["lean"], "exact": True, "depth": line["depth"]}
+                items = [{"text": line["text"], "lean": line["lean"], "exact": True, "fixed": False, "depth": line["depth"]}
                          for line in sub.exact(None if is_root else base)]
                 title = plain
             else:
                 part = entry["subproofs"][sub.id]
                 items = [{"text": item["text"], "lean": item.get("lean", ""), "exact": bool(item.get("exact")),
-                          "depth": 0} for item in part[reader]]
+                          "fixed": bool(item.get("fixed")), "depth": 0} for item in part[reader]]
                 title = part.get("title") or plain
             parts.append({"title": title[:1].upper() + title[1:], "depth": depths.get(sub.id, 0),
                           "head": "" if is_root else sub.head.splitlines()[0], "items": items})
@@ -117,9 +117,10 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
         made = ("Exact reading. Every line was assembled by fixed rules from the goals Lean records before "
                 "and after each step of the proof. No AI model wrote or reworded any of it.")
     else:
-        made = (f"{READER_NAMES[reader]} reading, written by an AI model ({model or 'unknown'}) as a restatement "
-                "of the Exact reading, which is assembled by fixed rules from the goals Lean records before and "
-                "after each step. Every sentence was checked against the lines it restates, by fixed rules and "
+        made = (f"{READER_NAMES[reader]} reading. What is given and what is to be proved is put into words by fixed "
+                f"rules, from Lean's record. What is said of the steps was written by an AI model ({model or 'unknown'}) "
+                "as a restatement of the Exact reading, which is assembled by fixed rules from the goals Lean records "
+                "before and after each step. Every sentence of the model was checked against the lines it restates, by fixed rules and "
                 "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
                 "marked as Lean's record. "
                 + _summary_note([p for p in proofs if p["overview"]])
@@ -153,6 +154,19 @@ def _summary_note(proofs: list[dict]) -> str:
                               "were Claude models too)" if any(o.startswith("claude-opus-5-5 ") for o in others) else "")
                  + ". ")
     return note
+
+
+def _paragraphs(items: list[dict]) -> list[list[dict]]:
+    """The items of a part as they stand on the page: what fixed code says of a goal and a line of
+    Lean's record each by itself, the model's sentences between them run together."""
+    out: list[list[dict]] = []
+    for item in items:
+        alone = item["exact"] or item["fixed"]
+        if alone or not out or out[-1][0]["exact"] or out[-1][0]["fixed"]:
+            out.append([item])
+        else:
+            out[-1].append(item)
+    return out
 
 
 def _shape_text(shape: dict | None) -> str:
@@ -197,18 +211,13 @@ def to_markdown(data: dict) -> str:
                     out.append("  " * item["depth"] + f"- {step}{item['text']}")
                 out.append("")
                 continue
-            prose: list[str] = []
-            for item in part["items"]:
+            for together in _paragraphs(part["items"]):
+                item = together[0]
                 if not item["exact"]:
-                    prose.append(item["text"])
+                    out += [" ".join(each["text"] for each in together), ""]
                     continue
-                if prose:
-                    out += [" ".join(prose), ""]
-                    prose = []
                 step = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else ""
                 out += [f"> **Lean's record:** {step}{item['text']}", ""]
-            if prose:
-                out += [" ".join(prose), ""]
         shape = _shape_text(proof["shape"])
         if shape:
             out += [f"*Size of the proof: {shape}*", ""]
@@ -361,18 +370,13 @@ def to_latex(data: dict) -> str:
                     out.append(f"\\item {indent}{step}{_tex_prose(item['text'], math=False)}")
                 out += ["\\end{itemize}", ""]
                 continue
-            prose: list[str] = []
-            for item in part["items"]:
+            for together in _paragraphs(part["items"]):
+                item = together[0]
                 if not item["exact"]:
-                    prose.append(_tex_prose(item["text"]))
+                    out += [" ".join(_tex_prose(each["text"]) for each in together), ""]
                     continue
-                if prose:
-                    out += [" ".join(prose), ""]
-                    prose = []
                 step = _tex_code(item["lean"].splitlines()[0]) + "\\quad " if item["lean"] else ""
                 out += [f"\\begin{{leanrecord}}{step}{_tex_prose(item['text'], math=False)}\\end{{leanrecord}}", ""]
-            if prose:
-                out += [" ".join(prose), ""]
         shape = _shape_text(proof["shape"])
         if shape:
             out += [f"\\noindent\\emph{{Size of the proof: {_tex_prose(shape, math=False)}}}", ""]
@@ -466,18 +470,13 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
                     out.append(f'<li style="margin-left:{item["depth"] * 1.4}rem">{step}{_h(item["text"])}</li>')
                 out.append("</ul>")
                 continue
-            prose: list[str] = []
-            for item in part["items"]:
+            for together in _paragraphs(part["items"]):
+                item = together[0]
                 if not item["exact"]:
-                    prose.append(_h(item["text"]))
+                    out.append("<p>" + " ".join(_h(each["text"]) for each in together) + "</p>")
                     continue
-                if prose:
-                    out.append("<p>" + " ".join(prose) + "</p>")
-                    prose = []
                 step = f"<code>{html.escape(item['lean'].splitlines()[0])}</code> " if item["lean"] else ""
                 out.append(f'<div class="record nomath"><b>Lean\'s record</b>{step}{_h(item["text"])}</div>')
-            if prose:
-                out.append("<p>" + " ".join(prose) + "</p>")
         shape = _shape_text(proof["shape"])
         if shape:
             out.append(f'<p class="size nomath">Size of the proof: {_h(shape)}</p>')

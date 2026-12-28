@@ -30,8 +30,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
-from . import compose, facts, names, plain, safely, signs
-from .model import Document, Node, Theorem, _goal_line, _one_line, quoted_traps
+from . import compose, facts, names, openings, plain, safely, signs
+from .model import Document, Node, Theorem, _goal_line, _one_line, _shown, quoted_traps
 from .stopping import Stopped
 
 PROMPT_VERSION = "17"
@@ -496,8 +496,9 @@ class Sheet:
     plain: object = None  # Lean's text put as the sheet shows it (n' for n✝)
     # For a labelled goal (by Lean's id for it): the step that made it, and the note saying so.
     origin: dict = None
-    conditions: set[str] = frozenset()  # what the theorem assumes: the names, as shown, of its hypotheses
-    states_all: bool = False  # whether the line that states this part's goal names everything it assumes
+    stated: set[str] = frozenset()  # "name : statement", as shown, of every fact known in this part
+    around: set[str] = frozenset()  # every name, as shown, of a variable or a fact in this part
+    things: set[str] = frozenset()  # those of them that are the name of a variable somewhere in it
 
     def known(self, numbers: list[int]) -> str:
         """What Lean records as known, and as still to prove, where the first step among these
@@ -697,13 +698,16 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
                 name = h["name"].translate(_SUB_SUPER)  # h₁ is written h_1 or h1 in LaTeX
                 (facts if h.get("isProp") else objects).add(name)
     origin = {gid: (step, plain(note)) for gid, (step, note) in origin.items()}
-    # A part that starts from nothing stated before: the theorem, or a tactic block inside a term.
-    conditions, own = set(), sub.opening_goal() if base is None else None
-    if own is not None:
-        conditions = {plain(h["name"]) for h in own["hyps"] if h.get("isProp")
-                      and (sub is thm.root or h["name"].startswith("inst"))}
+    stated, around, things = set(), set(), set()
+    for h in (h for g in part_goals for h in g["hyps"]):
+        name = plain(_shown(h["name"]))
+        around.add(name)
+        if h.get("isProp"):
+            stated.add(f"{name} : {plain(_one_line(h['type']))}")
+        else:
+            things.add(name)
     return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin,
-                 conditions, own is not None)
+                 stated, around, things)
 
 
 # ---------------------------------------------------------------------------
@@ -1205,28 +1209,7 @@ def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
                         facts.problem(text, quoted + " " + sh.known(lines), sh.text + " " + sh.known(lines))) if p]
 
 
-_ALSO = " Also assumed"
-_GIVES = re.compile(r"(?:The goal Lean labels `[^`]*`\. )?Given ")  # a line that states a goal
-
-
-def _with_conditions(sh: Sheet, lines: list[int], text: str, audience: str = "lean_learner") -> str:
-    """The sentence that states the theorem, with the conditions it does not speak of added: in
-    ordinary words where there are some, else as Lean has them. Without `TrivialStar R` or
-    `IsProbabilityMeasure μ` it states something else."""
-    text = text.split(_ALSO)[0]
-    missing = [c for n in lines if sh.conditions and not sh.lines[n - 1]["lean"]
-               and _GIVES.match(sh.shown[n - 1]) for c in names.unsaid(text, sh.shown[n - 1], sh.conditions)]
-    missing += [c for n in lines if sh.states_all and _GIVES.match(sh.shown[n - 1])
-                for c in names.unsaid_structures(text, sh.shown[n - 1])]
-    missing = list(dict.fromkeys(missing))
-    said = {c: signs.in_words(c) for c in missing} if audience != "lean_learner" else {}
-    words = [said[c] for c in missing if said.get(c)]
-    lean = ", ".join(f"`{c}`" for c in missing if not said.get(c))
-    if words:
-        return text + _ALSO + ": " + ", ".join(words) + ("; in Lean's words: " + lean if lean else "") + "."
-    return text + (_ALSO + ", in Lean's words: " + lean + "." if lean else "")
-
-
+_ALSO = " Also assumed"  # what earlier versions added to a sentence that left a condition out
 def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) -> list[str]:
     """What fixed rules find wrong with one sentence, given the lines it restates.
     `item` is {"lines": [numbers from 1], "text"}. `many`: the sentence is one of an
@@ -1647,7 +1630,7 @@ def rule_findings(sh: Sheet, audience: str, items: list[dict]) -> list[dict]:
     if items and missed:
         findings.append({"item": 0, "problem": "No item restates " + "; ".join(
             f"line {n} [step: {sh.lines[n - 1]['lean']}]" for n in missed)})
-    if not items:
+    if not items and sh.step_lines():
         findings.append({"item": 0, "problem": "The explanation is empty."})
     return sorted(findings, key=lambda f: f["item"] or len(items) + 1)
 
@@ -1916,16 +1899,46 @@ def _exact_item(sh: Sheet, number: int) -> dict:
             "lines": [number - 1], "exact": True}
 
 
+def _states_a_goal(sh: Sheet, number: int) -> bool:
+    """Whether line `number` says what is given and what is to be proved, not what a step does."""
+    return not sh.lines[number - 1]["lean"]
+
+
+def _stand_in(sh: Sheet, number: int, audience: str) -> dict:
+    """What the reader is shown for a line that no sentence of the model speaks for. A line that
+    states a goal is put into words by fixed code (see `openings`); any other is shown as it is."""
+    if not _states_a_goal(sh, number):
+        return _exact_item(sh, number)
+    said = openings.sentence(sh.shown[number - 1], audience, sh.stated, sh.around, sh.things)
+    return {"text": said, "steps": sh.lines[number - 1]["steps"], "lines": [number - 1], "fixed": True}
+
+
+def _about_steps(sh: Sheet, items: list[dict]) -> list[dict]:
+    """The model's sentences without those that only state a goal: fixed code says that, and a
+    model gets it wrong too often. `items` have their lines numbered from 1."""
+    return [item for item in items if not item["lines"] or not all(_states_a_goal(sh, n) for n in item["lines"])]
+
+
+def _spoken_for(sh: Sheet, items: list[dict]) -> set[int]:
+    """The lines, from 0, that the model's sentences say enough about. What a part starts from is
+    said by fixed code even where a sentence about its first step touches on it."""
+    opening = next((n for n, line in enumerate(sh.lines) if line["lean"]), len(sh.lines))
+    return {n for item in items for n in item["lines"] if n >= opening}
+
+
 def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: dict,
                      should_stop=lambda: False) -> tuple[dict, list[dict]]:
     """Returns (answer, findings) for one sub-proof and one reader.
 
     The answer's items are, in the order of the lines, either a sentence that passed
-    every check ({"text", "steps", "lines"}) or a line of the Exact reading shown in
-    place of one that did not ({..., "exact": True}). The findings say why, for each
-    such replacement."""
+    every check ({"text", "steps", "lines"}), or what fixed code says of a goal ({...,
+    "fixed": True}), or a line of the Exact reading shown in place of a sentence that
+    did not pass ({..., "exact": True}). The findings say why, for each of the last."""
     sh = sheet(thm, sub, consts)
     system = system_prompt(audience)
+    # The model is still asked to tell the whole part, openings and all: its other sentences were
+    # measured so, and refer back to them. Only what it says of the steps is used.
+    said = lambda reply: {**(a := _clean(reply, sh, audience)), "items": _about_steps(sh, a["items"])}
     turns = [{"role": "user", "content": EXPLAIN_TASK.format(id=sub.id, last=len(sh.lines))}]
 
     # An answer the model fails to give (cut off, or not what was asked for) costs only
@@ -1933,7 +1946,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     # answer must not lose the reading of the whole proof.
     unusable = ""
     try:
-        answer = _clean(backend.complete(system, sh.text, turns, ANSWER_SCHEMA), sh, audience)
+        answer = said(backend.complete(system, sh.text, turns, ANSWER_SCHEMA))
     except AnswerError as e:
         answer, unusable = {"title": "", "items": []}, f"The model gave no usable answer for this part ({e})."
     problems = rule_findings(sh, audience, answer["items"]) if not unusable else []
@@ -1942,10 +1955,10 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
         described = "\n".join(
             f"- {'Item ' + str(p['item']) + ': ' if p['item'] else ''}{p['problem']}" for p in problems)
         try:
-            repaired = _clean(backend.complete(system, sh.text, turns + [
+            repaired = said(backend.complete(system, sh.text, turns + [
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
                 {"role": "user", "content": REPAIR_TASK.format(problems=described)},
-            ], ANSWER_SCHEMA), sh, audience)
+            ], ANSWER_SCHEMA))
         except AnswerError:
             repaired = None
         if repaired and len(rule_findings(sh, audience, repaired["items"])) <= len(problems):
@@ -2001,31 +2014,27 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                 item, problem = again, ""
         if not problem:
             steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
-            kept.append((item["lines"][0], {"text": _with_conditions(sh, item["lines"], item["text"], audience), "steps": steps,
+            kept.append((item["lines"][0], {"text": item["text"], "steps": steps,
                                            "lines": [n - 1 for n in item["lines"]]}))
         else:
             # Fail closed: show what Lean's goals say instead of a sentence in doubt.
             failed += [(n, problem, source) for n in item["lines"]]
 
     # Every line reaches the reader, in a sentence or as it stands. That includes the
-    # lines that state a goal: the model may leave those out, and a part whose opening
-    # goal is missing uses facts the reader was never given.
-    covered = {n + 1 for _, item in kept for n in item["lines"]}
+    # lines that state a goal: a part whose opening goal is missing uses facts the reader
+    # was never given.
+    covered = _spoken_for(sh, [item for _, item in kept])
     for n in range(1, len(sh.lines) + 1):
-        if n not in covered:
-            kept.append((n, _exact_item(sh, n)))
-    kept.sort(key=lambda pair: pair[0])
+        if n - 1 not in covered:
+            kept.append((n, _stand_in(sh, n, audience)))
+    kept.sort(key=lambda pair: (pair[0], not pair[1].get("fixed")))
     items = [item for _, item in kept]
     findings = []
     for position, item in enumerate(items, 1):
         if item.get("exact"):
             why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1), None)
-            if why is None and (unusable or item["lean"]):
-                why = (unusable or "The model left this line out.", "rule")
-            # A line that states a goal may be left out by the model; shown as it stands,
-            # it is not counted against the reading.
-            if why:
-                findings.append({"item": position, "problem": why[0], "source": why[1]})
+            why = why or (unusable or "The model left this line out.", "rule")
+            findings.append({"item": position, "problem": why[0], "source": why[1]})
     return {"title": answer["title"], "items": items}, findings
 
 
@@ -2272,7 +2281,8 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     learned to do applied to it. No model is asked: a formula such as "\\cos x^2" is put
     right from the lines (`_function_powers`), and a line that no saved sentence covers
     is shown as it stands (earlier versions showed only the lines about steps). A sentence
-    that a comparison with Lean's lines now shows to be wrong gives way to those lines.
+    that a comparison with Lean's lines now shows to be wrong gives way to those lines, and
+    what a model said of a goal alone gives way to what fixed code says of it.
     Doing it again changes nothing."""
     over = entry.get("overview")
     if over is not None and (not wants_overview(thm)
@@ -2300,11 +2310,13 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
             refused = {}  # line, from 0: what a rule of today has against the sentence for it
             passed = []
             for item in items:
+                lines = [n + 1 for n in item["lines"]]
+                if item.get("fixed") or lines and all(_states_a_goal(sh, n) for n in lines):
+                    continue  # said anew by `_give_way`
                 if not item.get("exact"):
-                    lines = [n + 1 for n in item["lines"]]
                     text = _settled(item["text"].split(_ALSO)[0], sh, lines, audience)
                     wrong = _against_the_record(sh, lines, text)
-                    item["text"] = _with_conditions(sh, lines, text, audience)
+                    item["text"] = text
                     if wrong and lines:
                         refused.update({n: " ".join(wrong) for n in item["lines"]})
                         continue
@@ -2315,16 +2327,18 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
 
 def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[dict],
               refused: dict[int, str], source: str) -> None:
-    """Keep only the sentences in `passed` of one saved reading of one part, and show every line
-    that none of them covers as it stands. `refused`: what `source` has against a sentence that
+    """Keep only the sentences in `passed` of one saved reading of one part, and have fixed code
+    speak for every line that none of them covers (`_stand_in`). `refused`: what `source` has against a sentence that
     went, by the numbers (from 0) of its lines."""
     was = entry["subproofs"][sub_id][audience]
-    covered = {n for item in passed for n in item["lines"]}  # from 0, as the page stores them
+    covered = _spoken_for(sh, [item for item in passed if not item.get("fixed")])  # from 0, as the page stores them
+    covered |= {n for item in passed if item.get("fixed") for n in item["lines"]}
     missing = [n for n in range(len(sh.lines)) if n not in covered]
     if not missing and len(passed) == len(was):
         return
-    placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), 0, item) for item in passed]
-                    + [(n, 1, _exact_item(sh, n + 1)) for n in missing], key=lambda entry_: entry_[:2])
+    now = passed + [_stand_in(sh, n + 1, audience) for n in missing]
+    placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), not item.get("fixed"), item) for item in now],
+                    key=lambda entry_: entry_[:2])
     moved = {id(item): position for position, (_, _, item) in enumerate(placed, 1)}
     kept = []
     for finding in entry["findings"]:
@@ -2344,7 +2358,7 @@ def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[d
 def careful_left(entry: dict | None, audience: str) -> int:
     """How many sentences of one reading of a proof the careful check has not looked at."""
     return sum(1 for part in ((entry or {}).get("subproofs") or {}).values() for item in part.get(audience) or []
-               if not item.get("exact") and not item.get("careful"))
+               if not item.get("exact") and not item.get("fixed") and not item.get("careful"))
 
 
 def careful_check(doc: Document, out_path: Path, backend, tid: str, audience: str,
@@ -2365,7 +2379,7 @@ def careful_check(doc: Document, out_path: Path, backend, tid: str, audience: st
             continue
         sh = sheet(thm, sub, doc.consts)
         for item in list(entry["subproofs"][sub.id][audience]):
-            if item.get("exact") or item.get("careful"):
+            if item.get("exact") or item.get("fixed") or item.get("careful"):
                 continue
             if should_stop():
                 raise Cancelled("stopped")

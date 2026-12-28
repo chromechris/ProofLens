@@ -178,7 +178,7 @@ def test_writer_writes_and_checker_checks():
     thm = doc.theorems[1]  # and_swap
     writer, checker = Scripted("writer"), Scripted("checker")
     answer, findings = explain_subproof(WithChecker(writer, checker), thm, thm.root, "mathematician", doc.consts)
-    assert findings == [] and len(answer["items"]) == 3
+    assert findings == [] and [it.get("fixed", False) for it in answer["items"]] == [True, False, False, False]
     assert (writer.writes, writer.checks) == (1, 0)  # the writer is never asked to check
     assert (checker.writes, checker.checks) == (0, 3)  # one check per sentence, by the checker
     # Without a checker one model does both.

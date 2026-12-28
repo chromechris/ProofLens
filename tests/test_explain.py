@@ -21,6 +21,11 @@ def item(text, *lines):
     return {"lines": list(lines), "text": text}
 
 
+# What fixed code says for line 1 of `and_swap`, whatever the model wrote for it.
+OPENING = {"text": "What is given: $p$ and $q$ are statements. To prove: $p \\land q \\to q \\land p$.",
+           "steps": ["t1"], "lines": [0], "fixed": True}
+
+
 def problems(doc, thm, audience, items, sub=None):
     sh = sheet(thm, sub or thm.root, doc.consts)
     return [(f["item"], f["problem"]) for f in rule_findings(sh, audience, items)]
@@ -296,15 +301,16 @@ def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     good = {"title": "Swap", "items": [goal, item("Assume $p \\land q$.", 2),
                                        item("Prove each half from it.", 3, 4, 5)]}
     rewritten = {"text": "It suffices to prove $q$ and $p$; both are parts of the assumption."}
-    model = ScriptedModel([bad, good, OK, OK, doubt("vague"), rewritten, OK])
+    model = ScriptedModel([bad, good, OK, doubt("vague"), rewritten, OK])
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    write, repair, _, review1, review2, rewrite, review3 = model.requests
+    # The model's own sentence about the goal is not even checked: fixed code says what is to be proved.
+    write, repair, review1, review2, rewrite, review3 = model.requests
     assert "1. Given `p q : Prop`" in model.contexts[0]  # the writer is shown the whole part
     assert "No item restates line 3 [step: constructor]" in repair[-1]["content"]  # after the rules
     # The reviewer is shown one sentence and the lines it claims to restate, nothing else.
-    assert model.contexts[3] == "" and "THE SENTENCE:\nAssume $p \\land q$." in review1[0]["content"]
+    assert model.contexts[2] == "" and "THE SENTENCE:\nAssume $p \\land q$." in review1[0]["content"]
     assert "  line 2: [step: intro h] Adds the known fact" in review1[0]["content"]
     assert "line 3" not in review1[0]["content"] and "  line 3: [step: constructor]" in review2[0]["content"]
     assert "The problem: vague" in rewrite[0]["content"] and "Prove each half from it." in rewrite[0]["content"]
@@ -312,7 +318,7 @@ def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     assert findings == []
     # Stored for the page: the steps to highlight and the Exact lines (from 0) each sentence restates.
     assert answer == {"title": "Swap", "items": [
-        {"text": goal["text"], "steps": ["t1"], "lines": [0]},
+        OPENING,
         {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
         {"text": rewritten["text"], "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]},
     ]}
@@ -327,9 +333,7 @@ def test_sentence_that_fails_twice_is_replaced_by_the_exact_lines():
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
     goal, first, *rest = answer["items"]
-    # The goal of the part, which this writer left out, is shown as it stands; that is no finding.
-    assert (goal["exact"], goal["lean"], goal["text"]) == (
-        True, "", "Given `p q : Prop`. To prove: `p ∧ q → q ∧ p`.")
+    assert goal == OPENING  # the goal of the part, which this writer left out; that is no finding
     assert first == {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]}
     # No sentence in doubt reaches the page: Lean's own lines stand in for it.
     assert [(it["exact"], it["lean"], it["lines"]) for it in rest] == [
@@ -345,8 +349,8 @@ def test_line_the_model_leaves_out_is_shown_as_the_exact_line():
 
     answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
 
-    assert [it.get("exact", False) for it in answer["items"]] == [True, False, False, True, True]
-    # A step left out is reported; the goal line, which a writer may leave out, is only shown.
+    assert [it.get("exact", False) for it in answer["items"]] == [False, False, False, True, True]
+    assert answer["items"][0] == OPENING  # a step left out is reported; the goal line never is
     assert findings == [{"item": n, "problem": "The model left this line out.", "source": "rule"} for n in (4, 5)]
 
 
@@ -362,9 +366,10 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
                 raise reply
             return reply
 
-    # No answer at all for the part: every line is shown exactly, and the page says why.
+    # No answer at all for the part: every step is shown exactly, and the page says why.
     answer, findings = explain_subproof(Failing([cut_off]), thm, thm.root, "mathematician", doc.consts)
-    assert [it.get("exact") for it in answer["items"]] == [True] * 5 and len(findings) == 5
+    assert answer["items"][0] == OPENING
+    assert [it.get("exact") for it in answer["items"][1:]] == [True] * 4 and len(findings) == 4
     assert all("no usable answer" in f["problem"] and "cut off" in f["problem"] for f in findings)
 
     # A check that cannot be made counts as a failed check; a rewrite that fails changes nothing.
@@ -372,7 +377,7 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
                                        item("Prove each half from it.", 3, 4, 5)]}
     answer, findings = explain_subproof(Failing([good, cut_off, cut_off, OK]), thm, thm.root,
                                         "mathematician", doc.consts)
-    assert [it.get("exact", False) for it in answer["items"]] == [True, True, False]  # goal, line 2, the rest
+    assert [it.get("exact", False) for it in answer["items"]] == [False, True, False]  # goal, line 2, the rest
     assert "could not be checked" in findings[0]["problem"] and len(findings) == 1
 
 
@@ -623,9 +628,10 @@ def test_power_of_a_function_is_not_shown_as_the_function_of_a_power():
     copied = {"title": "Cosine", "items": [
         item("We must prove $\\cos x^2 = \\frac{1}{2} + \\frac{\\cos(2x)}{2}$.", 1),
         item("This is a known identity for $\\cos x^{2}$.", 2)]}
-    answer, findings = explain_subproof(ScriptedModel([copied, OK, OK]), thm, thm.root, "undergraduate", doc.consts)
+    answer, findings = explain_subproof(ScriptedModel([copied, OK]), thm, thm.root, "undergraduate", doc.consts)
     assert [it["text"] for it in answer["items"]] == [
-        "We must prove $\\cos^2 x = \\frac{1}{2} + \\frac{\\cos(2x)}{2}$.",
+        "What is given: $x \\in \\mathbb{R}$. To prove: $\\operatorname{cos}(x)^{2} = "
+        "\\frac{1}{2} + \\frac{\\operatorname{cos}(2 \\cdot x)}{2}$.",
         "This is a known identity for $\\cos^{2} x$."] and findings == []
 
     def fixed(text, sheet_=sh):
@@ -661,7 +667,7 @@ def test_saved_reading_is_given_the_goal_lines_it_lacks_without_a_model():
     new = brought_up_to_date(json.loads(json.dumps(old)), thm, doc.consts)
 
     items = new["subproofs"]["t1"]["mathematician"]
-    assert items == answer["items"] and items[0]["text"].startswith("Given `p q : Prop`. To prove:")
+    assert items == answer["items"] and items[0] == OPENING
     assert [f["item"] for f in new["findings"]] == [4, 5]  # they still point at the same lines
     assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new  # nothing more to do
 
@@ -1211,3 +1217,27 @@ def test_a_primed_name_of_the_models_own_making_is_refused():
     assert any("It speaks of p', a name the lines do not have" in f["problem"] for f in made_up)
     right = rule_findings(sh, "mathematician", [item("We are given $p \\land q$ and show $q \\land p$.", 1)])
     assert not any("a name the lines do not have" in f["problem"] for f in right)
+
+
+def test_saved_openings_by_the_model_give_way_to_those_of_fixed_code():
+    doc, thm = and_swap()
+    rest = [{"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
+            {"text": "Both halves hold.", "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]}]
+    by_model = {"text": "We prove that $p$ implies $q$.", "steps": ["t1"], "lines": [0]}  # which is wrong
+    in_lean = {"exact": True, "lean": "", "text": "Given `p q : Prop`. To prove: `p ∧ q → q ∧ p`.", "steps": ["t1"], "lines": [0]}
+    about_it = [{"item": 1, "problem": "vague", "source": "model", "subproof": "t1", "audience": "mathematician"},
+                {"item": 3, "problem": "vague", "source": "model", "subproof": "t1", "audience": "mathematician"}]
+    for first in (by_model, in_lean):
+        old = {"subproofs": {"t1": {"title": "Swap", "mathematician": [first, *rest]}}, "findings": about_it}
+        new = brought_up_to_date(json.loads(json.dumps(old)), thm, doc.consts)
+        assert new["subproofs"]["t1"]["mathematician"] == [OPENING, *rest]
+        assert [f["item"] for f in new["findings"]] == [3]  # what was said about the old sentence goes with it
+        assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new
+
+
+def test_an_opening_joined_to_a_step_is_said_by_fixed_code_all_the_same():
+    doc, thm = and_swap()
+    joined = {"title": "Swap", "items": [item("Assume $p \\land q$; we show $q \\land p$.", 1, 2),
+                                         item("Prove each half from it.", 3, 4, 5)]}
+    answer, _ = explain_subproof(ScriptedModel([joined, OK, OK]), thm, thm.root, "mathematician", doc.consts)
+    assert answer["items"][0] == OPENING and len(answer["items"]) == 3
