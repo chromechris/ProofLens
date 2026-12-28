@@ -1127,6 +1127,20 @@ def test_a_quote_keeps_leans_dot():
         "The claim is `∃ k, k • p * a = z • r`, and `2 * a` is not in it."
 
 
+def test_a_quote_with_an_identity_in_it_has_leans_dot_at_once():
+    """`r \\cdot \\mathbb{1} X` was `r * 𝟙 X` until the saved text was opened again."""
+    from prooflens.explain import _settled
+
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    sh.shown[0] = sh.text = "Given `r : R`. To prove: `F.map (r • 𝟙 X) = r • 𝟙 (F.obj X)`."
+    once = _settled("The claim is `F.map (r \\cdot \\mathbb{1} X) = r \\cdot \\mathbb{1} (F.obj X)`.", sh, [1], "lean_learner")
+    assert once == "The claim is `F.map (r • 𝟙 X) = r • 𝟙 (F.obj X)`." == _settled(once, sh, [1], "lean_learner")
+    # A product stays one.
+    sh.shown[0] = sh.text = "Given `r : R`. To prove: `r * 𝟙 = 𝟙 • r`."
+    assert _settled("Now `r \\cdot \\mathbb{1} = \\mathbb{1} \\cdot r`.", sh, [1], "lean_learner") == "Now `r * 𝟙 = 𝟙 • r`."
+
+
 def test_a_formula_with_a_lost_sign_and_real_numbers_from_nowhere_are_refused():
     """Both seen in the readings of Mathlib's `zsmul_mem_zmultiples_iff_exists_sub_div`."""
     doc, thm = and_swap()

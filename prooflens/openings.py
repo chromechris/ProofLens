@@ -298,7 +298,7 @@ class _Speaker:
             except Unread:
                 return [([], "", f"`{kind}`")]
         try:
-            tree = self.bare(self.read(kind)) if not re.match(r"(?:Type|Sort)\b", kind) else ("name", "Type")
+            tree = ("name", "Type") if _TYPE.fullmatch(kind) else self.bare(self.read(kind))
             is_ = f", namely {self.maths(self.read(value))}" if value else ""
             if kind == "Prop":
                 return [([self.maths(("name", n)) for n in names], "is", "a statement" + is_)]
@@ -317,6 +317,11 @@ class _Speaker:
             if tree[0] == "app" and tree[1][0] == "name" and tree[1][1] in _THINGS \
                     and len(tree[2]) == len(set(re.findall(r"\{(\d)\}", _THINGS[tree[1][1]]))):
                 return [(who, "is", _THINGS[tree[1][1]].format(*(self.maths(a) for a in tree[2])) + is_)]
+            if tree[0] == "in" and tree[1] == "→" and _is_type(self.bare(tree[3])):
+                if self.bare(tree[4]) == ("name", "Prop") and "Sort" not in kind:
+                    return [(who, "is", "a property of sets" + is_)]
+                if re.fullmatch(_TYPE.pattern + " → " + _TYPE.pattern, kind) and "Sort" not in kind:
+                    return [(who, "is", "an assignment of a set to each set" + is_)]
             if tree[0] == "in" and _speaks_of_types(tree[3]):
                 raise Unread("a function of sets")  # P : Type u → Sort v
             if tree[0] == "in" and tree[1] in ("⥤", "→") and _is_type(self.bare(tree[4])):
@@ -420,6 +425,10 @@ class _Speaker:
             return f"${self.writer.member(names.split(), ':', tree)}$"
         except Unread:
             return f"`{code}`"
+
+
+# `Type`, `Type u`, `Type (max u v)`: the whole of it. `Type u → Type u` is no set.
+_TYPE = re.compile(r"(?:Type|Sort)(?: (?:[^\s()→]+|\((?:[^()→]|\([^()→]*\))*\)))?")
 
 
 def _is_type(tree) -> bool:

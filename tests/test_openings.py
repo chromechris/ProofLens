@@ -79,6 +79,30 @@ def test_what_a_set_was_defined_as_is_said():
     assert r"$N$ is a set, namely $\operatorname{FractionRing}(R)$" in said(line)
 
 
+@pytest.mark.parametrize("kind, words", [
+    ("Type u → Type u", "$F$ is an assignment of a set to each set"),
+    ("Type u → Type (max u v)", "$F$ is an assignment of a set to each set"),
+    ("Type u → Prop", "$F$ is a property of sets"),
+    # No words that are right for all of these: as Lean has it.
+    ("Type u → Sort v", "`F : Type u → Sort v`"),
+    ("Sort u → Prop", "`F : Sort u → Prop`"),
+    ("Type u → Type u → Type u", "`F : Type u → Type u → Type u`"),
+    ("(Type u → Type u) → Type u", "`F : (Type u → Type u) → Type u`"),
+    # Sets they are.
+    ("Type", "$F$ is a set"), ("Sort u_1", "$F$ is a set"), ("Type (max (u + 1) v)", "$F$ is a set"), ("Type ?u.15", "$F$ is a set"),
+])
+def test_what_is_made_from_types_is_no_set(kind, words):
+    """`t : Type u → Type u` was told as "t is a set"."""
+    assert said(f"Given `F : {kind}`. To prove: `a = b`.") == f"What is given: {words}. To prove: $a = b$."
+    assert said(f"Given `F : {kind}`. To prove: `a = b`.", "lean_learner") == f"Given `F : {kind}`. The goal is `a = b`."
+
+
+def test_two_assignments_are_told_together():
+    assert said("Given `S T : Type u → Type u`, `G : Type u`, `P Q : Type u → Prop`. To prove: `a = b`.") == (
+        "What is given: $S$ and $T$ are assignments of a set to each set; $G$ is a set; and $P$ and $Q$ are properties of sets. "
+        "To prove: $a = b$.")
+
+
 def test_the_words_for_a_structure_bring_no_letters_of_their_own():
     from prooflens.openings import _BEHIND, _SAID
     for name, words in {**_SAID, **_BEHIND}.items():

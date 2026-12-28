@@ -8,8 +8,8 @@ Turns a Lean 4 proof into explanations a person can read, for three readers:
 
 The sentence that says what is given and what is to be proved is put in words
 by fixed code from Lean's own record. The other sentences are the model's and
-can be wrong: on proofs ProofLens had not been tuned on, about one in fifteen
-was, and about one in twenty after the slow "careful check" (see
+can be wrong: on proofs ProofLens had not been tuned on, about one in thirteen
+was, and about one in nineteen after the slow "careful check" (see
 [How often a sentence is wrong](#how-often-a-sentence-is-wrong)).
 
 A fourth reading, **Exact**, involves no model at all: it reads the proof out
@@ -306,50 +306,59 @@ Ollama. What it is and is not:
 
 ### How often a sentence is wrong
 
-**On proofs ProofLens had not been tuned on, about one model-written sentence
-in ten was wrong, and about one in fourteen after the careful check.** The
-worst of them, the sentences that open a part, are since written by fixed code
-([below](#the-sentences-that-open-a-part)). Of those the model still writes,
-**about one in fifteen was wrong (96 of 1,404, 6.8%), and about one in twenty
-after the careful check (63 of 1,302, 4.8%)**. Those are the figures to go by
-for a proof of your own. They are the old check counted without the opening
-sentences; the program as it now is has not been through a check of its own.
-The figures come from two checks of
-December 2026, on 24 and on 30 proofs, each time drawn by a fixed random rule
-from Mathlib files that no earlier round had used, after the program had been
-frozen (`gemma4:12b` writing and checking). What would be counted, and what
-would count as a success, was written down before each draw. This was the
-program of that time (up to 1.2.1), run as you would run it: the readings,
-then **Careful check…** on each. The tables count every sentence, the
-opening ones too.
+**On 36 proofs ProofLens had not been tuned on, about one sentence in sixteen
+was wrong (6.3%), and about one in 21 after the careful check (4.7%).** That is
+version 1.3.0 as a whole. Of the sentences the *model* writes, about one in
+thirteen was wrong (171 of 2,274 in three checks, 7.5%, range 6–9%), and about
+one in nineteen after the careful check (113 of 2,105, 5.4%, 4–7%). Those are the
+figures to go by when you read such a sentence in a proof of your own.
 
-| Reading, both checks (54 proofs) | Wrong as written | Range | Wrong after the careful check | Range |
+The 36 proofs were drawn in December 2026 by a fixed random rule from Mathlib
+files that no earlier round had used, after the program had been frozen
+(`gemma4:12b` writing and checking), and run as you would run it: the readings,
+then **Careful check…** on each. What would be counted, and what would count as
+a success, was written down before the draw.
+
+| Version 1.3.0, 36 proofs | Wrong as written | Range | Wrong after the careful check | Range |
 |---|---|---|---|---|
-| Mathematician | 70 of 517 (13.5%) | 10–17% | 43 of 464 (9.3%) | 7–12% |
-| Undergraduate | 74 of 584 (12.7%) | 9–16% | 52 of 538 (9.7%) | 7–13% |
-| Learning Lean | 31 of 683 (4.5%) | 3–7% | 26 of 646 (4.0%) | 2–6% |
-| All three | 175 of 1,784 (9.8%) | 8–12% | 121 of 1,648 (7.3%) | 6–9% |
+| Mathematician | 31 of 386 (8.0%) | 4–12% | 21 of 357 (5.9%) | 3–9% |
+| Undergraduate | 39 of 408 (9.6%) | 6–14% | 27 of 387 (7.0%) | 4–11% |
+| Learning Lean | 13 of 516 (2.5%) | 1–5% | 10 of 503 (2.0%) | 1–3% |
+| All three | 83 of 1,310 (6.3%) | 4–9% | 58 of 1,247 (4.7%) | 3–7% |
+| *of these, written by the model* | 75 of 870 (8.6%) | 6–12% | 50 of 803 (6.2%) | 4–9% |
+| *of these, written by fixed code* | 8 of 440 (1.8%) | 0–6% | 8 of 444 (1.8%) | 0–6% |
+
+The two checks before this one, on 24 and 30 other proofs, were of the program up to
+1.2.1, in which the model wrote every sentence:
 
 | All three readings | Wrong as written | Range | Wrong after the careful check | Range |
 |---|---|---|---|---|
-| Earlier check, 24 proofs | 70 of 783 (8.9%) | 6–12% | 40 of 714 (5.6%) | 3–8% |
-| Later check, 30 proofs, version 1.2.1 | 105 of 1,001 (10.5%) | 8–14% | 81 of 934 (8.7%) | 6–12% |
+| Third check, 24 proofs | 70 of 783 (8.9%) | 6–12% | 40 of 714 (5.6%) | 3–8% |
+| Fourth check, 30 proofs, version 1.2.1 | 105 of 1,001 (10.5%) | 8–14% | 81 of 934 (8.7%) | 6–12% |
+| Both, 54 proofs | 175 of 1,784 (9.8%) | 8–12% | 121 of 1,648 (7.3%) | 6–9% |
+| Fifth check, 36 proofs, version 1.3.0 | 83 of 1,310 (6.3%) | 4–9% | 58 of 1,247 (4.7%) | 3–7% |
 
-The later check came out worse, as written by 1.5 points (from 5.8 worse to 2.5
-better) and after the careful check by 3.1 (6.7 worse to 0.4 better). Both are
-within what luck does with so few proofs, so it shows neither a loss nor a gain.
-The two are given together because the program wrote in the same way both
-times: the rules added in between that turn sentences down never once applied
-to the 30 later proofs.
+**The share of wrong sentences fell, and it is the first time a check has shown
+that**: by 3.5 points as written (range 0.3 to 6.7) and by 2.7 after the careful
+check (0.1 to 5.2). By the rule set beforehand that counts as a gain, but only just, and
+three things belong with it:
+
+- *All of it comes from the sentences fixed code writes now.* The model got 79 of 380
+  such sentences wrong (21%), fixed code 8 of 440. The model's other sentences are no
+  better than before: 8.6% against 6.8%, which is within luck.
+- *Part of it is that there are more of those sentences.* They are a third of all now, a
+  fifth before. Counted by the proof, there were 2.3 wrong sentences where there had been
+  3.2 (1.6 against 2.2 after the careful check), and that difference could still be luck.
+- *More sentences are imprecise*: 21% against 16%, nearly always because
+  something stayed in Lean's notation. That is the price of the fixed sentences.
 
 #### The sentences that open a part
 
-**The sentence to distrust was the first one of a part**, the one that says what
-is given and what is to be proved. It was wrong in 61 of 283 cases (22%, range
-15–29%), every other sentence in 114 of 1,501 (7.6%, 6–10%), and it was so in
-both checks (21% and 22%). It leaves out an assumption, or calls a thing
-something it is not. This was looked for only after the count, but the second
-check repeats what the first shows. Counting every sentence that speaks only of
+**In the third and fourth check the sentence to distrust was the first one of a
+part**, the one that says what is given and what is to be proved. It was wrong in
+61 of 283 cases (22%, range 15–29%), every other sentence in 114 of 1,501 (7.6%,
+6–10%), and it was so in both checks (21% and 22%). It left out an assumption, or
+called a thing something it is not. Counting every sentence that speaks only of
 what is given or to be proved, wherever it stands, the model got 79 of 380
 wrong (21%).
 
@@ -368,12 +377,21 @@ The judges caught all ten.
 The seven come from four proofs, three of them from one. In six, a letter meant two
 things at once (`R[X]` for polynomials in a proof that has another `X`; an
 `r` of ProofLens's own beside the proof's `r`); one of these and the seventh also
-left out how something was defined. All seven have been put right since, **so 6% is the figure for new
-proofs, and what is left after those repairs has not been measured.** None left
+left out how something was defined. All seven were put right. None left
 out an assumption. Another 41 of the 119 (34%) were called imprecise, nearly all because a formula
 stayed in Lean's notation. That is what this costs: such a formula is right, but
 a reader who does not know Lean cannot read it. The sentences are also stiffer
 than the model's were.
+
+**The fifth check measured them again, after those repairs: 8 of 440 wrong
+(1.8%).** The eight are one fault in one proof: a letter that stands for a
+construction on types (`t : Type u → Type u`) was called a set. The
+other 35 proofs had none. Version 1.3.1 calls it "an assignment of a set to each set",
+and `P : Type u → Prop` "a property of sets"; of the 10,147 lines about goals in the
+proofs of all the checks, that changed 13, and nothing else changed. It has not been
+measured on new proofs, so the figure stays as it is. Imprecise were 168 of the 440 (38%): none of those for
+someone learning Lean, 81 of 144 for the mathematician and 87 of 148 for the
+undergraduate, nearly always because something stayed in Lean's notation.
 
 The grouping of the formulas was compared with that of Lean's own parser, on
 the 16,500 different formulas with something to group in 369 recorded proofs. It showed two notations
@@ -383,45 +401,50 @@ reads in two ways; three formulas Lean would not read back.
 
 #### What a reading costs, and what was counted
 
-All three readings together, in both checks:
+All three readings together, in the fifth check:
 
 | | As written | After the careful check |
 |---|---|---|
-| Lean's exact line shown instead of a sentence | 784 of 2,568 lines (31%) | 960 of 2,608 lines (37%) |
-| Imprecise sentences | 294 of 1,784 (16%) | 257 of 1,648 (16%) |
-| Time for one proof in the later check, usually | 3½ minutes (1 to 12) | 15 minutes more (2 to 57) |
+| Lean's exact line shown instead of a sentence | 426 of 1,736 lines (25%) | 505 of 1,752 lines (29%) |
+| Imprecise sentences | 279 of 1,310 (21%) | 267 of 1,247 (21%) |
+| Time for one proof, usually | 3 minutes (1 to 9) | 10 minutes more (2 to 49) |
 
 - "Wrong" is a false statement about the mathematics or about what a step
   does, or a statement that leaves out an assumption it needs. "Imprecise" is
   true but loose, badly displayed, or Lean notation shown to someone who does
   not know Lean. The range is where the figure would fall in 95 of 100
   repeats with other proofs drawn the same way; it is wide because errors
-  come in clusters: nine of the 54 proofs had none, and one had 15.
-- **The careful check catches about one error in three.** It turned down 54 of
-  175 wrong sentences (31%) and 45 of 1,315 correct ones (3.4%): 30 of 70 the
-  first time, only 24 of 105 (23%) the second, which is below the 30% set as
-  its mark. It still helps, by 1.8 points in the later check (0.7 to 3.2), but
-  less than the first figures said.
-- It took 33 seconds a sentence on average in the later check, half of them 16
-  seconds or less, on the graphics card used here (RTX 4090 Laptop).
-- Category theory is harder: 39 of 295 sentences wrong (13%) as written and 26
-  of 262 (10%) after the careful check, on eleven proofs, six of them drawn for
-  this row and not counted above.
+  come in clusters: twelve of the 36 proofs had none, and one had 15.
+- **The careful check catches about one error in three.** Of the model's sentences it
+  turned down 25 of 75 wrong ones (33%) and 27 of 684 correct ones (3.9%) in the
+  fifth check, within the marks set for it (at least 30%, at most 5%); in the
+  third, fourth and fifth together 58 of 171 (34%) and 63 of 1,780 (3.5%).
+- It took 29 seconds a sentence on average, half of them 13 seconds or less, on
+  the graphics card used here (RTX 4090 Laptop).
+- Category theory is not harder for the model any more, as far as this shows. In its
+  sentences about the steps, 21 of 337 were wrong (6.2%, 16 proofs) against 157 of 2,021
+  elsewhere (7.8%). What had made it look harder (13% in the two checks before) was in
+  the opening sentences.
 - The judges were AI models, not people, and were not told what the test was
   for or that some sentences had been turned down. Eight read every sentence
   against Lean's record. Three others then judged again, without the first
   verdicts, everything called wrong, every opening sentence, and 60 sentences
-  that had passed. In the later check they confirmed 112 of 114 and objected to
-  none of the 60. Where the two differed another one decided. The author of the
-  rules decided nothing.
-- **Left-out assumptions are probably undercounted.** Of the 24 errors planted
-  each time, the first judges called all 16 false statements wrong, but of the
-  eight left-out assumptions none in the earlier check and four in the later.
-  The second judges called four and six of them wrong. That the later judges
-  were the sharper ones may be part of why its figure is higher.
-- In the later check fixed rules turned down another 121 sentences for good,
+  that had passed. In the fifth check they confirmed 94 of 103 and objected to
+  none of the 60, nor to any opening sentence the first ones had not called
+  wrong. Where the two differed another one decided. The author of the rules
+  decided nothing.
+- **Left-out assumptions may be undercounted.** Of the 24 errors planted each time,
+  the first judges called all 16 false statements wrong, but of the eight left-out
+  assumptions none in the third check and four in the fourth and fifth. In the
+  fifth they did mark the other four, as imprecise, and the second judges called five
+  of the eight wrong.
+- In the fifth check fixed rules turned down another 116 sentences for good,
   most of them for Lean notation or a formula that would not display. Of these
-  22 were wrong, 69 imprecise and 30 correct.
+  17 were wrong, 72 imprecise and 27 correct.
+- Ollama once stopped in the middle of an answer during the fifth check; that proof was
+  taken up again where it had stopped. In two sentences of one proof fixed code
+  changed a sign (`*` to the right `•`) only when the saved text was opened again (since 1.3.1 it does so at once);
+  they were judged as first written, and that verdict counts in both columns.
 - The lower figures elsewhere on this page (0.5% to 1.7%) are **not** what to
   expect. They were counted on proofs whose errors had already been used to
   improve the rules, or on a handful of files chosen by subject. They
@@ -429,14 +452,14 @@ All three readings together, in both checks:
 - The **Exact** reading was not part of these checks. No model writes it, and it
   has audits of its own (above). Where a sentence matters, go by it.
 
-**Has it become better?** Four checks on new proofs, as written: 11.0%, 9.4%,
-8.9%, 10.5%. Each of these figures has a range of three points or more either
-way, so no gain is shown. Rules made from the errors of one sample put that sample right and do
-next to nothing for the next. Only the careful check has lowered the figure on
-new proofs, and it did so both times it was tried.
+**Has it become better?** Five checks on new proofs, as written: 11.0%, 9.4%,
+8.9%, 10.5%, 6.3%. The first four differ by no more than luck: rules made from the
+errors of one sample put that sample right and do next to nothing for the next.
+Two things have lowered the figure on new proofs: the careful check, each of the three
+times it was tried, and fixed code writing the opening sentences.
 
-**What was changed between the two checks, and what came of it.** Some errors of
-the earlier check can be read straight
+**What was changed between the third and the fourth check, and what came of it.** Some errors of
+the third check can be read straight
 off Lean's own lines, and fixed code now turns them down: a closed interval
 $[a, \infty)$ for an open one, a product sign where nothing is multiplied, "for
 all" where Lean says "for almost every", a composition written for a multiple
@@ -1876,11 +1899,11 @@ in `build/fresh/`.
 
 ## Limits
 
-- About one model-written sentence in fifteen was wrong on proofs ProofLens had
-  not been tuned on, about one in twenty after the careful check, and more in
-  category theory. Of the sentences that fixed code writes about what is given and
-  to be proved, about one in seventeen was, before the last repairs, and about one in three
-  has a formula left in Lean's notation (see [How often a sentence is
+- About one model-written sentence in thirteen was wrong on proofs ProofLens had
+  not been tuned on, about one in nineteen after the careful check. Of the
+  sentences that fixed code writes about what is given and to be proved, 8 of
+  440 were (all from one fault, in one proof), and for a mathematician or an
+  undergraduate more than half have something left in Lean's notation (see [How often a sentence is
   wrong](#how-often-a-sentence-is-wrong)). The page and every exported
   document say so.
 - A loose file is checked with Lean's default options. Only a file inside a

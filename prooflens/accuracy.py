@@ -6,14 +6,13 @@ better and say nothing about a reader's own file. See "How often a sentence is w
 the README for how it was measured."""
 from __future__ import annotations
 
-# The third and the fourth check of December 2026 together: 24 and 30 proofs, each time drawn at random
-# from Mathlib files not used before. The rules made between the two did nothing on the later proofs.
-# These are the sentences as written, before any careful check, and only those a model still writes: what
-# is given and what is to be proved is said by fixed code since (`openings`). The model got 79 of its 380
-# sentences of that kind wrong.
+# The third, fourth and fifth check of December 2026 together: 24, 30 and 36 proofs, each time drawn at
+# random from Mathlib files not used before. These are the sentences as written, before any careful check,
+# and only those a model still writes: what is given and what is to be proved is said by fixed code since
+# 1.3.0 (`openings`), and is left out for the two checks before that. The model writes the rest as it did.
 MODEL = "gemma4:12b"
-PROOFS = 54
-WRONG = {"mathematician": (40, 413), "undergraduate": (42, 445), "lean_learner": (14, 546)}
+PROOFS = 90
+WRONG = {"mathematician": (67, 655), "undergraduate": (77, 705), "lean_learner": (27, 914)}
 
 
 def caution(reader: str, model: str | None) -> str:
@@ -25,13 +24,13 @@ def caution(reader: str, model: str | None) -> str:
         return ("How often this model's sentences are wrong on proofs it has not met has not been measured. "
                 f"For the local model {MODEL} it was about one in {round(of / wrong)} in this reading. ")
     return (f"In a check on {PROOFS} proofs from Mathlib that ProofLens had not been tuned on, about one sentence in "
-            f"{round(of / wrong)} that the model wrote about the steps for this reading was wrong ({wrong} of {of}), and "
-            "more in category theory. The judges were AI models. ")
+            f"{round(of / wrong)} that the model wrote about the steps for this reading was wrong ({wrong} of {of}). "
+            "The judges were AI models. ")
 
 
 # The careful check on the same proofs, run as the app runs it: sentences judged wrong and how many
 # of them it turned down, the same for sentences judged correct, and what was wrong before and after.
-CAREFUL = {"wrong": (33, 96), "correct": (36, 1096), "before": (96, 1404), "after": (63, 1302)}
+CAREFUL = {"wrong": (58, 171), "correct": (63, 1780), "before": (171, 2274), "after": (113, 2105)}
 
 
 def careful_note() -> str:

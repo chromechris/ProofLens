@@ -209,7 +209,7 @@ def test_the_measured_error_rate_is_stated_for_the_reading_and_the_model_that_wr
     wrong, of = WRONG["mathematician"]
     assert f"one sentence in {round(of / wrong)} that the model wrote about the steps for this reading was wrong ({wrong} of {of})" in made
     assert "What is given and what is to be proved is put into words by fixed rules" in made
-    assert "category theory" in made and "AI models" in made
+    assert "AI models" in made
     # Another model's sentences were not part of that check, and the Exact reading has none.
     assert "has not been measured" in caution("undergraduate", "claude-opus-5-5 (Claude API)")
     assert caution("exact", "gemma4:12b (local, via Ollama)") == ""

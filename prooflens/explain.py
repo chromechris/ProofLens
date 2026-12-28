@@ -1196,7 +1196,8 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     # Lean's ⊔ and ⊓ (join and meet) come back as \uplus and the like: signs of other operations.
     if "⊔" in sh.text and "⊎" not in sh.text:
         text = re.sub(r"\\uplus(?![A-Za-z])", r"\\sqcup", text)
-    return plain.put_right(text, [sh.shown[n - 1] for n in lines], record, audience == "lean_learner")
+    # Once more, now that a quote with `\mathbb{1}` in it has Lean's 𝟙 and can be found in the lines.
+    return _own_dots(plain.put_right(text, [sh.shown[n - 1] for n in lines], record, audience == "lean_learner"), sh)
 
 
 def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
