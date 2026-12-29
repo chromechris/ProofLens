@@ -1,8 +1,11 @@
 # PyInstaller recipe for the ProofLens desktop app. Build with packaging\build.ps1.
+import sys
 from pathlib import Path
 
 root = Path(SPECPATH).parent
 package = root / "prooflens"
+sys.path.insert(0, SPECPATH)
+import licenses
 
 datas = [
     (str(package / "viewer.html"), "prooflens"),
@@ -13,6 +16,7 @@ datas = [
     *[(str(root / "lean" / ".lake" / "compiled" / name), "lean/compiled")
       for name in ("prooflens-extract.exe", "lake-manifest.json", "built-from.txt")],
     *[(str(root / "lean" / name), "lean") for name in ("Main.lean", "lakefile.toml", "lean-toolchain")],
+    *licenses.datas(),
 ]
 
 a = Analysis(

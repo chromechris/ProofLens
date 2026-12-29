@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -353,3 +354,90 @@ def test_the_window_lets_the_user_try_again_after_closing_proof_lens(pc, show, r
     monkeypatch.setattr(setup_app, "install", closed_meanwhile)
     _, _, (after, _) = show("Update", "Try again")
     assert "is installed. You will find it" in after and installed(pc) == [setup_app.Copy(folder, OURS)]
+
+
+# --- the update that ProofLens starts ------------------------------------------------------------
+
+def test_an_update_waits_until_proof_lens_is_closed_and_leaves_shortcuts_as_they_are(pc, running):
+    folder, proc = running
+    (pc.desktop / "ProofLens.lnk").unlink()  # the user did not want it
+    said = []
+
+    def report(line):
+        said.append(line)
+        if line.startswith("Waiting"):
+            assert installed(pc)[0].version == "1.0.0"
+            threading.Timer(1, proc.kill).start()
+
+    exe, note = setup_app.update(folder, pc, report=report)
+    assert said[0].startswith("Waiting for ProofLens to close") and said[-1] == "Done." and note == ""
+    assert installed(pc) == [setup_app.Copy(folder, OURS)] and entry(pc) == (folder, OURS)
+    assert link(pc.menu) == str(exe) and not link(pc.desktop) and not leftovers(folder)
+
+
+def test_an_update_can_be_given_up_while_it_waits(pc, running, tmp_path):
+    folder, _ = running
+    with pytest.raises(SetupFailed, match="cancelled. Nothing was changed"):
+        setup_app.update(folder, pc, given_up=lambda: True)
+    assert installed(pc) == [setup_app.Copy(folder, "1.0.0")]
+    with pytest.raises(SetupFailed, match="There is no ProofLens in"):
+        setup_app.update(tmp_path / "gone", pc)
+    assert not (tmp_path / "gone").exists()
+
+
+def test_an_unregistered_copy_is_updated_and_nothing_else(pc, monkeypatch, tmp_path):
+    folder, beside = put(pc, monkeypatch, "1.0.0"), tmp_path / "unpacked"
+    (beside / "_internal").mkdir(parents=True)  # the zip, unpacked: no version, no uninstaller
+    (beside / "ProofLens.exe").write_text("the program before")
+    setup_app.update(beside, pc, registry=False)
+    assert (beside / "ProofLens.exe").read_text() == "the program" and (beside / "version.txt").read_text().strip() == OURS
+    assert installed(pc) == [setup_app.Copy(folder, "1.0.0")] and entry(pc) == (folder, "1.0.0")
+    assert link(pc.menu) == link(pc.desktop) == str(folder / "ProofLens.exe")
+
+
+@pytest.fixture
+def updating(pc, show, monkeypatch):
+    """Run the update as ProofLens starts it, its window out of sight; says what was opened, and what
+    the window showed if it stayed."""
+    import tkinter as tk
+    from tkinter import ttk
+    hidden, opened = tk.Tk, []
+
+    def mainloop(self, n=0):
+        end = time.monotonic() + 60
+        while True:
+            assert time.monotonic() < end, "the window never came to an end"
+            try:
+                self.update()
+                there = self.there()
+                if "Open ProofLens" in there:
+                    frame = self.winfo_children()[0]
+                    self.said = "\n".join(str(w.cget("text")) for w in frame.winfo_children() if isinstance(w, ttk.Label))
+                    opened.append((self.said, sorted(there)))
+                    return self.destroy()
+            except tk.TclError:  # closed by itself
+                return
+            time.sleep(0.01)
+
+    monkeypatch.setattr(hidden, "mainloop", mainloop)
+    monkeypatch.setattr(setup_app, "open_app", opened.append)
+
+    def go(folder, *more):
+        opened.clear()
+        assert setup_app.main(["--update", "--dir", str(folder), *more]) == 0
+        return opened
+    return go
+
+
+def test_the_update_window_closes_by_itself_and_opens_the_new_version(pc, updating, running):
+    folder, proc = running
+    threading.Timer(1.5, proc.kill).start()
+    assert updating(folder) == [folder / "ProofLens.exe"]
+    assert installed(pc) == [setup_app.Copy(folder, OURS)]
+
+
+def test_the_update_window_stays_where_something_went_wrong(pc, updating, monkeypatch):
+    folder = put(pc, monkeypatch, "99.0")  # updated by another window meanwhile
+    ((said, buttons),) = updating(folder)
+    assert "99.0, which is newer" in said and "Nothing was changed" in said
+    assert buttons == ["Close", "Open ProofLens", "Try again"] and installed(pc)[0].version == "99.0"

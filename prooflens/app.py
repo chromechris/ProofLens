@@ -8,7 +8,9 @@ A small local web server does the work and a native window shows it:
     polls those endpoints and embeds the generated proof page.
 
 Everything stays on this machine: the server listens on 127.0.0.1 only and
-rejects requests that do not carry the token it hands to its own page.
+rejects requests that do not carry the token it hands to its own page. As it opens
+the packaged app asks GitHub for the number of the latest version (updates.py),
+unless the user has switched that off.
 
 Run from source:    python -m prooflens.app
 Without a window:   python -m prooflens.app --no-window --port 8766   (then open the URL)
@@ -35,7 +37,7 @@ from .explain import (AUDIENCES, ExplainError, careful_check, careful_left, expl
                       OVERVIEW, valid_cached, wants_overview, saved_readings)
 from .extract import (ExtractError, MathlibNeeded, app_data_dir, build_extractor, check, extractor_is_built,
                       find_lake, header_of, load_ahead, mathlib_ready, resolve_env, setup_mathlib)
-from . import __version__, firstrun, safely, stopping
+from . import __version__, firstrun, safely, stopping, updates
 from .accuracy import careful_note
 from .export import FORMATS, ExportError, default_name, export
 from .model import build_document
@@ -65,8 +67,9 @@ class Settings:
         # "reader": the reading in view, written first. "readers": "one" writes only that
         # reading, "all" goes on to the other two.
         # "summaries": who writes "In short", the local model or (paid, if chosen) Claude.
+        # "updates": whether to look for a newer version as the app opens.
         self.data = {"model": DEFAULT_OLLAMA_MODEL, "recent": [], "reader": AUDIENCES[0], "readers": "one",
-                     "summaries": "local", "claudeLimit": DEFAULT_SPENDING_LIMIT}
+                     "summaries": "local", "claudeLimit": DEFAULT_SPENDING_LIMIT, "updates": True}
         self.aside: Path | None = None  # where damaged settings were put, until the user is told
         self.data.update(self._on_disk())  # nothing there on a first run, or if it was damaged
         self._was = json.loads(json.dumps(self.data))
@@ -112,6 +115,8 @@ class Controller:
         if self.settings.data.get("reader") not in AUDIENCES:
             self.settings.data["reader"] = AUDIENCES[0]
         self.window = None  # set once the native window exists
+        self.leaving = threading.Event()  # an update is about to replace the program: the app has to end
+        self.updates = updates.Updater(self.data_dir / "updates", self.leave)
         self.page: Path | None = None
         self.page_data = ""  # what the page shows, as JSON: an open page takes its updates from it
         self._lock = threading.RLock()
@@ -485,12 +490,27 @@ class Controller:
             pass  # held by the program that is saving it: looked at again in a second
         return source["now"]
 
+    def leave(self) -> None:
+        """End the app from within, as closing the window does."""
+        self.leaving.set()
+        if self.window is not None:
+            self.window.destroy()
+
+    def update(self, what: str) -> None:
+        """What the window asks for about newer versions."""
+        acts = {"check": self.updates.check, "install": self.updates.install, "stop": self.updates.stop,
+                "page": self.updates.show}
+        if what not in acts:
+            raise ValueError("Unknown thing to do about updates.")
+        acts[what]()
+
     def close(self) -> None:
         """The window is closed. What is saved is saved; the model is not needed any more. An Ollama
         that a ProofLens started ends with the last window. Any other is left running, since other
         programs may use it, but without our model in its memory."""
         self._stop.set()
         self.stop_setup()
+        self.updates.stop()
         self.ahead.let_go(for_good=True)
         end = time.monotonic() + 3  # until the model has been told to stop writing
         while self.job["state"] == "running" and time.monotonic() < end:
@@ -887,6 +907,8 @@ class Controller:
                 self._choose_summaries(changes["summaries"])
             if changes.get("readers") in ("one", "all"):
                 self.settings.data["readers"] = changes["readers"]
+            if isinstance(changes.get("updates"), bool):
+                self.settings.data["updates"] = changes["updates"]
             if "claudeLimit" in changes:
                 self._change_limit(changes["claudeLimit"])
             self._weigh()
@@ -913,7 +935,9 @@ class Controller:
             "settings": {"model": self.settings.data["model"], "reader": self.settings.data["reader"],
                          "readers": self.settings.data.get("readers", "one"),
                          "summaries": self.settings.data.get("summaries", "local"),
-                         "claudeLimit": self.budget.limit},
+                         "claudeLimit": self.budget.limit,
+                         "updates": self.settings.data.get("updates") is not False},
+            "update": self.updates.status(),
             "carefulSeconds": self._careful_seconds(),
             "spent": self.budget.spent,
             "limitHit": self.budget.hit,
@@ -1018,6 +1042,8 @@ def make_server(controller: Controller, port: int = 0) -> ThreadingHTTPServer:
                     controller.set_up(str(body.get("what", "")))
                 elif path == "/api/stop-setup":
                     controller.stop_setup()
+                elif path == "/api/update":
+                    controller.update(str(body.get("what", "")))
                 elif path == "/api/stop":
                     controller.stop()
                 elif path == "/api/download-mathlib":
@@ -1072,6 +1098,8 @@ def main(argv: list[str] | None = None) -> int:
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     controller.load_ahead()
+    if updates.program_folder() is not None:  # run from source it is updated with git
+        controller.updates.at_start(look=controller.settings.data.get("updates") is not False)
     if args.file:
         try:
             controller.start(args.file)
@@ -1081,11 +1109,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_window:
         print(url, flush=True)
         try:
-            while True:
-                time.sleep(3600)
+            while not controller.leaving.wait(3600):
+                pass
         except KeyboardInterrupt:
-            controller.close()
-            return 0
+            pass
+        controller.close()
+        return 0
 
     import webview
 

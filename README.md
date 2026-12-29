@@ -1642,9 +1642,34 @@ rights, and ProofLens can be removed again under Settings, Apps, Installed
 apps. Removing it keeps the readings it saved. If you would rather not run an
 installer, `ProofLens-win64.zip` is the same program as a folder: unpack it
 anywhere and start `ProofLens.exe`. Both files are made by
-`packaging\build.ps1` and land in `dist\`.
+`packaging\build.ps1` and land in `dist\`; those of published versions are on
+the [releases page](https://github.com/chromechris/ProofLens/releases). They are not signed, so
+Windows may ask before it runs one that a browser has downloaded.
 
-Run a newer `ProofLens-Setup.exe` to update. It looks for the ProofLens that is
+**Updates.** From version 1.6.0 on, ProofLens looks for a newer version as it opens. If
+there is one, a line at the top says so: **Update now** downloads it, closes
+ProofLens, replaces it and opens it again; **What is new** shows its page on
+GitHub; **Not now** puts it off until the next start. Nothing is downloaded or
+installed unless you ask. What ProofLens saved, its settings and your shortcuts stay as
+they are.
+
+- Looking is one request to GitHub for the latest release of this repository.
+  It carries nothing about you, your computer or your files, though GitHub sees your
+  internet address, as with any page. Untick **Check when ProofLens opens** on the first
+  screen to switch it off; **Check for updates** beside it looks at once.
+  Without the internet nothing is said, and everything else works.
+- The setup program is run only if it comes from this repository's releases and
+  is, to the byte, the file whose SHA-256 GitHub gives for it. That guards
+  against a damaged or exchanged download, and not against someone who has got hold of the
+  GitHub account itself.
+- If the update fails, the version you had is still there. If another
+  ProofLens window is open, the update waits until you close it.
+- An unpacked `ProofLens-win64.zip` updates itself in its folder. Run from
+  source, ProofLens does not look: use git.
+- Versions before 1.6.0 do not look for updates. Install 1.6.0 over them once,
+  by hand.
+
+You can also run a newer `ProofLens-Setup.exe` yourself. It looks for the ProofLens that is
 installed, by its entry under Installed apps and in the usual folder, and says
 what it found before it does anything:
 
@@ -1837,8 +1862,10 @@ they have their own installers and updates, and the app fetches or points to
 each. Its own Lean extractor comes compiled for Lean 4.36, and is compiled on
 your computer for any other version, or if the one it came with does not run.
 It keeps its settings, saved explanations and the extractor
-in `%LOCALAPPDATA%\ProofLens`. Nothing leaves the machine: the app
-talks only to Lean and to Ollama on this computer, and works offline. The one
+in `%LOCALAPPDATA%\ProofLens`. Your proofs do not leave the machine: the app
+works with Lean and Ollama on this computer, and works offline. As it opens it
+asks GitHub whether there is a newer version, which can be switched off (see
+[Setup](#setup)); and what is missing is downloaded when you ask for it. The one
 exception is yours to make: with **Summaries: Claude** the proofs whose
 summaries are written go to Anthropic (see [The Claude API](#the-claude-api)).
 
@@ -1857,6 +1884,19 @@ piece), `dist\ProofLens-win64.zip` (the same, zipped) and
 `dist\ProofLens-Setup.exe` (the installer, which carries the zip). The
 installer is `packaging\setup_app.py`: a small program of our own, so that
 building it needs nothing beyond what builds the app.
+
+To publish that build as a release, which is what every ProofLens looks for: raise the
+version in `prooflens/__init__.py`, build, commit and push, write what is new
+into a file, and run
+
+```powershell
+.venv\Scripts\python packaging\release.py notes.md --publish
+```
+
+Without `--publish` it only looks. It refuses a version that is not newer than
+the published one, code that is not on GitHub, a build older than the code, and a setup
+program that installs another version than it should. It needs GitHub's `gh`, signed in.
+
 To run the app from source instead: `.venv\Scripts\python -m prooflens.app`.
 
 ### When something is interrupted
@@ -1978,7 +2018,8 @@ the fixed words for what is given and to be proved and the parser for Lean's
 formulas (`tests/test_openings.py`, `tests/test_formula.py`), the audit rules, the overview, the app's job runner and its local server
 against scripted stand-ins, the careful check with its Cancel among them; the exported documents, the model download
 (against a stand-in for Ollama) and the installer (into temporary folders,
-with a made-up program, in `tests/test_setup.py`) are checked as well. One test prints a PDF with the
+with a made-up program, in `tests/test_setup.py`) are checked as well, and so are
+updates (against a stand-in for GitHub, in `tests/test_updates.py`). One test prints a PDF with the
 browser and is skipped where neither Edge nor Chrome is installed. The Claude backend is tested against a stand-in for the API, so no
 key is needed; four of those tests are skipped where the `anthropic` package
 is not installed.
@@ -2057,7 +2098,7 @@ Copyright 2026 Chris Avila. ProofLens is released under the Apache License,
 Version 2.0; the full text is in [LICENSE](LICENSE). It comes without any
 warranty.
 
-Two parts were made by others and keep their own notices:
+In the source, two parts were made by others and keep their own notices:
 
 - [KaTeX](https://katex.org), in `prooflens/vendor/katex`, which draws the
   formulas: MIT License, text in
@@ -2065,3 +2106,6 @@ Two parts were made by others and keep their own notices:
 - `tests/fixtures/Imo1964Q1.lean`, by Kevin Buzzard, from
   [Mathlib](https://github.com/leanprover-community/mathlib4): Apache License,
   Version 2.0.
+
+The packaged app also contains Python, Lean's runtime and the libraries it uses. Their
+license texts are in its folder, under `_internal\licenses`.

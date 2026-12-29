@@ -14,6 +14,10 @@ What ProofLens saved, in %LOCALAPPDATA%\\ProofLens, is kept in every case.
     ProofLens-Setup.exe --quiet --dir D:\\x   ... into another folder
     ProofLens-Setup.exe --quiet --no-shortcuts --no-register   copy the files only: a copy beside
                                              the installed one, which is left alone
+    ProofLens-Setup.exe --update --dir D:\\x  what ProofLens itself starts when the user asks it to
+                                             update: wait until it is closed, replace it, start
+                                             it again (prooflens/updates.py; versions that are out
+                                             in the world start it so, so these words must stay)
     ProofLens-Setup.exe --try-in D:\\y       everything (folder, shortcuts, and an entry of another
                                              name) in a folder for trying the setup program out
 """
@@ -481,7 +485,122 @@ def install(target: Path | None = None, desktop: bool = True, shortcuts: bool = 
         return target / "ProofLens.exe", (note + "".join("\n" + line for line in trouble)).strip()
 
 
+def update(target: Path, places: Places, registry: bool = True, report=lambda line: None,
+           given_up=lambda: False) -> tuple[Path, str]:
+    """Replace the copy in `target`, which has started this program and is closing. Shortcuts are
+    left as the user has them: there is none on the desktop afterwards if there was none before."""
+    if not is_install(target):
+        raise SetupFailed(f"There is no ProofLens in {target}. Nothing was changed.")
+    report("Waiting for ProofLens to close…")
+    began = time.monotonic()
+    while _in_use(target, 0.3):
+        if given_up():
+            raise SetupFailed("The update was cancelled. Nothing was changed.")
+        if time.monotonic() - began > 8:
+            report("Waiting for ProofLens to close. If another ProofLens window is open, close it too.")
+    return install(target, desktop=desktop_shortcut_there(places), shortcuts=registry, registry=registry,
+                   report=report, places=places)
+
+
+def open_app(exe: Path) -> None:
+    subprocess.Popen([str(exe)], cwd=str(exe.parent), env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+
+
 # --- the window ----------------------------------------------------------------------------------
+
+def update_window(places: Places, target: Path, registry: bool = True) -> int:
+    """The update that ProofLens has started. It needs no answer; the window says what is going
+    on, and stays only if something is to be told."""
+    import queue
+    import threading
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("ProofLens Update")
+    root.resizable(False, False)
+    try:
+        root.iconbitmap(default=str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "ProofLens.ico"))
+    except tk.TclError:
+        pass
+    frame = ttk.Frame(root, padding=22)
+    frame.grid()
+    ttk.Label(frame, text=f"Updating ProofLens to {VERSION}", font=("Segoe UI", 13, "bold")).grid(sticky="w")
+    bar = ttk.Progressbar(frame, mode="indeterminate", length=440)
+    bar.grid(sticky="we", pady=(14, 4))
+    status = ttk.Label(frame, text="", wraplength=440, justify="left")
+    status.grid(sticky="w", pady=(6, 10))
+    buttons = ttk.Frame(frame)
+    buttons.grid(sticky="e")
+    said: queue.Queue = queue.Queue()  # from the thread that works, as in `window`
+    given_up = threading.Event()
+    state = {"busy": True}
+
+    def work() -> None:
+        try:
+            said.put(("installed", update(target, places, registry, lambda line: said.put(("status", line)), given_up.is_set)))
+        except Exception as e:
+            said.put(("failed", str(e) or repr(e)))
+
+    def begin() -> None:
+        given_up.clear()
+        state["busy"] = True
+        again.grid_remove()
+        show.grid_remove()
+        cancel.config(text="Cancel", state="normal")
+        status.config(foreground="")
+        bar.grid()
+        bar.start(12)
+        threading.Thread(target=work, daemon=True).start()
+        listen()
+
+    def start_it() -> None:
+        try:
+            open_app(target / "ProofLens.exe")
+        except OSError as e:
+            status.config(text=f"ProofLens could not be started: {e}", foreground="#a6262b")
+            return
+        root.destroy()
+
+    def listen() -> None:
+        try:
+            while True:
+                what, value = said.get_nowait()
+                if what == "status":
+                    status.config(text=value)
+                    cancel.config(state="normal" if value.startswith("Waiting") else "disabled")
+                    continue
+                state["busy"] = False
+                bar.stop()
+                bar.grid_remove()
+                cancel.config(text="Close", state="normal")
+                show.grid(row=0, column=2)
+                if what == "installed":
+                    if not value[1]:
+                        return start_it()
+                    status.config(text=f"ProofLens {VERSION} is installed.\n{value[1]}")
+                else:
+                    status.config(text=value, foreground="#a6262b")
+                    again.grid(row=0, column=1, padx=(0, 8))
+                return
+        except queue.Empty:
+            root.after(80, listen)
+
+    def close() -> None:
+        if state["busy"]:
+            given_up.set()  # heeded while it waits; after that it is a matter of seconds
+        else:
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close)
+    cancel = ttk.Button(buttons, text="Cancel", command=close)
+    cancel.grid(row=0, column=0, padx=(0, 8))
+    again = ttk.Button(buttons, text="Try again", command=begin)
+    show = ttk.Button(buttons, text="Open ProofLens", command=start_it)
+    begin()
+    root.mainloop()
+    return 0
+
 
 def greeting(found: list[Copy], target: Path) -> tuple[str, str]:
     """What the window says about what is installed, and the word on its button."""
@@ -581,7 +700,7 @@ def window(places: Places, chosen: Path | None = None) -> int:
                     status.config(text=f"ProofLens {VERSION} is installed. You will find it in the Start menu."
                                   + ("\n" + note if note else ""), foreground="#1d7a46")
                     away.grid_remove()
-                    go.config(state="normal", text="Open ProofLens", command=open_app)
+                    go.config(state="normal", text="Open ProofLens", command=start_it)
                     cancel.config(state="normal", text="Close")
                     return
                 look()
@@ -607,9 +726,8 @@ def window(places: Places, chosen: Path | None = None) -> int:
     def start() -> None:
         begin("install")
 
-    def open_app() -> None:
-        subprocess.Popen([str(state["exe"])], cwd=str(state["exe"].parent),
-                         env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+    def start_it() -> None:
+        open_app(state["exe"])
         root.destroy()
 
     def close() -> None:
@@ -652,6 +770,7 @@ def tell(text: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ProofLens-Setup")
     parser.add_argument("--quiet", action="store_true", help="install without showing a window")
+    parser.add_argument("--update", action="store_true", help="wait until the ProofLens in --dir is closed, replace it and start it again")
     parser.add_argument("--dir", help="where to install (default: where ProofLens is, or your own Programs folder)")
     parser.add_argument("--no-desktop", action="store_true")
     parser.add_argument("--no-shortcuts", action="store_true")
@@ -660,6 +779,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     places = places_in(Path(args.try_in)) if args.try_in else usual_places()
     target = Path(args.dir) if args.dir else None
+    if args.update:
+        return update_window(places, (target or choose_target(places)).resolve(), registry=not args.no_register)
     if not args.quiet:
         return window(places, target)
     try:

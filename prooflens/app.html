@@ -96,6 +96,9 @@ dialog.small { width: min(520px, 92vw); }
 .setup .what small { display: block; color: var(--muted); font-size: 12.5px; }
 .setup .what small.bad { color: var(--bad); }
 .notice.ok { background: var(--accent-soft); }
+.welcome .about { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 26px; font-size: 13px; }
+.about button { padding: 3px 10px; }
+.about label { display: inline-flex; align-items: center; gap: 6px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -121,6 +124,7 @@ dialog.small { width: min(520px, 92vw); }
   <button id="again" title="Have the model write the explanations of these proofs anew">Explain again</button>
   <button id="export" title="One reading of this file as a PDF, a web page, LaTeX or Markdown" disabled>Export…</button>
 </div>
+<div id="update" role="status"></div>
 <div id="notices"></div>
 <div class="progress" id="progress" hidden>
   <div class="track" id="track"><i></i></div><span id="message"></span>
@@ -146,7 +150,10 @@ dialog.small { width: min(520px, 92vw); }
       <h2>Recent files</h2>
       <ul class="recent" id="recent"></ul>
     </div>
-    <p style="color: var(--muted); font-size: 13px">ProofLens __VERSION__</p>
+    <p class="about">ProofLens __VERSION__
+      <button id="updateCheck">Check for updates</button>
+      <label title="ProofLens asks GitHub for the number of the latest version. Nothing about you or your files is sent, and nothing is installed unless you say so."><input type="checkbox" id="updateAuto"> Check when ProofLens opens</label>
+      <span id="updateSays"></span></p>
   </section>
   <iframe id="view" title="Explained proofs" hidden></iframe>
 </main>
@@ -341,6 +348,57 @@ function setupRow(n) {
   return li;
 }
 
+// A newer version of ProofLens. Nothing is fetched or installed unasked; "Not now" holds until the next start.
+let updateLater = '';
+const megabytes = bytes => Math.max(1, Math.round(bytes / 1e6)) + ' MB';
+function updateNotice() {
+  const u = state.update;
+  const button = (box, label, act, title) => {
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    if (title) btn.title = title;
+    btn.addEventListener('click', act);
+    box.append(btn, ' ');
+  };
+  const page = box => button(box, 'What is new', () => ask('/api/update', {what: 'page'}), 'Opens the page of this version on GitHub, in your browser');
+  if (u.state === 'downloading') {
+    const box = notice('ok', 'Downloading ProofLens ' + u.version + ' (' + megabytes(u.size) + '): ');
+    const done = document.createElement('span');
+    done.id = 'updateDone';
+    box.append(done, ' ProofLens will close and open again by itself. ');
+    button(box, 'Cancel', () => ask('/api/update', {what: 'stop'}));
+    return box;
+  }
+  if (u.state === 'starting') return notice('ok', 'ProofLens ' + u.version + ' is being installed. ProofLens closes now and opens again by itself.');
+  if (!u.version || updateLater === u.version) return null;
+  if (u.state === 'available') {
+    const busy = state.job.state === 'running';
+    const box = notice('ok', 'ProofLens ' + u.version + ' is available. You have __VERSION__. ' + (u.installs
+      ? 'Updating downloads ' + megabytes(u.size) + ' from GitHub, then ProofLens closes and opens again as the new version. Your explanations and settings are kept.' +
+        (busy ? ' What is being written now stops there; you can go on with it afterwards.' : '')
+      : 'This copy cannot replace itself: get the new version from its page.') + ' ');
+    if (u.installs) button(box, 'Update now', () => ask('/api/update', {what: 'install'}));
+    page(box);
+    button(box, 'Not now', () => { updateLater = u.version; draw(); });
+    return box;
+  }
+  if (u.state === 'error') {
+    const box = notice('bad', 'ProofLens ' + u.version + ' was not installed. ' + u.message + ' ');
+    if (u.installs) button(box, 'Try again', () => ask('/api/update', {what: 'install'}));
+    page(box);
+    button(box, 'Not now', () => { updateLater = u.version; draw(); });
+    return box;
+  }
+  return null;
+}
+function drawUpdateLine() {
+  const u = state.update, busy = ['checking', 'downloading', 'starting'].includes(u.state);
+  $('updateCheck').disabled = busy;
+  $('updateAuto').checked = state.settings.updates;
+  $('updateSays').textContent = u.state === 'checking' ? 'Checking…' : u.state === 'none' ? 'This is the latest version.'
+    : u.state === 'available' ? 'ProofLens ' + u.version + ' is available.' : u.state === 'error' && !u.version ? u.message : '';
+}
+
 async function showPage(version, generation) {
   const frame = $('view');
   // The same file as before: the page takes in what is new and redraws only the proofs
@@ -439,6 +497,15 @@ function draw() {
     $('setup').dataset.drawn = listed0;
     $('setup').replaceChildren(...rows);
   }
+  drawUpdateLine();
+  // Redrawn only when something else is to be said: the percentage goes on under a button being pressed.
+  const update = updateNotice();
+  const says = update ? update.className + update.textContent : '';
+  if ($('update').dataset.drawn !== says) {
+    $('update').dataset.drawn = says;
+    $('update').replaceChildren(...(update ? [update] : []));
+  }
+  if ($('updateDone')) $('updateDone').textContent = Math.floor(100 * state.update.done / state.update.size) + '%.';
   const notices = [];
   // With no proof in the file nothing is missing for it.
   const noProofs = job.state === 'done' && job.proofs && !job.proofs.all;
@@ -595,7 +662,7 @@ async function refresh() {
 
 async function loop() {
   await refresh();
-  setTimeout(loop, state && (state.job.state === 'running' || state.setup.state === 'running') ? 700 : 2500);
+  setTimeout(loop, state && (state.job.state === 'running' || state.setup.state === 'running' || ['checking', 'downloading'].includes(state.update.state)) ? 700 : 2500);
 }
 
 $('open').addEventListener('click', pick);
@@ -624,6 +691,9 @@ $('limit').addEventListener('change', e => {
   ask('/api/settings', {claudeLimit: Number.isFinite(claudeLimit) ? claudeLimit : 0});
 });
 $('readers').addEventListener('change', e => api('/api/settings', {readers: e.target.value}).then(refresh));
+
+$('updateCheck').addEventListener('click', () => { updateLater = ''; ask('/api/update', {what: 'check'}); });
+$('updateAuto').addEventListener('change', e => ask('/api/settings', {updates: e.target.checked}));
 
 // Pasted code
 function openPaste() {
