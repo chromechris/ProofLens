@@ -52,6 +52,64 @@ def traps (e : Expr) : Array String := Id.run do
   if has (·.isConstOf ``Nat.pred) then found := found.push "natPred"
   return found
 
+/-- Whether nothing in `e` shows what kind of number it is: numerals, whole numbers carried
+over by a cast, and arithmetic on these. -/
+partial def onlyWhole (e : Expr) : Bool :=
+  match e.consumeMData.getAppFn, e.consumeMData.getAppArgs with
+  | .const n _, a =>
+    if n == ``OfNat.ofNat || n == ``Nat.cast || n == ``Int.cast || n == ``Zero.zero || n == ``One.one then true
+    else if #[``HAdd.hAdd, ``HMul.hMul, ``HSub.hSub, ``HDiv.hDiv].contains n && a.size == 6 then
+      onlyWhole a[4]! && onlyWhole a[5]!
+    else if n == ``HPow.hPow && a.size == 6 then onlyWhole a[4]!
+    else if (n == ``Neg.neg || n == ``Inv.inv) && a.size == 3 then onlyWhole a[2]!
+    else if n == `Finset.sum || n == `Finset.prod then
+      match a.back? with
+      | some (.lam _ _ b _) => onlyWhole b
+      | _ => false
+    else false
+  | _, _ => false
+
+/-- The kinds of number in which such a formula says what a reader takes it to say. -/
+def plainNumbers : Array Name :=
+  #[``Nat, ``Int, ``Rat, `NNRat, `Real, `NNReal, `ENNReal, `EReal, `ENat, `PNat, `Complex, `Cardinal, `Ordinal]
+
+/-- The type and the sides of a relation between such numbers in another kind of number. -/
+def hiddenKind? (e : Expr) : Option Expr :=
+  let sides : Option (Expr × Array Expr) :=
+    if e.isAppOfArity ``Eq 3 || e.isAppOfArity ``Ne 3 then some (e.getArg! 0, #[e.getArg! 1, e.getArg! 2])
+    else if e.isAppOfArity ``Dvd.dvd 4 then some (e.getArg! 0, #[e.getArg! 2, e.getArg! 3])
+    else if e.isAppOfArity `IsUnit 3 || e.isAppOfArity `IsSquare 3 || e.isAppOfArity `IsNilpotent 4 then
+      some (e.getArg! 0, #[e.appArg!])
+    else none
+  match sides with
+  | some (ty, xs) =>
+    if xs.all onlyWhole && !(xs.size == 2 && xs[0]! == xs[1]!) && !(ty.getAppFn.isConst && plainNumbers.contains ty.getAppFn.constName!) then some ty else none
+  | none => none
+
+/-- What a printed formula leaves out. `3 ^ m = -1` in `ZMod n` is true there, and never as it is
+printed: each such relation in `e` with the kind of number it is about, as `hidden`, the relation and
+the kind, with tabs between. And `∃ U, a ∈ U` does not say that `U` is an open set: each variable
+that is said to exist, as `over`, its name and its type. The type is left empty where it depends on
+other variables of the formula, which Lean may print there under other names. -/
+def hidden (e : Expr) : MetaM (Array String) := do
+  let exists? (x : Expr) := x.isAppOfArity ``Exists 2 || x.isAppOfArity `ExistsUnique 2
+  if (e.find? fun x => exists? x || (hiddenKind? x).isSome).isNone then return #[]
+  let found ← IO.mkRef (#[] : Array String)
+  let outer ← getLCtx
+  try
+    Meta.forEachExpr e fun x => do
+      if let some ty := hiddenKind? x then
+        let said := s!"hidden\t{(← ppExpr x).pretty}\t{(← ppExpr ty).pretty}"
+        found.modify fun a => if a.contains said then a else a.push said
+      if exists? x then
+        if let .lam name ty _ _ := x.appArg! then
+          unless name.hasMacroScopes || name.isAnonymous || (← isProp ty) do
+            let kind ← if ty.hasAnyFVar (!outer.contains ·) then pure "" else pure (← ppExpr ty).pretty
+            let said := s!"over\t{name}\t{kind}"
+            found.modify fun a => if a.contains said then a else a.push said
+  catch _ => pure ()
+  found.get
+
 /-- One goal: its hypotheses and target, pretty-printed by Lean. -/
 def goalJson (g : MVarId) : MetaM Json := do
   let some decl := (← getMCtx).findDecl? g
@@ -67,7 +125,7 @@ def goalJson (g : MVarId) : MetaM Json := do
       let isP ← try isProp ty catch _ => pure false
       let mut fields : List (String × Json) := [
         ("name", toJson ld.userName.toString), ("type", toJson tyStr), ("isProp", toJson isP),
-        ("traps", toJson (traps ty)),
+        ("traps", toJson (traps ty ++ (← if isP then hidden ty else pure #[]))),
         -- Lean's identity for this hypothesis: two hypotheses may share a name.
         ("fvar", toJson ld.fvarId.name.toString)]
       if let some v := ld.value? then
@@ -85,7 +143,7 @@ def goalJson (g : MVarId) : MetaM Json := do
     return Json.mkObj [
       ("id", toJson g.name.toString), ("tag", tag), ("hyps", Json.arr hyps),
       ("target", toJson target), ("isProp", toJson isP),
-      ("traps", toJson (traps targetExpr)), ("pretty", toJson pretty)]
+      ("traps", toJson (traps targetExpr ++ (← hidden targetExpr))), ("pretty", toJson pretty)]
 
 def goalsJson (ctx : ContextInfo) (goals : List MVarId) : IO (Array Json) :=
   ctx.runMetaM {} (goals.toArray.mapM goalJson)
@@ -132,7 +190,7 @@ def linkStatement (mctx : MetavarContext) (found : ContextInfo × TermInfo) :
     let e ← instantiateMVars ty
     let isP ← try isProp e catch _ => pure false
     if isP then
-      return [("states", toJson (← ppExpr e).pretty), ("statesTraps", toJson (traps e))]
+      return [("states", toJson (← ppExpr e).pretty), ("statesTraps", toJson (traps e ++ (← hidden e)))]
     else
       return []
 

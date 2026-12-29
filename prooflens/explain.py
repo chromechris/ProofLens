@@ -25,7 +25,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -499,6 +499,8 @@ class Sheet:
     stated: set[str] = frozenset()  # "name : statement", as shown, of every fact known in this part
     around: set[str] = frozenset()  # every name, as shown, of a variable or a fact in this part
     things: set[str] = frozenset()  # those of them that are the name of a variable somewhere in it
+    kinds: set[str] = frozenset()  # "name : type", as shown, of these
+    over: dict[str, str] = field(default_factory=dict)  # what a variable after ∃ ranges over, which Lean does not print
 
     def known(self, numbers: list[int]) -> str:
         """What Lean records as known, and as still to prove, where the first step among these
@@ -698,7 +700,7 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
                 name = h["name"].translate(_SUB_SUPER)  # h₁ is written h_1 or h1 in LaTeX
                 (facts if h.get("isProp") else objects).add(name)
     origin = {gid: (step, plain(note)) for gid, (step, note) in origin.items()}
-    stated, around, things = set(), set(), set()
+    stated, around, things, kinds = set(), set(), set(), set()
     for h in (h for g in part_goals for h in g["hyps"]):
         name = plain(_shown(h["name"]))
         around.add(name)
@@ -706,8 +708,17 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
             stated.add(f"{name} : {plain(_one_line(h['type']))}")
         else:
             things.add(name)
+            kinds.add(f"{name} : {plain(_one_line(h['type']))}")
+    ranges: dict[str, set[str]] = {}
+    said_of = [holder.get("traps") or () for g in part_goals for holder in (g, *g["hyps"])] + [n.states_traps for n in sub.walk()]
+    for trap in (t for traps in said_of for t in traps if t.startswith("over\t")):
+        _, name, kind = trap.split("\t")
+        ranges.setdefault(name, set()).add(_one_line(kind))
+    # Not said: one letter with two ranges, and a name such as `n_1`, which Lean also gives to a second `n`.
+    over = {name: plain(kind) for name, (kind, *others) in ranges.items()
+            if kind and not others and "✝" not in kind and not re.search(r"_\d+$", name)}
     return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin,
-                 stated, around, things)
+                 stated, around, things, kinds, over)
 
 
 # ---------------------------------------------------------------------------
@@ -1910,7 +1921,7 @@ def _stand_in(sh: Sheet, number: int, audience: str) -> dict:
     states a goal is put into words by fixed code (see `openings`); any other is shown as it is."""
     if not _states_a_goal(sh, number):
         return _exact_item(sh, number)
-    said = openings.sentence(sh.shown[number - 1], audience, sh.stated, sh.around, sh.things)
+    said = openings.sentence(sh.shown[number - 1], audience, sh.stated, sh.around, sh.things, sh.kinds, sh.over)
     return {"text": said, "steps": sh.lines[number - 1]["steps"], "lines": [number - 1], "fixed": True}
 
 

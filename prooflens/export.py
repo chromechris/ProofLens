@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import safely, stopping
+from . import conventions, safely, stopping
 from .accuracy import caution
 from .explain import AUDIENCES
 from .model import Document, Node, Theorem
@@ -103,6 +103,7 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
         by = (((entry or {}).get("overview", {}).get("by") or {}).get(reader) or {}).get("name", "") if overview else ""
         gone = ((entry or {}).get("overview", {}).get("dropped") or {}).get(reader, 0) if overview else 0
         proofs.append({"name": thm.label, "statement": thm.statement, "doc": thm.doc, "rests": [r["text"] for r in thm.rests],
+                       "conventions": conventions.notes(thm),
                        "overview": overview,
                        "overview_gap": _gap(gone), "overview_by": by,
                        "parts": parts, "shape": thm.shape(), "pieces": thm.pieces,
@@ -199,6 +200,8 @@ def to_markdown(data: dict) -> str:
         out += ["```lean", proof["statement"], "```", ""]
         for note in proof["rests"]:
             out += [f"**{note}**", ""]
+        if proof["conventions"]:
+            out += [conventions.HEAD, "", *(f"- {note}" for note in proof["conventions"]), ""]
         if proof["overview"]:
             out += [f"**In short{_by(proof)}.** " + " ".join(proof["overview"])
                     + (f" *{proof['overview_gap']}*" if proof.get("overview_gap") else ""), ""]
@@ -356,6 +359,9 @@ def to_latex(data: dict) -> str:
         out += [_tex_block(proof["statement"]), ""]
         for note in proof["rests"]:
             out += [f"\\noindent\\textbf{{{_tex_text(note.replace('`', ''))}}}", ""]
+        if proof["conventions"]:
+            out += ["\\noindent " + _tex_text(conventions.HEAD), "\\begin{itemize}",
+                    *("\\item " + _tex_prose(note) for note in proof["conventions"]), "\\end{itemize}", ""]
         if proof["overview"]:
             out += [f"\\noindent\\textbf{{In short{_tex_text(_by(proof))}.}} " + " ".join(_tex_prose(s) for s in proof["overview"])
                     + (f" \\emph{{{_tex_text(proof['overview_gap'])}}}" if proof.get("overview_gap") else ""), ""]
@@ -419,7 +425,7 @@ pre code { background: none; padding: 0; font-size: 1em; }
 .record code { background: #fff; }
 ul.exact { list-style: none; padding: 0; font: .92rem/1.5 system-ui, "Segoe UI", sans-serif; }
 ul.exact li { margin: 0 0 .45rem; }
-ul.exact li > code { display: block; background: none; padding: 0; color: var(--muted); }
+ul.exact code.step { display: block; background: none; padding: 0; color: var(--muted); }
 .size { color: var(--muted); font-size: .88rem; font-family: system-ui, "Segoe UI", sans-serif; }
 details { margin-top: .8rem; }
 summary { cursor: pointer; color: var(--muted); font: .9rem system-ui, "Segoe UI", sans-serif; }
@@ -454,6 +460,9 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
             out.append(f'<p class="nomath">{_h(proof["doc"])}</p>')
         out.append(f'<pre class="nomath"><code>{html.escape(proof["statement"])}</code></pre>')
         out += [f'<p class="nomath"><strong>{_h(note)}</strong></p>' for note in proof["rests"]]
+        if proof["conventions"]:
+            out.append(f'<div class="conventions"><p>{_h(conventions.HEAD)}</p><ul>'
+                       + "".join(f"<li>{_h(note)}</li>" for note in proof["conventions"]) + "</ul></div>")
         if proof["overview"]:
             out.append(f'<p class="short"><b>In short{html.escape(_by(proof))}.</b> ' + " ".join(_h(s) for s in proof["overview"])
                        + (f' <span class="nomath"><i>{html.escape(proof["overview_gap"])}</i></span>'
@@ -466,7 +475,7 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
             if exact:
                 out.append('<ul class="exact nomath">')
                 for item in part["items"]:
-                    step = f"<code>{html.escape(item['lean'].splitlines()[0])}</code>" if item["lean"] else ""
+                    step = f'<code class="step">{html.escape(item["lean"].splitlines()[0])}</code>' if item["lean"] else ""
                     out.append(f'<li style="margin-left:{item["depth"] * 1.4}rem">{step}{_h(item["text"])}</li>')
                 out.append("</ul>")
                 continue

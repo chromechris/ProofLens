@@ -111,6 +111,7 @@ def _functions(text: str, record: str) -> str:
     return text
 
 
+_HAS_INFINITY = re.compile(r"ℝ≥0∞|ENNReal|EReal|ℕ∞|ENat|WithTop|WithBot|⊤ : ")  # Ioi 0 has ∞ in it there: it is (0, ∞]
 _RAYS = {"Ioi": ("(", r", \infty)"), "Ici": ("[", r", \infty)"), "Iio": (r"(-\infty, ", ")"), "Iic": (r"(-\infty, ", "]")}
 
 
@@ -124,8 +125,10 @@ def _argument(s: str, at: int) -> tuple[str, int] | None:
     return (m[0], m.end()) if m else None
 
 
-def _rays(text: str, record: str) -> str:
+def _rays(text: str, record: str, known: str = "") -> str:
     """Lean's names for the intervals without an end, for a reader who does not know them."""
+    if _HAS_INFINITY.search(record + known):
+        return text
     if not re.search(r"\bI(?:oi|ci|io|ic)\b", record) or re.search(r"[∑∏][^,`]*∈ (?:Finset\.)?I(?:oi|ci|io|ic)", record):
         return text
 
@@ -266,5 +269,5 @@ def put_right(text: str, lines: list[str], record: str, lean_reader: bool) -> st
     text = _twins(_generated(_words(text, quoted), quoted), lines)
     text = _brackets(text, quoted, lean_reader)
     if not lean_reader:
-        text = _projections(_predicates(_rays(text, quoted), quoted), quoted)
+        text = _projections(_predicates(_rays(text, quoted, record), quoted), quoted)
     return text

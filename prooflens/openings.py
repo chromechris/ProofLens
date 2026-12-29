@@ -14,7 +14,7 @@ import re
 from . import formula, words
 from .formula import Unread, Writer, read
 
-_ARROWS = {"⟶": "a morphism", "→*": "a multiplicative homomorphism", "→+": "an additive homomorphism", "→+*": "a ring homomorphism",
+_ARROWS = {"⟶": "a morphism", "→*": "a multiplicative homomorphism that takes 1 to 1", "→+": "an additive homomorphism that takes 0 to 0", "→+*": "a ring homomorphism",
            "→ₗ": "a linear map over {0}", "→L": "a continuous linear map over {0}", "→ₐ": "a homomorphism of algebras over {0}",
            "→ₚ": "a positive linear map over {0}", "→o": "a monotone map", "⥤": "a functor", "≃": "a bijection",
            "≃*": "a multiplicative isomorphism", "≃+": "an additive isomorphism", "≃+*": "a ring isomorphism",
@@ -22,7 +22,7 @@ _ARROWS = {"⟶": "a morphism", "→*": "a multiplicative homomorphism", "→+":
            "≃o": "an order isomorphism", "≃ᵢ": "a bijection that keeps distances", "≅": "an isomorphism",
            "↪": "an injective map", "↪o": "an order embedding",
            "→₀": "a function that is zero at all but finitely many places", "⊣": "an adjunction",
-           "→*₀": "a multiplicative homomorphism that sends 0 to 0", "≃*₀": "a multiplicative isomorphism that sends 0 to 0",
+           "→*₀": "a multiplicative homomorphism that takes 0 to 0 and 1 to 1", "≃*₀": "a multiplicative isomorphism that sends 0 to 0",
            "≌": "an equivalence of categories", "→ₛₗ": "a semilinear map along {0}", "≃ₛₗ": "a semilinear isomorphism along {0}",
            "→SL": "a continuous semilinear map along {0}", "≃SL": "a semilinear isomorphism along {0}, continuous both ways",
            "≃L": "a linear isomorphism over {0}, continuous both ways", "≃ₗᵢ": "a linear isomorphism over {0} that keeps norms",
@@ -73,20 +73,77 @@ def _formula(said: str) -> bool:
 _NOT = "it is not true that "
 
 
+_WORD = re.compile(r"[^\W\d][\w'✝]*")
+
+
 class _Speaker:
     """Says Lean's entries of one line. `facts`: "name : type" of those that are statements;
     `local`: every name that stands for something around this goal; `things`: those of them that
-    stand for a variable."""
+    stand for a variable; `kinds`: "name : type" of these, which tells what they are."""
 
-    def __init__(self, facts: set[str], local: set[str], things: set[str] = frozenset()):
+    def __init__(self, facts: set[str], local: set[str], things: set[str] = frozenset(), kinds: set[str] = frozenset(),
+                 over: dict[str, str] | None = None):
+        # A letter may be one thing in one step and another in the next: then a formula with it is left to Lean.
+        of_name: dict[str, dict[tuple, str]] = {}
+        for name, _, kind in (k.partition(" : ") for k in sorted(kinds)):
+            for n in name.split():
+                of_name.setdefault(n, {})[(kind.rpartition("→ ")[2].split(" ")[0], "→" in kind)] = kind
+        self.unsure = {n for n, found in of_name.items() if len(found) > 1 and not n.startswith("inst")}
+        self.kinds: dict[str, set[str]] = {}
+        for name, _, kind in (k.partition(" : ") for k in kinds):
+            head, *of = kind.split()
+            head = head.lstrip("(").rpartition(".")[2]
+            if len(of) == 1 and name.startswith("inst"):  # `CommRing R`
+                self.kinds.setdefault(of[0], set()).add(head)
+            elif "→" not in of and ":" not in of:
+                for n in name.split():
+                    self.kinds.setdefault(n, set()).add(head)
         self.facts, self.fact_names = facts, {f.partition(" : ")[0] for f in facts} - set(things)
         self.writer = Writer(local, self.fact_names)
+        self.writer.types = {n: kind for name, _, kind in (k.partition(" : ") for k in kinds) for n in name.split()}
+        everything = "\n".join([*kinds, *facts])
+        # Whole numbers may become equal in a ring, 7 = 0 in ZMod 7, unless something says that they do not.
+        self.writer.lossy = bool(re.search(r"ZMod|CharP|ExpChar|: (?:\w*Ring|\w*Semiring|\w*Field|AddMonoidWithOne|AddGroupWithOne) ", everything)
+                                 ) and not re.search(r"CharZero|IsStrictOrderedRing|IsOrderedRing|RCLike", everything)
+        self.writer.convolves = "ArithmeticFunction" in everything or bool({"ζ", "μ", "Λ", "σ"} - set(local)) and "divisors" in everything
+        self.over: dict[str, tuple] = {}  # what a variable after ∃ ranges over, where that can be said
+        for name, kind in (over or {}).items():
+            try:
+                tree = read(kind)
+                self.writer.write(tree)
+            except Unread:
+                continue
+            if not re.match(r"(?:Type|Sort)\b", kind):
+                self.over[name] = tree
         self.leave: set[str] = set()  # signs: a formula with one of them is left as Lean has it
 
     def read(self, text: str) -> tuple:
         if any(sign in text for sign in self.leave):
             raise Unread("a sign with two meanings")
-        return read(text)
+        if self.unsure and self.unsure & set(_WORD.findall(text)):
+            raise Unread("a letter with two meanings")
+        return self.ranged(read(text))
+
+    def ranged(self, tree):
+        """The formula with what its ∃ range over: Lean prints `∃ U, a ∈ U` also where U is an open set."""
+        if not self.over or not isinstance(tree, (tuple, list)):
+            return tree
+        if len(tree) == 4 and tree[0] in ("some", "only") and isinstance(tree[1], list):
+            bound = []
+            for names, how, kind, *rest in tree[1]:
+                if how != "" or not any(n in self.over for n in names):
+                    bound.append((names, how, kind, *rest))
+                    continue
+                for n in names:
+                    how, kind = (":", self.over[n]) if n in self.over else ("", None)
+                    if bound and bound[-1][1:3] == (how, kind):
+                        bound[-1] = ([*bound[-1][0], n], *bound[-1][1:])
+                    else:
+                        bound.append(([n], how, kind, *rest))
+            if any(how == "" for _, how, *_ in bound):  # `∃ n, y ∈ F` would say it of n as well
+                bound = tree[1]
+            return (tree[0], bound, self.ranged(tree[2]), self.ranged(tree[3]))
+        return type(tree)(self.ranged(part) for part in tree)
 
     def maths(self, tree, needs: int = 0) -> str:
         return "$" + self.writer.write(tree, needs) + "$"
@@ -115,7 +172,25 @@ class _Speaker:
             if name == "Fact" and len(args) == 1:
                 return self.applied(args[0])
             said = words.condition(name, len(args))
-        return said.format(*(self.maths(a) for a in args)) if said else ""
+        # `IsUnit ↑I`: an ideal I as a fractional ideal is a unit, not I among the ideals.
+        if said and name in ("IsUnit", "IsNilpotent", "IsSquare", "Irreducible", "Prime") and _carried(args[0]):
+            raise Unread("a property of a thing that is carried over")
+        return words.fitted(said, name, [self.kind(a) for a in args]).format(*(self.maths(a) for a in args)) if said else ""
+
+    def kind(self, tree) -> set[str]:
+        """What is known of a thing: the head of its type and the structures it has."""
+        tree = self.bare(tree)
+        if tree[0] == "name" and tree[1] in self.kinds:
+            return self.kinds[tree[1]]
+        if tree[0] == "in" and tree[1] in ("⊓", "⊔", "+", "*") and tree[2] is None:
+            return self.kind(tree[3])
+        if tree[0] == "app":
+            tree = self.bare(tree[1])
+        if tree[0] == "name" and not self.writer.known(tree[1]):
+            space = tree[1].rpartition(".")[0]
+            if space in words.SUBSTRUCTURES or tree[1] in ("LinearMap.ker", "LinearMap.range", "MonoidHom.ker", "MonoidHom.range"):
+                return {space if space in words.SUBSTRUCTURES else "Submodule"}
+        return {"Submodule"} if tree[0] == "dot" and tree[2] in ("ker", "range") else set()
 
     def limit(self, f, source, target) -> str:
         """`Tendsto f (𝓝 a) (𝓝 b)`, for the filters whose meaning is plain."""
@@ -406,7 +481,7 @@ class _Speaker:
         if first:
             args = [("name", first), *args]
         said = (words.thing_behind(rest[0], len(args)) if len(rest) == 1 else "") if first else words.thing(head[1], len(args))
-        return said.format(*(self.maths(a) for a in args)) if said else ""
+        return words.fitted(said, rest[0] if first else head[1], [self.kind(a) for a in args]).format(*(self.maths(a) for a in args)) if said else ""
 
     def family(self, tree) -> str:
         """`(i : ι) → Group (G i)`: "for all i, G(i) is a group"; "" without words for the structure."""
@@ -537,6 +612,11 @@ _NOW = {"Given ": "What is given: ", "New here: ": "New here: ",
         "Besides what the proof started with: ": "Known here, besides what the proof started with: "}
 
 
+def _carried(tree) -> bool:
+    """Whether the thing is written as carried over from another kind, `↑I`."""
+    return tree[0] == "cast" or tree[0] == "round" and _carried(tree[-1])
+
+
 # The notes the Exact reading has on Lean's notation speak of its signs; here is ordinary notation.
 _NOTES = [
     (re.compile(r"A `/` between natural numbers, here and below, rounds down \(`7 / 2 = 3`\)\."),
@@ -613,13 +693,22 @@ def _as_a_whole(speaker: _Speaker, effect: str) -> list[str]:
     return said
 
 
-def sentence(line: str, audience: str, facts: set[str], local: set[str], things: set[str] = frozenset()) -> str:
+def sentence(line: str, audience: str, facts: set[str], local: set[str], things: set[str] = frozenset(),
+             kinds: set[str] = frozenset(), over: dict[str, str] | None = None) -> str:
     """What a line that states a goal says, for one reader. `line`: as the sheet shows it, with
     primes for daggers; `facts`: "name : type" of every statement known around it; `local`: the
-    names of everything known around it, `things`: those of variables."""
+    names of everything known around it, `things`: those of variables, `kinds`: "name : type" of these."""
     if audience == "lean_learner":
         return _for_lean_reader(line)
-    speaker = _Speaker(facts, local, things)
+    told = {}  # what the line itself says a letter is goes before what it is elsewhere in the part
+    for code in _codes(line):
+        name, colon, kind = code.partition(" : ")
+        if colon and set(name.split()) <= things:
+            told.update(dict.fromkeys(name.split(), kind.partition(" := ")[0]))
+    if told:
+        kinds = {f"{n} : {kind}" for k in kinds for name, _, kind in [k.partition(" : ")] for n in name.split() if n not in told} \
+            | {f"{n} : {kind}" for n, kind in told.items()}
+    speaker = _Speaker(facts, local, things, kinds, over)
     for code in _codes(line):  # `p q : α → Prop`: "p x" is a statement
         if (m := re.fullmatch(r"((?:[^\s:()]+ )+): ((?:[^()→:]+ → )*)Prop", code)) and code not in facts:
             speaker.writer.properties.update(dict.fromkeys(m[1].split(), m[2].count("→")))

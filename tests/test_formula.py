@@ -25,7 +25,7 @@ def latex(lean, local):
     ("√(x + 1)", r"\sqrt{x + 1}"),
     ("∑ i ∈ s, f i + 1", r"(\sum_{i \in s} f(i)) + 1"),  # Lean's sum ends before the `+`
     ("(p → q) → r", r"(p \to q) \to r"),
-    ("p → q → r", r"p \to q \to r"),
+    ("p → q → r", r"p \to (q \to r)"),
     ("s ∪ t ⊆ u", r"s \cup t \subseteq u"),
     # Composition in a category is written the other way round.
     ("f ≫ g", r"g \circ f"),
@@ -100,8 +100,8 @@ def test_what_cannot_be_read_for_certain_is_not_read(lean):
 
 
 def test_a_name_of_the_proof_is_not_taken_for_a_constant():
-    assert latex("Ioi a", {"a"}) == r"(a, \infty)"
-    assert "infty" not in latex("Ioi a", {"a", "Ioi"})
+    assert latex("Ioi a", {"a"}) == r"\{t \mid t > a\}"
+    assert latex("Ioi a", {"a", "Ioi"}) == r"\mathit{Ioi}(a)"
 
 
 # Lean's own parser disagreed with these readings, or a reader was misled by what was written.
@@ -126,4 +126,87 @@ def test_the_same_signs_where_they_do_not_mislead():
 
 def test_two_different_arrows_keep_a_bracket():
     assert latex("R → G →₀ A", {"R", "G", "A"}).startswith(r"R \to (G ")
-    assert latex("p → q → r", NAMES) == r"p \to q \to r"
+    assert latex("p → q → r", NAMES) == r"p \to (q \to r)"
+
+
+# Signs that say something else on paper than the ones Lean prints: found by checking every sign
+# against Mathlib's definitions.
+@pytest.mark.parametrize("lean, written", [
+    ("⋃ y ∈ range f, M y", r"\bigcup_{y \in \operatorname{range}(f)} M(y)"),  # the values of f, not y < f
+    ("∑ i ∈ range n, f i", r"\sum_{i < n} f(i)"),
+    ("fun x y => f x", r"x \mapsto (y \mapsto f(x))"),  # not a function of a pair
+    ("M ⧸ I • ⊤", r"M / (I \cdot \top)"),
+    ("a ⇨ ⊥ = b", r"(a \Rightarrow \bot) = b"),
+    ("A ≃ₗ[R] M →ₗ[R] N", r"A \overset{R\text{-lin.}}{\simeq} (M \overset{R\text{-lin.}}{\to} N)"),
+    ("⟪x, y⟫_ℂ", r"\langle x, y \rangle_{\mathbb{C}}"),
+    ("⟨x, y⟩", "(x, y)"),  # a pair, and no inner product
+    ("⟨x, ⋯⟩ = y", "x = y"),
+    ("A ⊕ B", r"A \amalg B"),  # a disjoint union, not a direct sum
+    ("𝓟 s", r"\operatorname{principal}(s)"),  # not the power set
+    ("X⟦1⟧", "X[1]"),  # a shift, not power series
+    ("x * g • b", r"x \cdot (g \cdot b)"),
+    ("s ∪ t ∩ u", r"s \cup (t \cap u)"),
+    ("⋂ i, M i ∩ t", r"\bigcap_{i} (M(i) \cap t)"),
+    ("(fun x => f x) '' s", r"\{f(x) \mid x \in s\}"),  # not the value at s
+    ("⌊x⌋₊", r"\lfloor x \rfloor_{+}"),
+    ("sᶜ", r"s^{\complement}"),
+    ("{d | d ∣ n}", r"\{d : d \mid n\}"),
+    ("p /ₘ q * r", r"(p \mathbin{\text{div}} q) \cdot r"),
+    ("(fun x => f x)⁻¹", r"x \mapsto (f(x))^{-1}"),  # 1 / f, not the inverse function
+    ("Function.support f", r"\{f \ne 0\}"),
+    ("tsupport f", r"\overline{\{f \ne 0\}}"),
+    ("Finset.Icc a b", r"\{v \mid a \le v \le b\}"),
+    ("𝓕⁻ f", r"\mathcal{F}^{-1}(f)"),
+])
+def test_a_sign_says_on_paper_what_it_says_in_lean(lean, written):
+    assert latex(lean, NAMES) == written
+
+
+def test_intervals_go_by_the_kind_of_number():
+    def of(kind, lean="Ioi a"):
+        writer = Writer({"a", "b", "x"})
+        writer.types = {"a": kind, "b": kind, "x": kind}
+        return writer.write(read(lean))
+    assert of("ℝ") == r"(a, \infty)"
+    assert of("ℝ≥0∞") == r"\{t \mid t > a\}"  # with ∞ in it
+    assert of("ℕ", "Set.Icc a b") == r"\{t \mid a \le t \le b\}" and of("ℝ", "Set.Icc a b") == "[a, b]"
+    assert of("ℝ", "x ∈ Ioi 0") == r"x \in (0, \infty)" and of("ℝ≥0∞", "x ∈ Ioi 0") == r"x \in \{t \mid t > 0\}"
+
+
+@pytest.mark.parametrize("lean", ["f⁻¹ x = y", "(f ^ n) x = y", "1 n = m", "(∫ x, f x ∂μ) = (∫⁻ x, f x ∂μ).toReal", "(a, b, c).2 = x"])
+def test_a_sign_with_two_meanings_stays_in_lean(lean):
+    with pytest.raises(Unread):
+        latex(lean, NAMES)
+
+
+def test_numbers_that_may_become_equal_keep_their_arrows():
+    writer = Writer({"a", "b", "x"})
+    writer.types = {"a": "ℕ", "b": "ℕ", "x": "R"}
+    assert writer.write(read("↑a = ↑b")) == "a = b"
+    writer.lossy = True  # 2 = 9 in ZMod 7
+    for lean in ("↑a = ↑b", "↑a = 0", "IsUnit ↑a"):
+        with pytest.raises(Unread):
+            writer.write(read(lean))
+    assert writer.write(read("↑a * x = 0")) == r"a \cdot x = 0"
+    said = _Speaker(set(), {"p"}, {"p"}, {"p : ℕ", "inst : CommRing R"})
+    assert said.short("↑p = 0") == "`↑p = 0`"
+    assert _Speaker(set(), {"p"}, {"p"}, {"p : ℕ", "inst : Field K", "inst : CharZero K"}).short("↑p = 0") == "$p = 0$"
+
+
+def test_two_names_that_look_the_same_are_refused():
+    with pytest.raises(Unread):
+        latex("c'_1 = c₁'", {"c'_1", "c₁'"})
+
+
+def test_the_product_of_arithmetic_functions_is_a_convolution():
+    said = _Speaker(set(), {"f", "g", "n"}, {"f", "g", "n"}, {"f : ArithmeticFunction R", "g : ArithmeticFunction R", "n : ℕ"})
+    assert said.short("(f * g) n = 0") == r"$(f \ast g)(n) = 0$"
+    assert said.short("f n * g n = 0") == r"$f(n) \cdot g(n) = 0$"
+    assert said.short("f * g = 1") == "`f * g = 1`"  # 1 is not the function that is 1 everywhere
+
+
+@pytest.mark.parametrize("kind, written", [("ℝ → ℝ", r"\frac{1}{f}"), ("G →* H", r"\frac{1}{f}"), ("α ≃ β", "f^{-1}"), ("Perm α", "f^{-1}"), ("G", "f^{-1}")])
+def test_the_reciprocal_of_a_function_is_not_its_inverse(kind, written):
+    writer = Writer({"f", "g"})
+    writer.types = {"f": kind}
+    assert writer.write(read("f⁻¹ = g")) == written + " = g"

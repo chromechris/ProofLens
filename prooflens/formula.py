@@ -532,8 +532,9 @@ class _Reader:
                 inside.append(self.formula())
             self.take(closing)
             if sign == "⟪" and self.kind() == "name" and not self.spaced() and self.tokens[self.at][1].startswith("_"):
-                self.at += 1  # ⟪x, y⟫_𝕜: the field, which the spaces settle
-            return ({"⟨": "angle", "⟪": "inner", "⁅": "bracket"}[sign], inside)
+                field = self.next()[1:]  # ⟪x, y⟫_𝕜: over ℝ and over ℂ it is not the same number
+                return ("inner", inside, ("name", field) if field else None)
+            return ("inner", inside, None) if sign == "⟪" else ({"⟨": "angle", "⁅": "bracket"}[sign], inside)
         if sign == "‖":
             outer, self._closes_norm = self._closes_norm, True
             inside = self.formula()
@@ -613,6 +614,8 @@ def read(text: str) -> tuple:
     signs = _signs(tree, False, set())
     if any((sign, True) in signs and (sign, False) in signs for sign in "-/%"):
         raise Unread("a sign inside a cast and outside one")
+    if "∫⁻" in text and re.search(r"∫(?!⁻)", text):
+        raise Unread("two kinds of integral")  # (∫ x, f x ∂μ) = (∫⁻ x, f x ∂μ).toReal
     return tree
 
 
@@ -665,27 +668,28 @@ def _constant(name: str) -> str:
 _AS_SIGN = {"True": r"\text{true}", "False": r"\text{false}", "Real.pi": r"\pi", "Set.univ": "", "id": r"\mathrm{id}"}
 _FUNCTIONS = {f: "\\" + f.split(".")[-1] for f in ("Real.sin", "Real.cos", "Real.tan", "Real.log", "Real.exp", "Real.sinh",
               "Real.cosh", "Complex.sin", "Complex.cos", "Complex.exp", "Complex.log")}
+_FUNCTIONS.update({"rexp": r"\exp", "cexp": r"\exp"})
 _FUNCTIONS["Complex.log"] = r"\operatorname{Log}"
 _FUNCTIONS.update({"Int.fract": r"\operatorname{frac}", "RCLike.re": r"\operatorname{Re}", "RCLike.im": r"\operatorname{Im}",
-                   "Nat.gcd": r"\gcd", "Int.gcd": r"\gcd", "Function.support": r"\operatorname{supp}"})
+                   "Nat.gcd": r"\gcd", "Int.gcd": r"\gcd"})
+_BEYOND = {"Ioi": ">", "Ici": r"\ge", "Iio": "<", "Iic": r"\le"}
 _HALF_LINES = {"Ioi": r"({0}, \infty)", "Ici": r"[{0}, \infty)", "Iio": r"(-\infty, {0})", "Iic": r"(-\infty, {0}]"}
 _ENDS = {"Icc": (r"\le", r"\le"), "Ico": (r"\le", "<"), "Ioc": ("<", r"\le"), "Ioo": ("<", "<")}
 _CLOSED = {"Icc": "[]", "Ico": "[)", "Ioc": "(]"}
 
 _LATEX = {
-    "↔": r"\leftrightarrow", "→": r"\to", "∨": r"\lor", "∧": r"\land", "×": r"\times", "⊕": r"\oplus", "≃": r"\simeq",
-    "↪": r"\hookrightarrow", "⟶": r"\longrightarrow", "⥤": r"\longrightarrow", "≅": r"\cong", "=": "=", "≠": r"\ne", "<": "<",
+    "↔": r"\leftrightarrow", "→": r"\to", "∨": r"\lor", "∧": r"\land", "×": r"\times", "⊕": r"\amalg",
+    "↪": r"\hookrightarrow", "⟶": r"\longrightarrow", "≅": r"\cong", "=": "=", "≠": r"\ne", "<": "<",
     "≤": r"\le", ">": ">", "≥": r"\ge", "∈": r"\in", "∉": r"\notin", "⊆": r"\subseteq", "⊂": r"\subsetneq", "∣": r"\mid",
     "≪": r"\ll", "≈": r"\approx", "∪": r"\cup", "∩": r"\cap", "\\": r"\setminus", "+": "+", "-": "-", "*": r"\cdot",
     "%": r"\bmod", "•": r"\cdot", "∘": r"\circ", "∘ₗ": r"\circ", "∘L": r"\circ", "⊔": r"\sqcup", "⊓": r"\sqcap",
     "×ˢ": r"\times", "⧸": "/", "∆": r"\mathbin{\triangle}", "⬝ᵥ": r"\cdot", "*ᵥ": r"\cdot", "ᵥ*": r"\cdot",
     "::": r"\mathbin{::}", "⊣": r"\dashv", "+ᵥ": "+", "-ᵥ": "-",
     "≌": r"\simeq", "⋖": r"\lessdot", "++": r"\mathbin{+\!\!+}", "▷": r"\triangleright", "◁": r"\triangleleft", "⊗ₘ": r"\otimes",
-    "⊗ₖ": r"\otimes", "∘ₘ": r"\circ", "∘ₖ": r"\circ", "∘ₛₗ": r"\circ", "∘SL": r"\circ", "/ₘ": r"\mathbin{\text{div}}",
-    "%ₘ": r"\bmod", "⟂ₘ": r"\perp", "⊞": r"\oplus", "⇨": r"\Rightarrow", "on": r"\mathbin{\text{on}}",
+    "⊗ₖ": r"\otimes", "∘ₘ": r"\circ", "∘ₖ": r"\circ", "∘ₛₗ": r"\circ", "∘SL": r"\circ", "%ₘ": r"\bmod", "⟂ₘ": r"\perp", "⊞": r"\oplus", "on": r"\mathbin{\text{on}}",
 }
 # Arrows and equivalences that respect a structure: what stands over the sign.
-_KINDS = {"→*": (r"\to", r"\text{mult.}"), "→+": (r"\to", r"\text{add.}"), "→+*": (r"\to", r"\text{ring}"),
+_KINDS = {"≃": (r"\simeq", r"\text{bij.}"), "⥤": (r"\longrightarrow", r"\text{functor}"), "→*": (r"\to", r"\text{mult.}"), "→+": (r"\to", r"\text{add.}"), "→+*": (r"\to", r"\text{ring}"),
           "→ₗ": (r"\to", "{0}\\text{{-lin.}}"), "→L": (r"\to", "{0}\\text{{-lin., cont.}}"),
           "→ₐ": (r"\to", "{0}\\text{{-alg.}}"), "→ₚ": (r"\to", "{0}\\text{{-lin., pos.}}"), "→o": (r"\to", r"\text{order}"),
           "→₀": (r"\to", r"\text{fin. supp.}"), "→*₀": (r"\to", r"\text{mult., } 0 \mapsto 0"), "≃*₀": (r"\simeq", r"\text{mult., } 0 \mapsto 0"),
@@ -703,10 +707,23 @@ _KINDS = {"→*": (r"\to", r"\text{mult.}"), "→+": (r"\to", r"\text{add.}"), "
           "→ᵇ": (r"\to", r"\text{cont., bounded}"), "≃ᵐ": (r"\simeq", r"\text{meas.}"), "≃*o": (r"\simeq", r"\text{mult., order}"),
           "→*o": (r"\to", r"\text{mult., order}"), "→+*o": (r"\to", r"\text{ring, order}"), "→ₙ*": (r"\to", r"\text{mult., non-unital}"),
           "→ₙ+*": (r"\to", r"\text{ring, non-unital}")}
+_ARROWS = {*_KINDS, "→", "↪", "⟶", "≅", "≌"}
+# Signs between which there is no agreed order: s ∪ t ∩ u. Where two of them meet, there is a bracket.
+_OF_SETS = {"∪", "∩", "\\", "∆", "×ˢ", "×", "⊕", "⊔", "⊓"}
 _ISOMORPHISMS = {"α_": r"\alpha", "β_": r"\beta", "λ_": r"\lambda", "ρ_": r"\rho"}  # of a monoidal category, with their objects
 _OF_A_PROOF = {"1", "2", "mp", "mpr"}  # what is a proof again behind the name of a proof
 _EVERY = 0  # what a place asks for that takes anything
 _ONE = 1024  # what a place asks for that takes only one closed thing
+
+
+def _is_function(kind: str) -> bool:
+    """A type A → B or A →* B as a whole, whose ⁻¹ is taken at each point. (That of A ≃ B is the inverse.)"""
+    depth = 0
+    for at, ch in enumerate(kind):
+        depth += (ch in "([{⟨") - (ch in ")]}⟩")
+        if depth == 0 and ch == "→":
+            return "≃" not in kind and not re.match(r"→[ₗA]", kind[at:])
+    return False
 
 
 class Writer:
@@ -717,25 +734,75 @@ class Writer:
 
     def __init__(self, local: set[str], facts: set[str] = frozenset()):
         self.local, self.facts, self.bound, self.said = set(local), facts, [], {}
+        self.types: dict[str, str] = {}  # what Lean says the variables are, "ℝ", "α → ℕ"
+        self.lossy = False  # whether two whole numbers can become equal when they are carried over, as in ZMod n
+        self.among: set[str] = set()  # the kind of number whose membership is told: x in x ∈ Ioi 0
+        self.convolves = False  # whether `*` may be the convolution of arithmetic functions
         self.properties: dict[str, int] = {}  # variables like `p : α → Prop`: of how many things they say something
 
     # --- names
 
     def symbol(self, name: str) -> str:
         said = _symbol(name)
-        if self.said.setdefault(said, name) != name:
-            raise Unread(f"{name} and {self.said[said]} look alike")
+        look = re.sub(r"('+)(_\{[^{}]*\})$", r"\2\1", said)  # c'_1 and c₁' are the same to the eye
+        if self.said.setdefault(look, name) != name:
+            raise Unread(f"{name} and {self.said[look]} look alike")
         return said
 
     def proves(self, name: str) -> bool:
         """Whether the name stands for a proof where it is written."""
         for names in reversed(self.bound):
             if name in names:
-                return names[name]
+                return names[name][0]
         return name in self.facts
 
     def known(self, name: str) -> bool:
         return name in self.local or any(name in names for names in self.bound)
+
+    def sorts(self, x) -> set[str]:
+        """The kinds of number an expression is made of, "?" for what is not known; none for `0`."""
+        x = self._bare(x) if x[0] == "round" else x
+        if x[0] == "number":
+            return set()
+        if x[0] == "name":
+            for names in reversed(self.bound):
+                if x[1] in names:
+                    return {names[x[1]][1] or "?"}
+            return {"ℝ"} if x[1] in ("π", "Real.pi") else {self.types.get(x[1], "?").rpartition("→ ")[2]}
+        if x[0] == "app":
+            return {"ℝ"} if x[1][0] == "name" and x[1][1].startswith("Real.") else self.sorts(x[1]) if x[1][0] == "name" else {"?"}
+        if x[0] in ("neg", "root"):
+            return self.sorts(x[1])
+        if x[0] == "in" and x[1] in ("+", "-", "*", "/", "^"):
+            return self.sorts(x[3]) | (self.sorts(x[4]) if x[1] != "^" else set())
+        return {"?"}
+
+    def only_carried(self, x) -> bool:
+        """Whether nothing but whole numbers carried over into another kind stands here, `↑p + 1`."""
+        x = self._bare(x) if x[0] == "round" else x
+        if x[0] == "cast":
+            return self.sorts(x[2]) <= {"ℕ", "ℤ", "Nat", "Int"}
+        return x[0] == "number" or x[0] == "neg" and self.only_carried(x[1]) or \
+            x[0] == "in" and x[1] in ("+", "-", "*", "/", "^") and self.only_carried(x[3]) and (x[1] == "^" or self.only_carried(x[4]))
+
+    def loses(self, things) -> bool:
+        """Whether a formula on these would say more without the arrows than with them: `(p : R) = 0`."""
+        return self.lossy and all(map(self.only_carried, things)) and any(_has_cast(x) for x in things)
+
+    def convolved(self, x) -> bool:
+        """Whether this is an arithmetic function, as far as its name and Lean's list tell."""
+        x = self._bare(x)
+        if x[0] == "name":
+            return "ArithmeticFunction" in (self.types.get(x[1], "") or "") or not self.known(x[1]) and (
+                x[1].split(".")[0] in ("ζ", "μ", "σ", "Λ", "ω", "Ω", "ArithmeticFunction"))
+        return x[0] == "in" and x[1] in ("*", "+", "-", "•") and (self.convolved(x[3]) or self.convolved(x[4]))
+
+    def fresh(self, *trees) -> str:
+        """A letter for a variable that this file brings in."""
+        for letter in "tuxyzvwr":
+            if not self.known(letter) and not any(mentions(tree, letter) for tree in trees):
+                return letter
+        raise Unread("no letter left")
 
     def split(self, name: str) -> tuple[str, list[str]]:
         """A dotted name: the variable it begins with, if it does, and the rest."""
@@ -759,6 +826,8 @@ class Writer:
             return _AS_SIGN[name]
         if name in ("π", "∠", "∡"):
             return {"π": r"\pi", "∠": r"\angle", "∡": r"\measuredangle"}[name]
+        if name == "𝓟":
+            return r"\operatorname{principal}"  # the filter of the sets around s; 𝒫 s is the power set
         if name in ("Prop", "Type", "Sort"):
             raise Unread(name)
         if name.startswith("_"):
@@ -819,19 +888,36 @@ class Writer:
             if name not in ("toFun", "measureOf"):
                 raise Unread("applied")
             return self._app(part, args)
+        if head == ("number", "1"):
+            raise Unread("1 as a function")  # the unit of a convolution, the identity, or 1 everywhere
+        if head[0] == "post" and head[1] == "⁻¹" or head[:2] == ("in", "^"):
+            of = head[2] if head[0] == "post" else head[3]
+            kind = self.types.get(of[1], "") if of[0] == "name" else ""
+            if not re.search(r"Perm|≃|Aut|End|→[ₗL]", kind):
+                raise Unread("the inverse or a power of a function, or of its values")
+        if head[0] == "name" and not self.known(head[1]) and head[1].split(".")[-1][:1].isupper() and self.loses(args):
+            raise Unread("a condition on a number carried over")
         if head == ("sign", "𝟙_") and len(args) == 1:
             return rf"\mathbf{{1}}_{{{self.write(args[0])}}}", _ONE
         if head[0] == "name" and not self.known(head[1]):
             short = head[1].split(".")[-1]
             space = head[1].rpartition(".")[0] in ("", "Set", "Finset")
             if space and short in _HALF_LINES and len(args) == 1:
-                return _HALF_LINES[short].format(self.write(args[0])), _ONE
+                kinds = self.sorts(args[0]) | self.among
+                if kinds and kinds <= {"ℝ", "ℚ"}:
+                    return _HALF_LINES[short].format(self.write(args[0])), _ONE
+                t = self.fresh(args[0])  # in ℝ≥0∞, what is beyond a has ∞ in it; in ℕ there is no -∞
+                return rf"\{{{t} \mid {t} {_BEYOND[short]} {self.write(args[0], 51)}\}}", _ONE
             if space and short in _CLOSED and len(args) == 2:
+                if head[1].startswith("Finset.") or self.whole_numbers(args):
+                    t = self.fresh(*args)
+                    left, right = _ENDS[short]
+                    return rf"\{{{t} \mid {self.write(args[0], 51)} {left} {t} {right} {self.write(args[1], 51)}\}}", _ONE
                 left, right = _CLOSED[short]
                 return f"{left}{self.write(args[0])}, {self.write(args[1])}{right}", _ONE
             if space and short == "Ioo" and len(args) == 2:
-                return rf"\{{t \mid {self.write(args[0], 51)} < t < {self.write(args[1], 51)}\}}" \
-                    if not self.known("t") else self._plain(head, args), _ONE
+                t = self.fresh(*args)
+                return rf"\{{{t} \mid {self.write(args[0], 51)} < {t} < {self.write(args[1], 51)}\}}", _ONE
             if head[1] == "Fin" and len(args) == 1:
                 return self._first(args[0]), _ONE
             if head[1] in ("Fintype.card", "Nat.card") and len(args) == 1:
@@ -844,16 +930,23 @@ class Writer:
                 return f"{self.write(args[0], 65)} + 1", 65
             if head[1] == "Nat.choose" and len(args) == 2:
                 return rf"\binom{{{self.write(args[0])}}}{{{self.write(args[1])}}}", _ONE
-            if head[1] == "tsupport" and len(args) == 1:
-                return rf"\overline{{\operatorname{{supp}}({self.write(args[0])})}}", _ONE
+            if head[1] in ("Function.support", "Function.mulSupport", "tsupport") and len(args) == 1:
+                # Not "supp": on paper that is often the closure of this set, which Mathlib calls tsupport.
+                f, value = self._bare(args[0]), int(head[1] == "Function.mulSupport")
+                if f[0] == "lambda" and len(f[1]) == 1 and len(f[1][0][0]) == 1 and f[1][0][0] != ["_"]:
+                    where = self._such((f[1][0][0], "", None), ("in", "≠", None, f[2], ("number", str(value))))[0]
+                    return rf"\overline{{{where}}}" if head[1] == "tsupport" else where, _ONE
+                where = rf"\{{{self.write(args[0], 51)} \ne {value}\}}"
+                return rf"\overline{{{where}}}" if head[1] == "tsupport" else where, _ONE
             if head[1] == "deriv" and len(args) in (1, 2) and self._bare(args[0])[0] == "name":
                 of = self._bare(args[0])[1]
-                if "." not in of and self.known(of) and not self.known(of + "'"):
+                if "." not in of and self.known(of) and not self.known(of + "'") and not of.endswith("'"):
                     return self.symbol(of + "'") + (f"({self.write(args[1])})" if len(args) == 2 else ""), 1023 if len(args) == 2 else _ONE
             if head[1] == "Real.sqrt" and len(args) == 1:
                 return rf"\sqrt{{{self.write(args[0])}}}", _ONE
-        if head == ("sign", "𝟙") and len(args) == 1 or head == ("sign", "𝟭") and len(args) == 1:
-            return rf"\mathrm{{id}}_{{{self.write(args[0])}}}", _ONE
+        if head in (("sign", "𝟙"), ("sign", "𝟭")):
+            rest = f"({', '.join(self.write(x) for x in args[1:])})" if args[1:] else ""
+            return rf"\mathrm{{id}}_{{{self.write(args[0])}}}{rest}", 1023 if rest else _ONE
         if head[0] == "name" and self.split(head[1])[0] and not head[1].split(".")[-1].isdigit():
             # `s.f a b`, f of s, a and b: Lean writes the first of what f is applied to in front.
             first, rest = self.split(head[1])
@@ -864,6 +957,9 @@ class Writer:
         if head[0] == "dot" and not head[2].isdigit():
             return f"{_constant(head[2])}({', '.join(self.write(x) for x in [head[1], *args])})", 1023
         return self._plain(f, args), 1023
+
+    def whole_numbers(self, args) -> bool:
+        return any(self.sorts(x) & {"ℕ", "ℤ", "Nat", "Int", "ℕ+"} for x in args)
 
     def _plain(self, f, args):
         return f"{self.write(f, 1023)}({', '.join(self.write(x) for x in args)})"
@@ -883,6 +979,8 @@ class Writer:
 
     def _dot(self, x, field):
         if field.isdigit():
+            if self._bare(x)[0] == "tuple" and len(self._bare(x)[1]) > 2:
+                raise Unread("a part of a longer list")  # (a, b, c).2 is (b, c)
             return f"{self.write(x, 1023)}.{field}", 1023
         if self.known(field):
             raise Unread("a part with the name of a variable")  # (sq i i).p beside a morphism p
@@ -910,11 +1008,42 @@ class Writer:
             two = f"({two})"  # R → (G →₀ A): Lean's rule for two different arrows is not one a reader has
         if self._bare(b)[0] == "neg" and own >= 65:
             two = f"({self.write(b)})"
+        for x, first in ((self._bare(a), True), (self._bare(b), False)):
+            inner = x[1] if x[0] == "in" else ""
+            if inner and (sign in _ARROWS and inner in _ARROWS  # M ≃ (N → P)
+                          or sign == "⧸" and inner not in ("^", "''")  # M ⧸ (I • ⊤)
+                          or inner != sign and (sign in _OF_SETS and inner in _OF_SETS
+                                                or sign in ("⊔", "⊓") and inner in ("+", "-", "*", "•")
+                                                or inner in ("⊔", "⊓") and sign in ("+", "-", "*", "•"))
+                          or {sign, inner} <= {"*", "•", "*ᵥ"} and inner != "*" and (sign, inner) != ("•", "*ᵥ")):  # x * (g • b)
+                if first:
+                    one = f"({self.write(a)})"
+                else:
+                    two = f"({self.write(b)})"
+        if sign in ("=", "≠", "∣") and self.loses((a, b)):
+            raise Unread("numbers that are equal only once they are carried over")  # ↑a = ↑b in ZMod n
+        if self.convolves and (sign in ("*", "•") or sign in ("=", "≠")):
+            both = self.convolved(a), self.convolved(b)
+            if sign in ("*", "•") and all(both):
+                return rf"{one} \ast {two}", own
+            if any(both) and (sign in ("*", "•") or "number" in (self._bare(a)[0], self._bare(b)[0])):
+                raise Unread("a convolution, or the unit of one")
         if sign == "^":
             base = self.write(a, _ONE if self._bare(a)[0] != "app" else 1023)
             return (f"({base})" if base.startswith(r"\begin{cases}") else base) + f"^{{{self.write(b)}}}", 80
         if sign == "/":
             return rf"\frac{{{self.write(a)}}}{{{self.write(b)}}}", 74
+        if sign == "''" and self._bare(a)[0] != "name" or sign == "''" and "Set" in self.types.get(self._bare(a)[1], ""):
+            f, place = self._bare(a), self.write(b, 51)  # {f(x) | x ∈ s}: f(s) would be the value at s
+            if f[0] == "lambda" and len(f[1]) == 1 and len(f[1][0][0]) == 1:
+                self._enter(f[1])
+                x, value = self.symbol(f[1][0][0][0]), self.write(f[2])
+            else:
+                x = self.fresh(a, b)
+                self._enter([([x], "", None)])
+                value = self._app(a, [("name", x)])[0]
+            self._leave()
+            return rf"\{{{value} \mid {x} \in {place}\}}", _ONE
         if sign == "''":
             return f"{self.write(a, _ONE)}({self.write(b)})", 1023
         if sign in ("⁻¹'", "⁻¹ᵁ"):
@@ -924,6 +1053,10 @@ class Writer:
                         for x, said in ((a, one), (b, two)))
         if sign in ("•", "*ᵥ") and self._bare(b)[:2] in (("in", "•"), ("in", "*ᵥ"), ("in", "*")):
             two = f"({self.write(b)})"  # a • (b • c), which is not the product a b applied to c by its look
+        if sign == "⇨":
+            return rf"({one} \Rightarrow {two})", _ONE  # an element, not a statement: always in its own bracket
+        if sign == "/ₘ":
+            return rf"{self.write(a, 71)} \mathbin{{\text{{div}}}} {two}", 60
         if sign in ("*", "•", "/") and self._bare(a)[0] == "neg":
             one = self.write(a)
         if sign in ("%", "%ₘ"):
@@ -937,8 +1070,8 @@ class Writer:
             return rf"{one} \equiv {two} \pmod{{{self.write(parameter)}}}", own
         if sign == "∙":
             return rf"\operatorname{{span}}_{{{one}}}(\{{{self.write(b)}\}})", _ONE
-        if sign in ("∈", "∉") and (place := self._between(b)):
-            two = place
+        if sign in ("∈", "∉"):
+            two = self._between(b) or self.region(b, self.sorts(a), right)
         if sign in ("⊗", "⊗ₜ"):
             return rf"{one} \otimes" + (f"_{{{self.write(parameter)}}}" if parameter else "") + f" {two}", own
         if sign in ("=ᶠ", "=ᵐ", "≤ᶠ", "≤ᵐ"):
@@ -950,10 +1083,18 @@ class Writer:
             return rf"{one} \overset{{{over}}}{{{arrow}}} {two}", own
         return f"{one} {_LATEX[sign]} {two}", own
 
+    def region(self, place, kinds: set[str], needs: int = _EVERY) -> str:
+        """A set of numbers of a kind that is known from what stands beside it."""
+        before, self.among = self.among, kinds
+        try:
+            return self.write(place, needs)
+        finally:
+            self.among = before
+
     def _between(self, b):
         b = self._bare(b)
         if b[0] == "app" and b[1][0] == "name" and b[1][1] in ("Ioo", "Set.Ioo", "Finset.Ioo") and len(b[2]) == 2 \
-                and not self.known(b[1][1]):
+                and not self.known(b[1][1]) and not b[1][1].startswith("Finset.") and not self.whole_numbers(b[2]):
             return f"({self.write(b[2][0])}, {self.write(b[2][1])})"
         return ""
 
@@ -992,7 +1133,8 @@ class Writer:
 
     def enter(self, binders, proofs: bool | None = None) -> None:
         """Brings names in, and of each whether it stands for a proof."""
-        self.bound.append({n: how in (":", "[]") and self.states(kind) if proofs is None else proofs
+        self.bound.append({n: (how in (":", "[]") and self.states(kind) if proofs is None else proofs,
+                               kind[1] if how == ":" and kind[0] == "name" else "")
                            for ns, how, kind in binders for n in ns if n != "_"})
 
     def _leave(self):
@@ -1016,6 +1158,10 @@ class Writer:
                 return f"{said} : {self.write(kind)}"
             closed = bare[0] == "name" or bare[0] == "app" and bare[1] == ("name", "Fin")
             return f"{said} \\in {self.write(kind)}" if closed else f"{said} : {self.write(kind)}"
+        if how == "∈" and bare[0] == "app" and len(bare[2]) == 1 and bare[1][0] == "name" and not self.known(bare[1][1]):
+            space, _, short = bare[1][1].rpartition(".")
+            if space in ("", "Set", "Finset") and short in _BEYOND:  # ∀ x ∈ Ioi 0
+                return f"{said} {_BEYOND[short]} {self.write(bare[2][0], 51)}"
         if how in ("∈", "∉") and (place := self._between(kind)):
             return f"{said} {_LATEX[how]} {place}"
         return f"{said} {_LATEX[how]} {self.write(kind, 51)}"
@@ -1061,7 +1207,12 @@ class Writer:
         binds = 25 if sign == r"\forall" else 35
         inner = self._quantified(sign, rest, body) if rest else ("", 0)
         text = (inner[0] if inner[1] >= (binds if facts else _EVERY) else f"({inner[0]})") if rest else self.write(body, binds if facts else _EVERY)
-        text = (r" \to " if binds == 25 else r" \land ").join([*(self.write(kind, binds + 1) for _, _, kind in facts), text])
+        if facts and binds == 25:  # several conditions, then the claim: p ∧ q → r, which is p → (q → r)
+            if rest and inner[1] <= 25 or not rest and self._bare(body)[0] == "in" and self._bare(body)[1] == "→":
+                text = f"({inner[0] if rest else self.write(body)})"
+            text = r" \land ".join(self.write(kind, 36 if len(facts) > 1 else 26) for _, _, kind in facts) + r" \to " + text
+        else:
+            text = r" \land ".join([*(self.write(kind, binds + 1) for _, _, kind in facts), text])
         self._leave()
         self._leave()
         return (rf"{sign} {said},\ {text}", 1) if said else (text, binds)
@@ -1089,7 +1240,9 @@ class Writer:
         said = [self.symbol(n) if n != "_" else r"\_" for b in binders for n in b[0]]
         text = self.write(body)
         self._leave()
-        return (f"{said[0]}" if len(said) == 1 else f"({', '.join(said)})") + rf" \mapsto {text}", 1
+        for x in reversed(said[1:]):
+            text = rf"({x} \mapsto {text})"
+        return rf"{said[0]} \mapsto {text}", 1
 
     def _big(self, sign, binders, condition, body):
         inner = self._bare(body)
@@ -1113,7 +1266,11 @@ class Writer:
                     left, right = _ENDS[short]
                     under.append(f"{self.write(bare[2][0], 51)} {left} {x} {right} {self.write(bare[2][1], 51)}")
                     continue
-                if bare[1][1] in ("range", "Finset.range") and len(bare[2]) == 1:
+                if short in _BEYOND and len(bare[2]) == 1 and bare[1][1].rpartition(".")[0] in ("", "Set", "Finset"):
+                    under.append(f"{x} {_BEYOND[short]} {self.write(bare[2][0], 51)}")
+                    continue
+                # Beside ⋃ and the like a mere `range f` is the set of the values of f.
+                if (bare[1][1] == "Finset.range" or bare[1][1] == "range" and sign in ("∑", "∏")) and len(bare[2]) == 1:
                     under.append(f"{x} < {self.write(bare[2][0], 51)}")
                     continue
             if names == ["_"] and how == ":":  # nothing here tells whether this is a fact or an element
@@ -1123,6 +1280,8 @@ class Writer:
         if condition is not None:
             under.append(self.write(condition))
         inner = self.write(body, 70)
+        if self._bare(body)[0] == "in" and self._bare(body)[1] in _OF_SETS:
+            inner = f"({self.write(body)})"
         self._leave()
         said = {"∑": r"\sum", "∏": r"\prod", "∑'": r"\sum", "∏'": r"\prod", "⋃": r"\bigcup", "⋂": r"\bigcap", "⨆": r"\sup", "⨅": r"\inf"}[sign]
         return said + "_{" + r",\ ".join(under) + "} " + inner, _BIG[sign]
@@ -1148,7 +1307,8 @@ class Writer:
         if place and place[0] == "from":
             around = f"_{{{self.write(place[1])}}}^{{{self.write(place[2])}}}"
         elif place:
-            around = f"_{{{self.write(place[1])}}}"
+            # Without a measure of its own the integral is over ℝ, or over [0, ∞), where (a, ∞) is right too.
+            around = f"_{{{self.write(place[1]) if measure else self.region(place[1], {'ℝ'})}}}"
         over = self.write(measure, 1023) if measure else ""
         if len(binders) != 1 or len(binders[0][0]) != 1:
             raise Unread("∫")
@@ -1167,7 +1327,13 @@ class Writer:
         if len(names) != 1:
             raise Unread("{")
         self._enter([binder])
-        said = rf"\{{{self.member(names, how, kind)} \mid {self.write(body)}\}}"
+        which, body = self.member(names, how, kind), self.write(body)
+        bar = r"\mid"
+        if r"\mid" in body:  # {d : d ∣ n}: one bar with two meanings is one too many
+            bar = ":"
+            if ":" in which:
+                raise Unread("two colons")
+        said = rf"\{{{which} {bar} {body}\}}"
         self._leave()
         return said, _ONE
 
@@ -1204,9 +1370,14 @@ class Writer:
         return parts[0]
 
     def _angle(self, inside):
-        return rf"\langle {self._several(inside)} \rangle", _ONE
+        """⟨x, ⋯⟩, an x with a proof, is x to a reader; ⟨a, b⟩ is a pair, and no inner product."""
+        parts = [x for x in inside if not self.proof(x)]
+        if len(parts) == 1:
+            return getattr(self, "_" + parts[0][0])(*parts[0][1:])
+        return (f"({self._several(parts)})" if parts else r"\cdots"), _ONE
 
-    _inner = _angle
+    def _inner(self, inside, field):
+        return rf"\langle {self._several(inside)} \rangle" + (f"_{{{self.write(field)}}}" if field else ""), _ONE
 
     def _bracket(self, inside):
         return f"[{self._several(inside)}]", _ONE
@@ -1218,22 +1389,36 @@ class Writer:
         return rf"\|{self.write(x)}\|", _ONE
 
     def _abs(self, x):
-        return f"|{self.write(x)}|", _ONE
+        said = self.write(x)
+        return (rf"\bigl| {said} \bigr|" if said.startswith("|") or said.endswith("|") else f"|{said}|"), _ONE  # not a norm
 
-    def _size(self, x):
-        return f"|{self.write(x)}|", _ONE
+    _size = _abs
 
     def _floor(self, x, low):
-        return rf"\lfloor {self.write(x)} \rfloor", _ONE
+        return rf"\lfloor {self.write(x)} \rfloor" + ("_{+}" if low else ""), _ONE
 
     def _ceil(self, x, low):
-        return rf"\lceil {self.write(x)} \rceil", _ONE
+        return rf"\lceil {self.write(x)} \rceil" + ("_{+}" if low else ""), _ONE
 
     def _post(self, sign, x):
-        up = {"⁻¹": "-1", "ᶜ": "c", "ˣ": r"\times", "ᵒᵖ": r"\mathrm{op}", "ᵐᵒᵖ": r"\mathrm{op}", "ᵀ": r"\top", "ᴴ": "*", "ᗮ": r"\perp",
+        up = {"⁻¹": "-1", "ᶜ": r"\complement", "ˣ": r"\times", "ᵒᵖ": r"\mathrm{op}", "ᵐᵒᵖ": r"\mathrm{op}", "ᵀ": r"\top", "ᴴ": "*", "ᗮ": r"\perp",
               "⁺": "+", "⁻": "-", "ᵒᵈ": r"\mathrm{od}"}
+        if sign == "⁻" and self._bare(x) == ("name", "𝓕"):
+            up = {"⁻": "-1"}  # the inverse of the Fourier transform, not a negative part
         if sign == "!":
             return f"{self.write(x, _ONE)}!", 1023
+        # (fun x => e)⁻¹ is the function 1 / e, and f⁻¹ the function 1 / f; on paper it is the inverse function.
+        if sign == "⁻¹" and (f := self._bare(x))[0] == "lambda":
+            inside, around = f[2], []
+            while self._bare(inside)[0] == "lambda":
+                around.append(self._bare(inside)[1])
+                inside = self._bare(inside)[2]
+            inside = ("post", "⁻¹", inside)
+            for bound in reversed(around):
+                inside = ("lambda", bound, inside)
+            return self._lambda(f[1], inside)
+        if sign == "⁻¹" and f[0] == "name" and _is_function(self.types.get(f[1], "")):
+            return rf"\frac{{1}}{{{self.write(x)}}}", 74
         return f"{self.write(x, _ONE)}^{{{up[sign]}}}", 1023
 
     def _times(self, f, n):
@@ -1262,11 +1447,18 @@ class Writer:
     def _series(self, x, inside):
         if inside == ("name", "X") and self.known("X"):
             raise Unread("R[[X]] beside an X of the proof's own")
+        shift = self.sorts(inside)
+        if inside[0] == "name" and inside[1] != "X" and self.types.get(inside[1], "").startswith("Type"):
+            pass  # R⟦Γ⟧, the Hahn series
+        elif inside != ("name", "X"):  # X⟦1⟧, the shift of a complex; R⟦X⟧ are the power series
+            if not shift <= {"ℤ", "ℕ"}:
+                raise Unread("⟦ ⟧")
+            return f"{self.write(x, _ONE)}[{self.write(inside)}]", _ONE
         return f"{self.write(x, _ONE)}[[{self.write(inside)}]]", _ONE
 
     def _if(self, condition, first, second, name=""):
         when = self.write(condition)
-        self.bound.append({name: True} if name else {})
+        self.bound.append({name: (True, "")} if name else {})
         said = rf"\begin{{cases}} {self.write(first)} & \text{{if }} {when} \\ {self.write(second)} & \text{{otherwise}} \end{{cases}}"
         self._leave()
         return said, _ONE
@@ -1293,6 +1485,10 @@ def _signs(tree, carried: bool, found: set) -> set:
 setattr(Writer, "_empty list", lambda self: (r"[\,]", _ONE))
 setattr(Writer, "_all of", lambda self, sign, x: (
     rf"{chr(92)}{'bigcup' if sign == '⋃₀' else 'bigcap'} {self.write(x, _ONE)}", 110))
+
+
+def _has_cast(tree) -> bool:
+    return isinstance(tree, (tuple, list)) and (tuple(tree[:2]) == ("cast", "↑") or any(map(_has_cast, tree)))
 
 
 def _depth(tree) -> int:

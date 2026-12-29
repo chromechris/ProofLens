@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import conventions
+
 Pos = tuple[int, int]  # (1-based line, 0-based codepoint column)
 
 # Syntax kinds that only group other tactics and are never a step themselves.
@@ -885,6 +887,26 @@ TRAP_NOTES = {
 _DIVISION_BY_ZERO_RE = re.compile(r"/ ↑?0(?![\d.])|/ \(↑?0 \* ")
 
 
+def _hidden_kinds(traps) -> list[str]:
+    """`3 ^ m = -1` in the integers modulo n: Lean prints it without a word on what kind of number it is about."""
+    of: dict[str, list[str]] = {}
+    for trap in traps:
+        _, relation, kind = (_one_line(part) for part in trap.split("\t"))
+        of.setdefault(kind, []).append(f"`{relation}`")
+    said = []
+    for kind, relations in of.items():
+        modulo = re.fullmatch(r"ZMod (.+)", kind)
+        also = ""
+        if modulo:
+            n = modulo[1]
+            also = f", the integers modulo `{n[1:-1] if n.startswith('(') and n.endswith(')') and n.count('(') == 1 else n}`"
+        elif below := re.fullmatch(r"Fin (\w+|\(\w+ \+ \d+\))", kind):
+            also = f", whose sums and products are taken modulo `{below[1].strip('()')}`"
+        what = f"{', '.join(relations[:-1])} and {relations[-1]} are statements" if relations[1:] else f"{relations[0]} is a statement"
+        said.append(f"{what} about elements of `{kind}`{also}, not about ordinary numbers.")
+    return said
+
+
 def _trap_table(root: "Node") -> dict[str, set[str]]:
     """For each formula in the goals of a proof, what the extractor found in it. A text
     that Lean printed for two different formulas keeps only what both contain, so that
@@ -932,7 +954,8 @@ def _notes(text: str, table: dict[str, set[str]], noted: set[str]) -> str:
             kinds = table.get(formula, table.get(code))
             if kinds is not None and "natSub" not in kinds and re.search(r"\S - \S", formula):
                 found.add("otherSub")
-    arithmetic = " ".join(note for kind, note in TRAP_NOTES.items() if kind in found - noted)
+    arithmetic = " ".join([*(note for kind, note in TRAP_NOTES.items() if kind in found - noted),
+                           *_hidden_kinds(trap for trap in sorted(found - noted) if trap.startswith("hidden\t"))])
     noted |= found
     limits = _limit_notes(text)
     if not arithmetic:
@@ -1361,6 +1384,7 @@ class Theorem:
             "pieces": self.pieces,
             "problems": self.problems,
             "rests": self.rests,
+            "conventions": conventions.notes(self) if self.status == "verified" else [],
             "shape": self.shape(),
             "root": self.root.to_json(self.status == "verified") if self.root else None,
         }

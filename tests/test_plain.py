@@ -75,6 +75,11 @@ def test_rays(said, told):
     assert fixed(f"Let $x \\in {said}$.", line, True) == f"Let $x \\in {said}$."
 
 
+def test_a_ray_that_has_infinity_in_it_keeps_its_name():
+    said = r"Let $x \in \text{Ioi}(a)$."
+    assert fixed(said, "`x ∈ Ioi a`, `a : ℝ≥0∞`") == said
+
+
 def test_predicates_in_words():
     line = "`IsIso f → ∀ (i : I), IsIso (f i)`, `IsUnit (P.coeff 0)`, `¬IsUnit x`"
     assert fixed("The claim $\\operatorname{IsIso} f \\to \\forall i, \\operatorname{IsIso}(f(i))$.", line) \

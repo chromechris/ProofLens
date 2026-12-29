@@ -71,6 +71,10 @@ main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap:
 .badge.warn { background: var(--warn-bg); color: var(--warn); }
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
 .rests { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 14px; }
+.conv { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.conv p { margin: 0 0 4px; }
+.conv ul { margin: 0; padding-left: 20px; }
+.conv li { margin: 2px 0; }
 .doc { color: var(--muted); margin: 0 0 10px; overflow-wrap: anywhere; }
 .stmt { background: var(--code-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
 .problem { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
@@ -400,6 +404,7 @@ function readingText(t, a) {
     : READER[a] + ' reading' + (DATA.model ? ', written by ' + DATA.model : '') + ', checked against Lean\'s goals';
   const out = ['**' + t.label + '** (' + label + '; ProofLens)', '', '```lean', t.statement, '```', ''];
   t.rests.forEach(r => out.push('*' + r.text + '*', ''));
+  if ((t.conventions || []).length) out.push(DATA.conventionsHead, '', ...t.conventions.map(c => '- ' + c), '');
   const over = a !== 'exact' && expl && expl.overview && expl.overview[a];
   const gone = over && over.length ? ((expl.overview.dropped || {})[a] || 0) : 0;
   const by = over && over.length && (expl.overview.by || {})[a];
@@ -703,6 +708,12 @@ function cardEl(t) {
   if (t.doc) card.appendChild(el('p', 'doc nomath')).innerHTML = proseHtml(t.doc);
   card.appendChild(el('pre', 'stmt', t.statement));
   t.rests.forEach(r => card.appendChild(el('p', 'rests nomath')).innerHTML = proseHtml(r.text));
+  if ((t.conventions || []).length) {
+    const conv = card.appendChild(el('div', 'conv'));
+    conv.appendChild(el('p', null, DATA.conventionsHead));
+    const list = conv.appendChild(el('ul'));
+    t.conventions.forEach(c => list.appendChild(el('li')).innerHTML = proseHtml(c));
+  }
   t.problems.forEach(p => card.appendChild(el('pre', 'problem', p)));
   if (t.status === 'error' || t.status === 'incomplete') {
     card.appendChild(el('p', 'none',
@@ -778,7 +789,7 @@ function drawToc() {
 /* ---------- updates, inside the app ---------- */
 function typeset(root) {
   if (!window.renderMathInElement) return;
-  root.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model').forEach(p => renderMathInElement(p, {
+  root.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model, .conv li').forEach(p => renderMathInElement(p, {
     delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, ignoredClasses: ['nomath']}));
 }
 // Everything a proof's card is drawn from: a card is redrawn only when this changes, so a

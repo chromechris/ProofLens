@@ -232,8 +232,9 @@ Ollama. What it is and is not:
   at the term behind each formula, not at its printed form, and a line that
   quotes such a formula says so once in each part: for `/` and `-` between
   natural numbers, `/` between integers, the natural-number square root and
-  `pred`. It also says so where a formula divides by a literal zero: Lean
-  gives `x / 0` the value `0`, where a reader takes it for undefined.
+  `pred`. It also says so where a formula divides by a literal zero: for natural,
+  integer, rational and real numbers Lean gives `x / 0` the value `0`, where a reader takes it
+  for undefined.
 - A rewrite with a lemma that has hypotheses leaves those as goals of their
   own. They are reported as side conditions of the rewrite that remain to be
   proved, not as what the claim was replaced by.
@@ -428,6 +429,70 @@ still give this result by luck, and somewhat more since sentences of one proof a
 
 Imprecise in 1.4.0 were 23 of the 89 (26%): those 16 and seven others. Only sentences written by fixed
 code were checked. The model's own sentences have not changed since the fifth check.
+
+#### Whether the mathematics is right
+
+Version 1.5.0 is the result of an audit of everything in ProofLens that says something about mathematics
+by a fixed rule, since a mistake there is repeated in every proof it touches: the
+wordings (`prooflens/words.py`, 977 entries), the signs (`prooflens/formula.py`), and the
+claims in this file. AI reviewers read them against Mathlib's definitions. Eight errors
+were planted among the wordings and all eight were found. About 40 wordings were wrong, too loose or doubtful, 15 signs
+said something else on paper than in Lean, and 21 could mislead. The confirmed ones were put right, among them:
+
+- `Ioi a` was written $(a, \infty)$ for every kind of number. In $[0, \infty]$ it contains $\infty$, so it is now
+  {t | t > a} unless the numbers are known to be real or rational.
+- `fun x y => …` was written as a function of a pair, `f '' s` as a value of `f`, the support of a function as if it were
+  closed, and `X⟦1⟧` (a shift) as power series.
+- A ring that need not commute was called Noetherian where Mathlib means left Noetherian.
+
+A second reviewer then read 260 of the corrected formulas, the notes described next and all changed wordings,
+with five more errors planted, and found all five. It also found one more wrong kind of
+formula (`(fun x => …)⁻¹`, which is $1/f$ and not the inverse function) and 18 faults in the new
+notes and wordings; those are put right too, but no third reviewer has read the result.
+
+**What Lean's formulas say where a formula on paper says nothing.** Every function in Lean has a value
+everywhere: a derivative that does not exist is 0, and so are a divergent sum, a quotient by 0 and $\sqrt{-1}$ in the
+real numbers. A theorem can therefore say less than it seems to. ProofLens now lists, above a
+proof, the conventions its own formulas can meet (`prooflens/conventions.py`, 46 notes, by fixed code; three
+proofs in four need none). The core of the notes is proved in Lean from Mathlib
+(`tests/Conventions.lean`); that their English says the same is a matter of reading.
+
+Two further checks were made by program, on the formulas of all the recorded proofs:
+
+- *Grouping*: of 15,811 formulas, Lean's own parser disagrees about 17, all with signs Lean reads in two ways,
+  and about 215 with universe levels, which are not shown.
+- *Different formulas that look alike*: 15,795 were written out. Where two of Lean's texts gave the same formula (97 cases), they mean
+  the same (`¬a = b` and `a ≠ b`, say), or the two can be confused only between different proofs (`f'` for a derivative
+  and for a function of that name).
+
+Running these twice showed one more fault: a letter that is a real number in one step and something else in the
+next was given whichever type came first, by chance. Such a formula now stays in Lean's text unless its own line says what the letter is.
+
+The price of all this is that some more lines keep some of Lean's text: 1,776 of 10,147 (17.5%) instead of 1,662 (16.4%).
+**None of this shows that every sentence is right.** The audit covers what fixed code says. The sentences the model
+writes are as they were, about one in thirteen wrong, and no mathematician has reviewed any of it. For
+a claim that has to be right, go by the Lean statement, which stands above every reading.
+
+**Measured on 30 new proofs, December 29, 2026: 1 of 92 different sentences was wrong (1.1%).** Version 1.5.0 was
+tested the same way as 1.4.0: proofs from files never used before, code frozen before the draw, each
+sentence read by two of three AI judges, and all ten planted errors caught. If the proofs were drawn again, the
+figure would lie between 0 and about 4%, so no difference from the 0 of 89 before it can be claimed. Only the sentences written by fixed
+code were checked.
+
+- *The wrong one*: Pépin's test for Fermat numbers was given as "$3^{(F_n - 1)/2} = -1$". In Lean that equation is
+  about the integers modulo $F_n$; of ordinary numbers it is never true. Lean does not print the difference,
+  and earlier versions had the same fault.
+- *Called wrong by one of three judges*: "there are U, V …" did not say that U and V have to be both open and closed.
+- *Imprecise*: 35 of the 92 (38%), 28 of them because some of Lean's own text is left in the sentence (26 in 1.4.0).
+- *The notes on conventions*: 12 of the 30 proofs had one, 17 notes in all. The AI that wrote the
+  program read each against its proof: all 17 were true and in place, and two more were missing.
+
+**Version 1.5.1 puts these right.** Lean's record now says which numbers such an equation is about, and what a letter after "there is"
+ranges over. So the reading adds "is a statement about elements of $\operatorname{ZMod}(n)$, the integers modulo $n$, not about
+ordinary numbers", and says "$\exists \theta \in \mathbb{R}$" instead of "$\exists \theta$". Where the range cannot be told for certain, it is left out as before. There are four new notes, on suprema in
+ordered sets, conditional expectations, and the order on topologies and on complex numbers, each proved in Lean.
+On 90 files read again, 148 of 2,551 lines changed. The different kinds of change were read, and the two faults
+found that way put right. That is not a measurement: the figure above is for 1.5.0.
 
 #### What a reading costs, and what was counted
 

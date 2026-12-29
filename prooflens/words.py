@@ -9,6 +9,7 @@ import re
 
 # What Lean assumes of an object, with the object it is said of first. "{0} is a group" and
 # "{1} is a module over {0}": the numbers count what the condition is applied to.
+_HAAR = "{0} is a left Haar measure (it is not said to be regular)"
 SAID = {
     "ObjectProperty.Small": "the objects with the property {0} form a small collection",
     "ObjectProperty.EssentiallySmall": "up to isomorphism, the objects with the property {0} form a small collection",
@@ -35,9 +36,9 @@ SAID = {
     "IsNoetherian": "{1} is Noetherian over {0}", "IsArtinianRing": "{0} is Artinian", "IsReduced": "{0} is reduced",
     "IsPrincipalIdealRing": "every ideal of {0} is principal", "IsIntegrallyClosed": "{0} is integrally closed",
     "IsDedekindDomain": "{0} is a Dedekind domain", "IsSimpleGroup": "{0} is a simple group",
-    "UniqueFactorizationMonoid": "elements of {0} factor into primes, in essentially one way",
+    "UniqueFactorizationMonoid": "nonzero factors can be cancelled in {0}, and every nonzero element is a unit times a product of primes, in essentially one way",
     "ExistsAddOfLE": "whenever one element of {0} is at most another, the other is the first plus some element of {0}",
-    "IsFiniteKernel": "the kernel {0} is finite", "IsMarkovKernel": "the kernel {0} is a Markov kernel",
+    "IsFiniteKernel": "the kernel {0} is finite: its total masses have a common finite bound", "IsMarkovKernel": "the kernel {0} is a Markov kernel",
     "SigmaFinite": "{0} is σ-finite", "StandardBorelSpace": "{0} is a standard Borel space",
     "OpensMeasurableSpace": "the open sets of {0} are measurable", "Countable": "{0} is countable", "Infinite": "{0} is infinite",
     "LocallyCompactSpace": "{0} is locally compact", "SecondCountableTopology": "the topology of {0} has a countable basis",
@@ -96,8 +97,8 @@ SAID = {
     "DenselyOrdered": "whenever one element of {0} is below another, some element lies strictly between them",
     "NoMaxOrder": "{0} has no maximal element", "NoMinOrder": "{0} has no minimal element",
     "ConditionallyCompleteLinearOrder": "{0} is a conditionally complete linear order",
-    "Archimedean": "{0} is Archimedean", "IsOrderedRing": "the order of {0} is compatible with its addition and its multiplication",
-    "IsStrictOrderedRing": "the order of {0} is strictly compatible with its addition and its multiplication",
+    "Archimedean": "{0} is Archimedean", "IsOrderedRing": r"in {0}, $0 \le 1$, and $\le$ is kept when an element is added and when both sides are multiplied by an element $\ge 0$",
+    "IsStrictOrderedRing": r"in {0}, $0 < 1$, and strict inequalities are kept when an element is added and when both sides are multiplied by an element $> 0$",
     "IsOrderedAddMonoid": "the order of {0} is compatible with its addition",
     "IsOrderedCancelAddMonoid": "the order of {0} is compatible with its addition, and with cancelling in sums",
     "IsOrderedCancelMonoid": "the order of {0} is compatible with its multiplication, and with cancelling in products",
@@ -121,7 +122,7 @@ SAID = {
     "Integrable": "{0} is integrable with respect to {1}",
     "Disjoint": "{0} and {1} are disjoint", "IsCompl": "{0} and {1} are complements of each other",
     "IsUnit": "{0} is a unit", "Irreducible": "{0} is irreducible", "Prime": "{0} is prime", "Nat.Prime": "{0} is prime",
-    "IsCoprime": "{0} and {1} are coprime", "Even": "{0} is even", "Odd": "{0} is odd",
+    "IsCoprime": "some multiple of {0} and some multiple of {1} add up to 1", "Even": "{0} is even", "Odd": "{0} is odd",
     "Periodic": "{0} is periodic with period {1}", "Function.Periodic": "{0} is periodic with period {1}",
     "Antiperiodic": "{0} is antiperiodic with antiperiod {1}", "Function.Antiperiodic": "{0} is antiperiodic with antiperiod {1}",
     "SurjOn": "every element of {2} is the value of {0} at some element of {1}", "IsSelfAdjoint": "{0} is self-adjoint",
@@ -188,7 +189,7 @@ SAID = {
     "AddMonoidHomClass": "the elements of {0} are additive homomorphisms from {1} to {2}",
     "MonoidWithZeroHomClass": "the elements of {0} are monoid homomorphisms from {1} to {2} that send 0 to 0",
     "RingHomClass": "the elements of {0} are ring homomorphisms from {1} to {2}",
-    "NonUnitalRingHomClass": "the elements of {0} are maps from {1} to {2} that respect sums and products",
+    "NonUnitalRingHomClass": "the elements of {0} are maps from {1} to {2} that respect sums, products and 0",
     "AlgHomClass": "the elements of {0} are homomorphisms of algebras over {1} from {2} to {3}",
     "LinearMapClass": "the elements of {0} are linear maps over {1} from {2} to {3}",
     "ContinuousMapClass": "the elements of {0} are continuous maps from {1} to {2}",
@@ -235,11 +236,11 @@ SAID = {
     "Transcendental": "{1} is transcendental over {0}", "Algebra.Transcendental": "some element of {1} is transcendental over {0}",
     "Algebra.IsSeparable": "{1} is separable over {0}", "IsSeparable": "{1} is separable over {0}",
     "IsGalois": "{1} is a Galois extension of {0}", "Normal": "{1} is a normal extension of {0}",
-    "IsLocalization": "{1} is a localization at {0}", "IsLocalization.Away": "{1} is a localization that inverts {0}",
+    "IsLocalization": "{1} is a localization at {0}", "IsLocalization.Away": "{1} is a localization at the powers of {0}",
     "IsLocalization.AtPrime": "{0} is a localization at the prime ideal {1}",
     "IsLocalizedModule": "{1} is a localization map of modules at {0}",
-    "IsLocalizedModule.Away": "{1} is a localization map of modules that inverts {0}",
-    "IsFractionRing": "{1} is a ring of fractions of {0}", "IsIntegralClosure": "{0} is the integral closure of {1} in {2}",
+    "IsLocalizedModule.Away": "{1} is a localization map of modules at the powers of {0}",
+    "IsFractionRing": "{1} is the total ring of fractions of {0}", "IsIntegralClosure": "{0} is the integral closure of {1} in {2}",
     "LiesOver": "{0} lies over {1}", "ExpChar": "{0} has exponential characteristic {1}",
     "NumberField": "{0} is a number field", "PerfectField": "{0} is a perfect field", "IsField": "{0} is a field",
     "PerfectRing": "raising to the power {1} is a bijection of {0}",
@@ -248,11 +249,11 @@ SAID = {
     "StrongRankCondition": "{0} satisfies the strong rank condition", "InvariantBasisNumber": "{0} has the invariant basis number property",
     "IsDiscreteValuationRing": "{0} is a discrete valuation ring", "ValuationRing": "{0} is a valuation ring",
     "IsBezout": "every finitely generated ideal of {0} is principal", "EuclideanDomain": "{0} is a Euclidean domain",
-    "GCDMonoid": "any two elements of {0} have a chosen greatest common divisor and least common multiple",
-    "IsGCDMonoid": "any two elements of {0} have a greatest common divisor", "IsJacobsonRing": "{0} is a Jacobson ring",
+    "GCDMonoid": "nonzero factors can be cancelled in {0}, and any two elements have a chosen greatest common divisor and least common multiple",
+    "IsGCDMonoid": "nonzero factors can be cancelled in {0}, and any two elements have a greatest common divisor", "IsJacobsonRing": "{0} is a Jacobson ring",
     "IsCyclic": "{0} is cyclic", "IsAddCyclic": "{0} is cyclic", "IsSolvable": "{0} is solvable", "IsNilpotent": "{0} is nilpotent",
     "Group.IsNilpotent": "{0} is nilpotent", "LieRing.IsNilpotent": "{0} is nilpotent", "Monoid.IsTorsion": "every element of {0} has finite order",
-    "IsPGroup": "the order of every element of {1} is a power of {0}",
+    "IsPGroup": "the order of every element of {1} divides a power of {0}",
     "Group.FG": "{0} is finitely generated", "Monoid.FG": "{0} is finitely generated", "AddGroup.FG": "{0} is finitely generated",
     "AddMonoid.FG": "{0} is finitely generated",
     "IsMulTorsionFree": "commuting elements of {0} are equal as soon as their powers with some positive exponent are",
@@ -275,8 +276,8 @@ SAID = {
     "ConditionallyCompleteLattice": "{0} is a conditionally complete lattice", "CompleteLinearOrder": "{0} is a complete linear order",
     "BooleanAlgebra": "{0} is a Boolean algebra", "GeneralizedBooleanAlgebra": "{0} is a generalized Boolean algebra",
     "HeytingAlgebra": "{0} is a Heyting algebra", "Order.Frame": "{0} is a frame", "IsModularLattice": "{0} is a modular lattice",
-    "ComplementedLattice": "every element of {0} has a complement", "SuccOrder": "elements of {0} have chosen successors in its order",
-    "PredOrder": "elements of {0} have chosen predecessors in its order",
+    "ComplementedLattice": "every element of {0} has a complement", "SuccOrder": "every element of {0} that is not maximal has a chosen successor, the least of all greater elements",
+    "PredOrder": "every element of {0} that is not minimal has a chosen predecessor, the greatest of all smaller elements",
     "LocallyFiniteOrder": "the elements of {0} between any two given ones are finitely many",
     "LocallyFiniteOrderBot": "the elements of {0} below any given one are finitely many",
     "LocallyFiniteOrderTop": "the elements of {0} above any given one are finitely many",
@@ -286,8 +287,8 @@ SAID = {
     "FloorRing": "{0} has a floor and a ceiling function", "FloorSemiring": "{0} has a floor and a ceiling function with natural numbers as values",
     "LinearOrderedCommGroupWithZero": "{0} is a linearly ordered commutative group with zero",
     "ZeroLEOneClass": r"$0 \le 1$ in {0}", "NeBot": "the filter {0} is proper",
-    "CanonicallyOrderedAdd": "one element of {0} is at most another exactly when the other is the first plus some element",
-    "CanonicallyOrderedMul": "one element of {0} is at most another exactly when the other is the first times some element",
+    "CanonicallyOrderedAdd": "one element of {0} is at most another exactly when the other is the first plus some element, and every element is at most itself with any element added on its left",
+    "CanonicallyOrderedMul": "one element of {0} is at most another exactly when the other is the first times some element, and every element is at most itself multiplied by any element on its left",
     "OrderedSub": "a difference in {0} is the least element whose sum with what is taken away is at least what it is taken from",
     "AddLeftMono": "adding an element on the left keeps the order of {0}", "AddRightMono": "adding an element on the right keeps the order of {0}",
     "MulLeftMono": "multiplying by an element on the left keeps the order of {0}",
@@ -339,7 +340,7 @@ SAID = {
     "NormedDivisionRing": "{0} is a normed division ring", "DenselyNormedField": "{0} is a densely normed field",
     "NormOneClass": "the element 1 of {0} has norm 1",
     "NormSMulClass": "the norm of an element of {0} times one of {1} is the product of their norms",
-    "ChartedSpace": "{1} has an atlas of charts with values in {0}", "IsManifold": "{2} is a manifold of smoothness {1} with the model {0}",
+    "ChartedSpace": "{1} has an atlas of charts with values in {0}", "IsManifold": "{2} is a manifold of smoothness {1} with the model {0} (it is not said to be Hausdorff or second countable)",
     "FiberBundle": "{1} is a fibre bundle with fibre {0}", "VectorBundle": "{2} is a vector bundle with fibre {1} and scalars from {0}",
     "IsConnected": "{0} is connected", "IsPreconnected": "{0} is preconnected", "IsPathConnected": "{0} is path-connected",
     "IsClopen": "{0} is both closed and open", "Dense": "{0} is dense", "DenseRange": "the values of {0} form a dense set",
@@ -389,7 +390,7 @@ SAID = {
     "IsMulLeftInvariant": "{0} is invariant under translations from the left",
     "IsAddRightInvariant": "{0} is invariant under translations from the right",
     "IsMulRightInvariant": "{0} is invariant under translations from the right",
-    "IsAddHaarMeasure": "{0} is a Haar measure", "IsHaarMeasure": "{0} is a Haar measure",
+    "IsAddHaarMeasure": _HAAR, "IsHaarMeasure": _HAAR,
     "IsSFiniteKernel": "the kernel {0} is a countable sum of finite kernels",
     "MeasurableSpace.CountablyGenerated": "the measurable sets of {0} are generated by countably many of them",
     "MeasurableSpace.CountableOrCountablyGenerated": "{0} is countable or the measurable sets of {1} are generated by countably many of them",
@@ -423,13 +424,13 @@ SAID = {
     "IsFiltered": "{0} is filtered", "IsFilteredOrEmpty": "{0} is filtered or empty", "IsCofiltered": "{0} is cofiltered",
     "IsCofilteredOrEmpty": "{0} is cofiltered or empty",
     "BraidedCategory": "{0} is a braided monoidal category", "SymmetricCategory": "{0} is a symmetric monoidal category",
-    "MonoidalClosed": "{0} is a closed monoidal category",
+    "MonoidalClosed": "{0} is a closed monoidal category: tensoring with any object on the left has a right adjoint",
     "CartesianMonoidalCategory": "{0} is a monoidal category whose tensor product is the product",
     "Bicategory": "{0} is a bicategory", "Pretriangulated": "{0} is a pretriangulated category", "IsTriangulated": "{0} is triangulated",
     "HasShift": "{0} has shifts by the elements of {1}", "CategoryWithHomology": "every short complex in {0} has homology",
     "MonObj": "{0} is a monoid object", "GrpObj": "{0} is a group object", "IsCommMonObj": "the monoid object {0} is commutative",
-    "HasSheafify": "presheaves with values in {1} can be made into sheaves for {0} by a functor that preserves finite limits",
-    "HasWeakSheafify": "presheaves with values in {1} can be made into sheaves for {0}",
+    "HasSheafify": "presheaves with values in {1} have associated sheaves for {0}, given by a functor that preserves finite limits",
+    "HasWeakSheafify": "presheaves with values in {1} have associated sheaves for {0}",
     "Presheaf.IsSheaf": "{1} is a sheaf for {0}", "Presieve.IsSheaf": "{1} is a sheaf for {0}", "IsSheaf": "{1} is a sheaf for {0}",
     "Presheaf.IsSeparated": "{1} is separated for {0}", "Presieve.IsSeparated": "{1} is separated for {0}",
     "Presieve.IsSheafFor": "{0} satisfies the sheaf condition for {1}", "IsSheafFor": "{0} satisfies the sheaf condition for {1}",
@@ -441,7 +442,7 @@ SAID = {
     "CommSq": "{0} followed by {2} is {1} followed by {3}", "IsPullback": "{0} and {1} are the projections of a pullback of {2} and {3}",
     "IsPushout": "{0}, {1}, {2} and {3} form a pushout square", "IsZero": "{0} is a zero object",
     "IsTerminal": "{0} is a terminal object", "IsInitial": "{0} is an initial object",
-    "Monad": "{0} is a monad", "Applicative": "{0} is an applicative functor", "LawfulFunctor": "{0} satisfies the laws of a functor",
+    "Monad": "{0} has the operations of a monad", "Applicative": "{0} has the operations of an applicative functor", "LawfulFunctor": "{0} satisfies the laws of a functor",
     "LawfulApplicative": "{0} satisfies the laws of an applicative functor", "LawfulMonad": "{0} satisfies the laws of a monad",
     # Schemes and morphisms of rings.
     "IsAffine": "{0} is an affine scheme", "IsAffineOpen": "{0} is an affine open set", "IsOpenImmersion": "{0} is an open immersion",
@@ -461,7 +462,7 @@ SAID = {
     "GaloisConnection": "{0} and {1} form a Galois connection", "Directed": "any two members of the family {1} are related by {0} to a common member",
     "DirectedOn": "any two elements of {1} are related by {0} to a common element of it",
     "IsAntichain": "no two different elements of {1} are related by {0}", "IsAtom": "{0} is an atom", "IsCoatom": "{0} is a coatom",
-    "Codisjoint": "{0} and {1} are codisjoint", "Order.IsSuccLimit": "{0} is a limit element of its order", "IsCofinal": "{0} is cofinal",
+    "Codisjoint": "{0} and {1} are codisjoint", "Order.IsSuccLimit": "{0} is neither minimal nor an immediate successor", "IsCofinal": "{0} is cofinal",
     "iSupIndep": "the family {0} is independent in its lattice",
     "EqOn": "{0} and {1} agree on {2}", "LeftInvOn": "{0} undoes {1} on {2}", "RightInvOn": "{1} undoes {0} on {2}",
     "Function.Involutive": "{0} is its own inverse", "Involutive": "{0} is its own inverse",
@@ -491,7 +492,7 @@ SAID = {
 ALSO = {
     ("Finite", 2): "{1} is a finitely generated module over {0}", ("Projective", 2): "{1} is a projective module over {0}",
     ("Invertible", 2): "{1} is an invertible module over {0}", ("IsIntegral", 1): "{0} is integral", ("IsGalois", 1): "{0} is Galois",
-    ("IsSeparable", 1): "{0} is separable", ("IsSheaf", 1): "{0} is a sheaf",
+    ("IsSeparable", 1): "{0} lies in the closure of a countable set", ("IsSheaf", 1): "{0} is a sheaf",
 }
 # Conditions Lean writes behind the thing, `s.Finite`, `n.Coprime m`.
 BEHIND = {"Initial": "{0} is an initial functor", "IsBasis": "{1} is a basis of {2} in {0}", "Dep": "{1} is dependent in {0}",
@@ -499,7 +500,7 @@ BEHIND = {"Initial": "{0} is an initial functor", "IsBasis": "{1} is a basis of 
            "Prime": "{0} is prime", "Coprime": "{0} and {1} are coprime", "IsCartanSubalgebra": "{0} is a Cartan subalgebra",
            "IsPrime": "{0} is prime", "IsMaximal": "{0} is maximal", "Normal": "{0} is normal", "FG": "{0} is finitely generated",
            "Full": "{0} is full", "Faithful": "{0} is faithful", "EssSurj": "{0} is essentially surjective",
-           "Additive": "{0} is additive", "IsHaarMeasure": "{0} is a Haar measure", "PosDef": "{0} is positive definite",
+           "Additive": "{0} is additive", "IsHaarMeasure": _HAAR, "PosDef": "{0} is positive definite",
            "Monic": "{0} is monic", "Separable": "{0} is separable", "Connected": "{0} is connected", "Subsingleton": "{0} has at most one element",
     "Nontrivial": "{0} has at least two elements", "OrdConnected": "{0} contains everything between any two of its elements",
     "Pairwise": "any two different elements of {0} are related by {1}",
@@ -527,6 +528,9 @@ BEHIND = {"Initial": "{0} is an initial functor", "IsBasis": "{1} is a basis of 
     "FinitePresentation": "{0} is of finite presentation",
     "HasOrthogonalProjection": "there is an orthogonal projection onto {0}",
 }
+# Kinds of things that always share something, 0 or 1 or the like: two of them are never disjoint as sets.
+SUBSTRUCTURES = ("Submodule", "Subspace", "Subgroup", "AddSubgroup", "Submonoid", "AddSubmonoid", "Ideal", "LieSubmodule", "LieIdeal",
+                 "LieSubalgebra", "Subalgebra", "IntermediateField", "Subring", "Subsemiring", "Subfield", "TwoSidedIdeal", "ClosedSubmodule")
 # What kind of thing an object is. The rest are said by their notation: x \in M, f : A \to B.
 THINGS = {
     "Set": "a subset of {0}", "Finset": "a finite subset of {0}", "Subgroup": "a subgroup of {0}", "AddSubgroup": "an additive subgroup of {0}",
@@ -536,15 +540,15 @@ THINGS = {
     "Measure": "a measure on {0}", "MeasureTheory.Measure": "a measure on {0}", "List": "a list of elements of {0}",
     "Multiset": "a multiset of elements of {0}", "LieSubalgebra": "a Lie subalgebra of {1} over {0}",
     "LieIdeal": "a Lie ideal of {1} over {0}", "LieSubmodule": "a Lie submodule of {2} over {0} and {1}",
-    "Matrix": "a matrix over {2}, with rows indexed by {0} and columns by {1}", "Matroid": "a matroid on {0}",
+    "Matrix": "a matrix over {2}, with rows indexed by {0} and columns by {1}", "Matroid": "a matroid on a subset of {0}",
     "SimpleGraph": "a simple graph on {0}", "Equiv.Perm": "a permutation of {0}", "Perm": "a permutation of {0}",
     "Setoid": "an equivalence relation on {0}",
     "MvPolynomial": "a polynomial over {1} with variables indexed by {0}", "PowerSeries": "a power series over {0}",
     "Kernel": "a kernel from {0} to {1}", "Valuation": "a valuation on {0} with values in {1}",
     "AbsoluteValue": "an absolute value on {0} with values in {1}", "Seminorm": "a seminorm on {1} over {0}",
     "GrothendieckTopology": "a Grothendieck topology on {0}", "Sieve": "a sieve on {0}", "Presieve": "a presieve on {0}",
-    "Cone": "a cone over {0}", "Cocone": "a cocone under {0}", "PullbackCone": "a pullback cone over {0} and {1}",
-    "PushoutCocone": "a pushout cocone under {0} and {1}", "TopCat.Sheaf": "a sheaf on {1} with values in {0}",
+    "Cone": "a cone over {0}", "Cocone": "a cocone under {0}", "PullbackCone": "a cone over the cospan of {0} and {1}",
+    "PushoutCocone": "a cocone under the span of {0} and {1}", "TopCat.Sheaf": "a sheaf on {1} with values in {0}",
     "ObjectProperty": "a property of objects of {0}", "MorphismProperty": "a property of morphisms of {0}",
     "ComplexShape": "a shape for complexes with indices in {0}", "HomologicalComplex": "a complex in {0} of shape {1}",
     "ChainComplex": "a chain complex in {0} with indices in {1}", "CochainComplex": "a cochain complex in {0} with indices in {1}",
@@ -555,7 +559,7 @@ THINGS = {
     "TwoSidedIdeal": "a two-sided ideal of {0}", "Opens": "an open subset of {0}", "TopologicalSpace.Opens": "an open subset of {0}",
     "LinearMap.BilinForm": "a bilinear form on {1} over {0}", "BilinForm": "a bilinear form on {1} over {0}",
     "QuadraticForm": "a quadratic form on {1} over {0}", "Representation": "a representation of {1} on {2} over {0}",
-    "Sym2": "an unordered pair of elements of {0}", "Option": "an element of {0} or nothing", "Path": "a path from {0} to {1}",
+    "Sym2": "an unordered pair of elements of {0}, possibly equal", "Option": "an element of {0} or nothing", "Path": "a path from {0} to {1}",
     "Ultrafilter": "an ultrafilter on {0}", "Digraph": "a directed graph on {0}", "SetRel": "a relation between elements of {0} and of {1}",
     "PrimeSpectrum": "a prime ideal of {0}", "Finpartition": "a partition of {0} into finitely many parts",
     "ArithmeticFunction": "an arithmetic function with values in {0}", "AddChar": "an additive character of {0} with values in {1}",
@@ -603,6 +607,46 @@ _STRUCTURES = set("""
 """.split())
 
 
+# Names whose words depend on what the first thing is, as far as Lean's list of what is given tells:
+# (name, what the first thing is) -> words. What a thing is: the head of its type, or one of the
+# structures it has; "noncommutative" stands for a ring whose multiplication need not commute.
+_TRIVIALLY = "{0} and {1} intersect only trivially"
+BY_KIND = {
+    ("IsNoetherianRing", "noncommutative"): "{0} is left Noetherian", ("IsArtinianRing", "noncommutative"): "{0} is left Artinian",
+    ("IsPrincipalIdealRing", "noncommutative"): "every left ideal of {0} is principal",
+    ("Ideal", "noncommutative"): "a left ideal of {0}", ("Subfield", "DivisionRing"): "a division subring of {0}",
+    ("IsSeparable", "Measure"): "the measure {0} is separable", ("Subsingleton", "Filter"): "some set in the filter {0} has at most one element",
+    ("IsCoprime", "ℤ"): "{0} and {1} are coprime", ("IsCoprime", "Ideal"): "the ideals {0} and {1} add up to the whole ring",
+    ("Adj", "Digraph"): "there is an edge from {1} to {2} in {0}", ("Prime", "Ideal"): "{0} is prime as an element of the monoid of ideals",
+    **{("Disjoint", kind): _TRIVIALLY for kind in SUBSTRUCTURES},
+    # The least of these is not {0}: the image of ℤ, the prime field, the scalars.
+    **{("Disjoint", kind): f"the intersection of {{0}} and {{1}} is as small as it can be: the least {least}" for kind, least in {
+        "Subring": "subring", "Subsemiring": "subsemiring", "Subfield": "subfield", "Subalgebra": "subalgebra", "StarSubalgebra": "star subalgebra",
+        "IntermediateField": "intermediate field"}.items()},
+}
+# The same, by what the second thing is: `NormedSpace K E` where E has only a seminorm.
+_SEMI = ("SeminormedAddCommGroup", "SeminormedRing", "SeminormedCommRing", "NonUnitalSeminormedRing")
+BY_SECOND = {(name, kind): words for kind in _SEMI for name, words in {
+    "NormedSpace": "{1} is a seminormed space over {0}", "NormedAlgebra": "{1} is a seminormed algebra over {0}",
+    "InnerProductSpace": "{1} is a space over {0} with an inner product under which a vector other than 0 may be orthogonal to itself"}.items()}
+_COMMUTATIVE = re.compile(r"(?:.*Comm.*Ring|.*Comm.*Semiring|.*Field|Semifield|EuclideanDomain|RCLike)$")
+_RING = re.compile(r"(?:.*Ring|.*Semiring)$")
+
+
+def fitted(words: str, name: str, kinds: list[set[str]]) -> str:
+    """The words for `name`, changed where they would not be exact for what it is said of.
+    `kinds`: for each thing, what Lean's list of what is given tells of it."""
+    short = name.rpartition(".")[2]
+    first, second = (kinds + [set(), set()])[:2]
+    if any(_RING.match(k) for k in first) and not any(_COMMUTATIVE.match(k) for k in first):
+        first = first | {"noncommutative"}
+    for table, has in ((BY_KIND, first), (BY_SECOND, second)):
+        for kind in sorted(has):
+            if other := table.get((short, kind)):
+                return other
+    return words
+
+
 def places(words: str) -> int:
     """How many things the words speak of."""
     return len(set(re.findall(r"\{(\d)\}", words)))
@@ -618,7 +662,7 @@ def condition(name: str, count: int) -> str:
 
 
 # Words that hold for `IsZero X` and not for everything Lean shows as `x.IsZero`.
-_NOT_BEHIND = {"IsZero", "IsInitial", "IsTerminal", "Cauchy", "LocallyFinite", "Free", "IsLocalization", "HasCardinalLT", "Pairwise",
+_NOT_BEHIND = {"IsZero", "IsInitial", "IsTerminal", "Cauchy", "LocallyFinite", "Free", "IsLocalization", "HasCardinalLT", "Pairwise", "IsSeparable",
                "Monad", "Star", "Small", "Top", "Bot", "Min", "Max", "Norm",
                # `x : P.Ring` is an element of the ring that belongs to P, and so for these:
                "Ring", "Group", "Category", "SmallCategory", "AddGroup", "AddGroupWithOne", "Neg", "Inv"}

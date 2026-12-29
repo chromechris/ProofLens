@@ -1,8 +1,12 @@
 """What is given and what is to be proved, said by fixed code from Lean's own line."""
+import json
 import re
+from pathlib import Path
 
 import pytest
 
+from prooflens.explain import sheet
+from prooflens.model import _hidden_kinds, build_document
 from prooflens.openings import sentence
 
 FACTS = {"inst✝ : Group G", "inst₀ : Ring R", "inst₁ : Module R N", "inst₂ : AddCommGroup N", "hf : Continuous f",
@@ -104,8 +108,8 @@ def test_two_assignments_are_told_together():
 
 
 def test_the_words_for_a_structure_bring_no_letters_of_their_own():
-    from prooflens.words import BEHIND as _BEHIND, SAID as _SAID
-    for name, words in {**_SAID, **_BEHIND}.items():
+    from prooflens.words import BEHIND as _BEHIND, BY_KIND, BY_SECOND, SAID as _SAID
+    for name, words in {**_SAID, **_BEHIND, **BY_KIND, **BY_SECOND}.items():
         for formula in re.findall(r"\$([^$]*)\$", words if isinstance(words, str) else " ".join(words)):
             assert not re.search(r"(?<![\\A-Za-z{])[a-zA-Z](?![A-Za-z])", re.sub(r"\{\d\}", "", formula)), name
 
@@ -140,7 +144,7 @@ def test_a_claim_in_words(goal, words):
 @pytest.mark.parametrize("entry, words", [
     ("x : Q.Ring", r"$x \in \operatorname{Ring}(Q)$"),  # an element of the ring of Q; Q itself is no ring
     ("T : Monad C", "`T : Monad C`"),  # a monad on C, which itself is no monad
-    ("e : (α : Type u) → t α ≃ s α", r"$e$ gives, for every set $\alpha$, an element of $t(\alpha) \simeq s(\alpha)$"),
+    ("e : (α : Type u) → t α ≃ s α", r"$e$ gives, for every set $\alpha$, an element of $t(\alpha) \overset{\text{bij.}}{\simeq} s(\alpha)$"),
 ])
 def test_what_is_a_thing_is_not_told_as_a_condition(entry, words):
     names = THINGS | {"Q", "C", "e", "t"}
@@ -151,3 +155,83 @@ def test_what_is_a_thing_is_not_told_as_a_condition(entry, words):
 def test_a_condition_made_from_a_property_that_is_given():
     line = "Given `p : ι → Prop`, `K : ι → Set α`. To prove: `x ∈ ⋃ i, ⋃ (_ : p i), K i`."
     assert said(line).endswith(r"To prove: $x \in \bigcup_{i,\ p(i)} K(i)$.")
+
+
+def told(kinds, claim):
+    names = {n for k in kinds for n in k.partition(" : ")[0].split()}
+    return sentence(f"To prove: `{claim}`.", "mathematician", set(), names, names, set(kinds)).removeprefix("To prove: ")
+
+
+@pytest.mark.parametrize("kinds, claim, words", [
+    # Mathlib means left ideals; for a commutative ring there is no other kind.
+    (["R : Type", "inst : Ring R"], "IsNoetherianRing R", "$R$ is left Noetherian."),
+    (["R : Type", "inst : CommRing R"], "IsNoetherianRing R", "$R$ is Noetherian."),
+    (["R : Type", "inst : Ring R"], "IsPrincipalIdealRing R", "every left ideal of $R$ is principal."),
+    (["p q : R"], "IsCoprime p q", "some multiple of $p$ and some multiple of $q$ add up to 1."),
+    (["p q : ℤ"], "IsCoprime p q", "$p$ and $q$ are coprime."),
+    (["p q : Ideal R"], "IsCoprime p q", "the ideals $p$ and $q$ add up to the whole ring."),
+    (["p q : Subring R"], "Disjoint p q", "the intersection of $p$ and $q$ is as small as it can be: the least subring."),
+    (["p : Submodule R M", "q : Submodule R M"], "Disjoint p q", "$p$ and $q$ intersect only trivially."),
+    (["p q : Set M"], "Disjoint p q", "$p$ and $q$ are disjoint."),
+    (["G : Digraph V", "a b : V"], "G.Adj a b", "there is an edge from $a$ to $b$ in $G$."),
+    (["K : Type", "E : Type", "inst : SeminormedAddCommGroup E"], "IsPGroup p G", "the order of every element of $G$ divides a power of $p$."),
+])
+def test_the_words_fit_what_they_are_said_of(kinds, claim, words):
+    assert told(kinds, claim) == words
+
+
+def test_an_ideal_of_a_ring_that_need_not_commute_is_a_left_ideal():
+    for kind, words in (("Ring", "a left ideal"), ("CommRing", "an ideal"), ("Field", "an ideal")):
+        said = sentence(f"Given `R : Type`, `inst : {kind} R`, `I : Ideal R`. To prove: `I = I`.", "mathematician",
+                        set(), {"R", "I"}, {"R", "I"}, {f"inst : {kind} R", "R : Type", "I : Ideal R"})
+        assert f"$I$ is {words} of $R$" in said
+
+
+def test_a_letter_with_two_types_is_not_guessed_at():
+    kinds, names = {"l : ℝ", "l : Filter α", "s : Set ℝ"}, {"l", "s"}
+    said = lambda line: sentence(line, "mathematician", set(), names, names, kinds)  # noqa: E731
+    assert said("To prove: `Ioi l ⊆ s`.") == "To prove: `Ioi l ⊆ s`."  # what l is here is not known
+    assert r"$(l, \infty) \subseteq s$" in said("Given `l : ℝ`. To prove: `Ioi l ⊆ s`.")  # the line says it
+
+
+def of_kinds(name):
+    """The first line of a proof of Kinds.lean, for a reader of formulas."""
+    folder = Path(__file__).resolve().parent / "fixtures"
+    document = build_document(json.loads((folder / "Kinds.trace.json").read_text(encoding="utf-8")),
+                              (folder / "Kinds.lean").read_text(encoding="utf-8"))
+    theorem = next(t for t in document.theorems if t.name == name)
+    sh = sheet(theorem, next(iter(theorem.subproofs())), document.consts)
+    return sentence(sh.shown[0], "mathematician", sh.stated, sh.around, sh.things, sh.kinds, sh.over)
+
+
+def test_an_equation_in_other_numbers_says_so():
+    """`3 ^ 2 = -1` is true modulo 5 and never of ordinary numbers; Lean prints it without a word."""
+    said = of_kinds("hidden_number")
+    assert said.endswith(r"$3 \cdot 3 = 4$ and $3^{2} = -1$ are statements about elements of $\{0, \ldots, 4\}$, "
+                         r"whose sums and products are taken modulo $5$, not about ordinary numbers.")
+    assert "2 + 2 = 4$" not in said.partition("Notation:")[2]  # whole numbers: nothing hidden
+    trap = "hidden\t3 ^ m = -1\tZMod (2 * k + 1)"
+    assert " ".join(_hidden_kinds([trap])) == \
+        "`3 ^ m = -1` is a statement about elements of `ZMod (2 * k + 1)`, the integers modulo `2 * k + 1`, not about ordinary numbers."
+
+
+@pytest.mark.parametrize("name, words", [
+    ("ranges", r"$\exists m \in \mathbb{N}, k \in \mathbb{Z},\ m = n \land k = 0$"),
+    # the second range depends on the first: Lean's record leaves it empty, and "n, i ∈ X" would say it of both
+    ("dependent", r"$\exists n, i,\ i = n$"),
+])
+def test_what_there_is_ranges_over_something(name, words):
+    assert words in of_kinds(name)
+
+
+def test_a_range_is_said_of_all_the_letters_or_of_none():
+    line = lambda over: sentence("To prove: `∃ U, a ∈ U ∧ ∃ n y, y ∈ U n`.", "mathematician", set(), set(), set(), set(), over)  # noqa: E731
+    assert r"\exists U : \operatorname{Clopens}(X),\ a \in U \land (\exists n, y,\ y" in line({"U": "Clopens X", "y": "F"})
+    assert r"\exists n \in \mathbb{N}, y \in F,\ y" in line({"n": "ℕ", "y": "F"})
+
+
+def test_an_ideal_that_is_a_unit_elsewhere_is_no_unit_of_the_ideals():
+    kinds = {"R : Type", "inst : CommRing R", "I : Ideal R"}
+    names = {"R", "I"}
+    said = sentence("Given `hI : IsUnit ↑I`. To prove: `I = I`.", "mathematician", {"hI : IsUnit ↑I"}, names, names, kinds)
+    assert "`IsUnit ↑I`" in said and "is a unit" not in said
