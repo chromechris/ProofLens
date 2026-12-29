@@ -2050,3 +2050,18 @@ in `build/fresh/`.
   the table that typesets it). A symbol the table does not know is printed
   as its code point in angle brackets, never dropped.
 - The model writes in English only.
+
+## License
+
+Copyright 2026 Chris Avila. ProofLens is released under the Apache License,
+Version 2.0; the full text is in [LICENSE](LICENSE). It comes without any
+warranty.
+
+Two parts were made by others and keep their own notices:
+
+- [KaTeX](https://katex.org), in `prooflens/vendor/katex`, which draws the
+  formulas: MIT License, text in
+  [its folder](prooflens/vendor/katex/LICENSE).
+- `tests/fixtures/Imo1964Q1.lean`, by Kevin Buzzard, from
+  [Mathlib](https://github.com/leanprover-community/mathlib4): Apache License,
+  Version 2.0.
