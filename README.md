@@ -399,6 +399,36 @@ read wrongly, which now stay in Lean's words. In the rest no difference was
 left but in universe levels, which are not shown, and in notation that Lean itself
 reads in two ways; three formulas Lean would not read back.
 
+**Version 1.4.0 reads more of Lean's notation.** Half of the lines about goals that still showed
+Lean's own text no longer do: 1,662 of 10,147 (16%) instead of 3,289 (32%). It now
+knows matrices, infinite sums, conditions under a `⋃` or `∃`, more kinds of maps, the
+signs of categories, and some hundreds of properties and structures by their names
+(`prooflens/words.py`). What it cannot read for certain stays as Lean has it, as before; that is
+mostly structures with several parts, notation with a setting in brackets
+(`UniqueMDiffAt[s]`), and two sides that differ in Lean and would look alike in a formula.
+
+- The grouping was compared with Lean's parser again: 15,786 of 15,813 formulas agree. The other
+  27 are universe levels and notation that Lean reads in two ways.
+- Of the 4,565 lines that changed, a part was read against Lean's text, not all: every line where only the way
+  of writing changed, most with new notation, about a fifth of the rest. The mistakes found
+  that way were put right. One was old: a sum or composition beside a `⊗` could get
+  its bracket in the wrong place.
+
+**Measured on 30 new proofs, December 28, 2026: none of 89 different sentences was found wrong.** The proofs
+were drawn at random from Mathlib files not used before, and the code was frozen before the draw. Each sentence was read by two of three AI
+judges who worked apart; all ten planted errors were caught. One judge called one sentence wrong, the
+other judge and a third called it imprecise: `s • t ⊗ₜ f` stood there as s · t ⊗ f, without the bracket that
+shows what Lean multiplies first (both readings are the same element there). That was new in 1.4.0; since then
+such a bracket is written. No error in 89 does not mean there are none: a rate of about 3 in 100 could
+still give this result by luck, and somewhat more since sentences of one proof are alike.
+
+| The same 89 sentences | 1.3.1 | 1.4.0 |
+|---|---|---|
+| Show some of Lean's own text | 25 (28%) | 16 (18%) |
+
+Imprecise in 1.4.0 were 23 of the 89 (26%): those 16 and seven others. Only sentences written by fixed
+code were checked. The model's own sentences have not changed since the fifth check.
+
 #### What a reading costs, and what was counted
 
 All three readings together, in the fifth check:

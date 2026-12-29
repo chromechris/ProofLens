@@ -45,6 +45,37 @@ def latex(lean, local):
     ("∫ x in a..b, f x", r"\int_{a}^{b} f(x) \, dx"),
     ("∫ x, f x ∂μ", r"\int f(x) \, d\mu(x)"),
     ("(i : ι) → M i", r"\prod_{i \in \iota} M(i)"),
+    ("(i : ι) × M i", r"\coprod_{i \in \iota} M(i)"),
+    ("A × (i : ι) × M i", r"A \times \coprod_{i \in \iota} M(i)"),
+    ("((i : ι) × M i) × A", r"(\coprod_{i \in \iota} M(i)) \times A"),  # what the sign reaches is not left to guess
+    ("M →A[R] N", r"M \overset{R\text{-alg., cont.}}{\to} N"),
+    # Vectors, matrices, lists.
+    ("![a, b]", "(a, b)"),
+    ("!![a, b; c, d]", r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
+    ("l ++ m = []", r"l \mathbin{+\!\!+} m = [\,]"),
+    # Sums and unions, and what holds where they are taken.
+    ("∑' (i : ι), f i", r"\sum_{i \in \iota} f(i)"),
+    ("⋃ i, ⋃ (_ : i < a), M i", r"\bigcup_{i,\ i < a} M(i)"),
+    ("∃ x, ∃ (h : x < a), q", r"\exists x,\ x < a \land q"),
+    ("∀ (x : ι) (h : a < b), q", r"\forall x \in \iota,\ a < b \to q"),
+    ("if h : a = b then x else y", r"\begin{cases} x & \text{if } a = b \\ y & \text{otherwise} \end{cases}"),
+    ("(if a = b then x else y) ^ 2", r"(\begin{cases} x & \text{if } a = b \\ y & \text{otherwise} \end{cases})^{2}"),
+    ("deriv f t", "f'(t)"),
+    ("f =o[l] g", r"f = o(g) \text{ along } l"),
+    ("- -a", "-(-a)"),
+    # Lean needs no bracket here, and a reader would take the product first.
+    ("a • b ⊗ₜ[R] f = b", r"a \cdot (b \otimes_{R} f) = b"),
+    ("(a • b) ⊗ₜ[R] f = b", r"(a \cdot b) \otimes_{R} f = b"),
+    ("a * f ∘ g", r"a \cdot (f \circ g)"),
+    ("mapₐ f", r"\operatorname{map}_{a}(f)"),  # and not "mapa"
+    # A structure of one thing and proofs is that thing.
+    ("{ toFun := f, map_add' := ⋯ } x", "f(x)"),
+    # Signs of categories: ⊗ there binds less than ≫, and elsewhere more than most.
+    ("f ≫ g ⊗ₘ h", r"(g \circ f) \otimes h"),
+    ("(f ◁ g) ▷ h ≫ k", r"k \circ ((f \triangleleft g) \triangleright h)"),
+    ("f ◁ g ▷ h ≫ k", r"k \circ (f \triangleleft (g \triangleright h))"),
+    ("(α_ X S R).hom", r"\operatorname{hom}(\alpha_{X, S, R})"),
+    ("(f ∘ₘ g) ⊗ₘ h", r"(f \circ g) \otimes h"),
 ])
 def test_a_formula_in_ordinary_signs(lean, written):
     assert latex(lean, NAMES) == written
@@ -53,11 +84,13 @@ def test_a_formula_in_ordinary_signs(lean, written):
 @pytest.mark.parametrize("lean", [
     "↑(n - 1) = ↑n - 1",   # natural subtraction on one side only: without the arrows it would say n - 1 = n - 1
     "a < b < c",           # Lean has no such formula
-    "T% s", "M →A[R] N",   # another notation begins with a sign this file knows
-    "(i : ι) × M i",       # the second part depends on the first
-    "p on x",
+    "T% s", "M →XYZ[R] N",  # another notation begins with a sign this file knows
     "let x := a; x",
-    "l ++ m",              # not a sign this file knows
+    "l <*> m",             # not a sign this file knows
+    "IsOpen[t] s",         # a parameter that must not be lost
+    "f #[] = a", "f = [a, b]",  # an array is no size, and a list no interval
+    "{ x := a, y := b }",  # only a structure with one thing in it and proofs is that thing
+    "∃ (_ : A), p",        # nothing tells whether A is a fact or a set
     "(a + b", "a + ", "",
 ])
 def test_what_cannot_be_read_for_certain_is_not_read(lean):

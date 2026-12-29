@@ -11,149 +11,9 @@ from __future__ import annotations
 
 import re
 
-from . import formula
+from . import formula, words
 from .formula import Unread, Writer, read
 
-# What Lean assumes of an object, with the object it is said of first. "{0} is a group" and
-# "{1} is a module over {0}": the numbers count what the condition is applied to.
-_SAID = {
-    "FiniteDimensional": "{1} is finite-dimensional over {0}", "CompactSpace": "{0} is compact",
-    "CompleteSpace": "{0} is complete", "T2Space": "{0} is Hausdorff", "ConnectedSpace": "{0} is connected",
-    "IsTopologicalGroup": "{0} is a topological group", "IsTopologicalRing": "{0} is a topological ring",
-    "IsDomain": "{0} is a domain", "Nontrivial": "{0} has at least two elements", "Finite": "{0} is finite",
-    "Nonempty": "{0} is not empty", "CharP": "{0} has characteristic {1}", "CharZero": "{0} has characteristic zero",
-    "BorelSpace": "the measurable sets of {0} are its Borel sets", "HasZeroObject": "{0} has a zero object",
-    "IsProbabilityMeasure": "{0} is a probability measure", "IsFiniteMeasure": "{0} is a finite measure",
-    "NeZero": "{0} is not zero", "Function.Injective": "{0} is injective", "Function.Surjective": "{0} is surjective",
-    "Function.Bijective": "{0} is bijective", "Injective": "{0} is injective", "Surjective": "{0} is surjective",
-    "Bijective": "{0} is bijective", "Continuous": "{0} is continuous", "Measurable": "{0} is measurable",
-    "IsOpen": "{0} is open", "IsClosed": "{0} is closed", "IsCompact": "{0} is compact",
-    "IsAlgClosed": "{0} is algebraically closed",
-    "IsOrderedMonoid": "the order of {0} is compatible with its multiplication",
-    "ContinuousConstSMul": "multiplying {1} by a fixed element of {0} is continuous",
-    "CommRing": "{0} is a commutative ring", "Ring": "{0} is a ring", "Field": "{0} is a field",
-    "CommGroup": "{0} is a commutative group", "Group": "{0} is a group", "Preorder": "{0} is preordered",
-    "PartialOrder": "{0} is partially ordered", "LinearOrder": "{0} is linearly ordered",
-    "IsNoetherianRing": "{0} is Noetherian", "IsLocalRing": "{0} is a local ring",
-    "Module.FaithfullyFlat": "{1} is faithfully flat over {0}", "Module.Flat": "{1} is flat over {0}",
-    "Module.Free": "{1} is free over {0}", "Module.Finite": "{1} is a finitely generated module over {0}",
-    "IsNoetherian": "{1} is Noetherian over {0}", "IsArtinianRing": "{0} is Artinian", "IsReduced": "{0} is reduced",
-    "IsPrincipalIdealRing": "every ideal of {0} is principal", "IsIntegrallyClosed": "{0} is integrally closed",
-    "IsDedekindDomain": "{0} is a Dedekind domain", "IsSimpleGroup": "{0} is a simple group",
-    "UniqueFactorizationMonoid": "elements of {0} factor into primes, in essentially one way",
-    "ExistsAddOfLE": "whenever one element of {0} is at most another, the other is the first plus some element of {0}",
-    "IsFiniteKernel": "the kernel {0} is finite", "IsMarkovKernel": "the kernel {0} is a Markov kernel",
-    "SigmaFinite": "{0} is σ-finite", "StandardBorelSpace": "{0} is a standard Borel space",
-    "OpensMeasurableSpace": "the open sets of {0} are measurable", "Countable": "{0} is countable", "Infinite": "{0} is infinite",
-    "LocallyCompactSpace": "{0} is locally compact", "SecondCountableTopology": "the topology of {0} has a countable basis",
-    "Preadditive": "{0} is preadditive", "Abelian": "{0} is abelian", "Linear": "{1} is linear over {0}",
-    "HasPullbacks": "{0} has pullbacks", "HasPushouts": "{0} has pushouts", "HasFiniteLimits": "{0} has finite limits",
-    "HasFiniteColimits": "{0} has finite colimits", "Epi": "{0} is an epimorphism", "Mono": "{0} is a monomorphism",
-    "IsIso": "{0} is an isomorphism", "PreservesFiniteLimits": "{0} preserves finite limits",
-    "PreservesFiniteColimits": "{0} preserves finite colimits",
-    "Semiring": "{0} is a semiring", "CommSemiring": "{0} is a commutative semiring", "Monoid": "{0} is a monoid",
-    "CommMonoid": "{0} is a commutative monoid", "AddMonoid": "{0} is an additive monoid",
-    "AddCommMonoid": "{0} is an additive commutative monoid", "AddGroup": "{0} is an additive group",
-    "AddCommGroup": "{0} is an additive commutative group", "MonoidWithZero": "{0} is a monoid with zero",
-    "CommMonoidWithZero": "{0} is a commutative monoid with zero", "GroupWithZero": "{0} is a group with zero",
-    "CommGroupWithZero": "{0} is a commutative group with zero", "DivisionRing": "{0} is a division ring",
-    "Semigroup": "{0} is a semigroup", "Mul": "{0} has a multiplication", "Add": "{0} has an addition",
-    "Sub": "{0} has a subtraction", "LE": r"{0} has a relation $\le$", "LT": "{0} has a relation $<$",
-    "NormedAddTorsor": "{1} is a normed additive torsor for {0}", "AddTorsor": "{1} is an additive torsor for {0}",
-    "Zero": "{0} has a zero element", "One": "{0} has an element 1",
-    "InvolutiveNeg": "{0} has a negation that gives an element back when applied twice",
-    "SMul": "elements of {1} can be multiplied by elements of {0}", "MulAction": "the monoid {0} acts on {1}",
-    "Module": "{1} is a module over {0}", "Algebra": "{1} is an algebra over {0}",
-    "IsScalarTower": "the actions of {0} on {1}, of {1} on {2} and of {0} on {2} form a scalar tower",
-    "SMulCommClass": "multiplying elements of {2} by elements of {0} and of {1} can be done in either order",
-    "TopologicalSpace": "{0} is a topological space", "MetricSpace": "{0} is a metric space",
-    "PseudoMetricSpace": "{0} is a pseudometric space", "UniformSpace": "{0} is a uniform space",
-    "EMetricSpace": "{0} is a metric space in which distances may be infinite",
-    "PseudoEMetricSpace": "{0} is a pseudometric space in which distances may be infinite",
-    "MeasurableSpace": "{0} is a measurable space",
-    "NormedAddCommGroup": "{0} is a normed additive commutative group",
-    "SeminormedAddCommGroup": "{0} is a seminormed additive commutative group",
-    "NormedSpace": "{1} is a normed space over {0}", "InnerProductSpace": "{1} is an inner product space over {0}",
-    "NormedField": "{0} is a normed field", "NontriviallyNormedField": "{0} is a nontrivially normed field",
-    "NormedRing": "{0} is a normed ring", "NormedCommRing": "{0} is a normed commutative ring",
-    "NormedAlgebra": "{1} is a normed algebra over {0}", "RCLike": "{0} is the field of the real numbers or that of the complex numbers",
-    "CStarAlgebra": "{0} is a C*-algebra with unit", "StarOrderedRing": "{0} is a star-ordered ring",
-    "T0Space": "{0} is a T0 space", "T1Space": "{0} is a T1 space", "RegularSpace": "{0} is regular as a topological space",
-    "NormalSpace": "{0} is normal as a topological space", "T3Space": "{0} is regular and Hausdorff",
-    "T4Space": "{0} is normal and Hausdorff",
-    "IsTopologicalAddGroup": "{0} is a topological group under addition",
-    "ContinuousMul": "multiplication in {0} is continuous", "ContinuousAdd": "addition in {0} is continuous",
-    "ContinuousSMul": "multiplying elements of {1} by elements of {0} is continuous",
-    "Fintype": "{0} is finite", "DecidableEq": "equality in {0} is decidable",
-    "Category": "{0} is a category", "SmallCategory": "{0} is a small category", "Groupoid": "{0} is a groupoid",
-    "Quiver": "{0} is a quiver", "HasZeroMorphisms": "{0} has zero morphisms", "ModelCategory": "{0} is a model category",
-    "HasLimits": "{0} has limits", "HasColimits": "{0} has colimits", "HasFiniteProducts": "{0} has finite products",
-    "HasBinaryProducts": "{0} has binary products", "HasBinaryCoproducts": "{0} has binary coproducts",
-    "HasTerminal": "{0} has a terminal object", "HasInitial": "{0} has an initial object",
-    "HasEqualizers": "{0} has equalizers", "HasCoequalizers": "{0} has coequalizers",
-    "MonoidalCategory": "{0} is a monoidal category",
-    "LieRing": "{0} is a Lie ring", "LieAlgebra": "{1} is a Lie algebra over {0}",
-    "Lattice": "{0} is a lattice", "DistribLattice": "{0} is a distributive lattice", "CompleteLattice": "{0} is a complete lattice",
-    "SemilatticeSup": "{0} is an order in which any two elements have a least upper bound",
-    "SemilatticeInf": "{0} is an order in which any two elements have a greatest lower bound",
-    "OrderBot": "{0} has a least element", "OrderTop": "{0} has a greatest element",
-    "BoundedOrder": "{0} has a least and a greatest element",
-    "DenselyOrdered": "whenever one element of {0} is below another, some element lies strictly between them",
-    "NoMaxOrder": "{0} has no maximal element", "NoMinOrder": "{0} has no minimal element",
-    "ConditionallyCompleteLinearOrder": "{0} is a conditionally complete linear order",
-    "Archimedean": "{0} is Archimedean", "IsOrderedRing": "the order of {0} is compatible with its addition and its multiplication",
-    "IsStrictOrderedRing": "the order of {0} is strictly compatible with its addition and its multiplication",
-    "IsOrderedAddMonoid": "the order of {0} is compatible with its addition",
-    "IsOrderedCancelAddMonoid": "the order of {0} is compatible with its addition, and with cancelling in sums",
-    "IsOrderedCancelMonoid": "the order of {0} is compatible with its multiplication, and with cancelling in products",
-    "NoZeroDivisors": "{0} has no zero divisors", "IsCancelMulZero": "nonzero factors can be cancelled in {0}",
-    "Unique": "{0} has exactly one element", "Subsingleton": "{0} has at most one element", "IsEmpty": "{0} is empty",
-    # What is said of functions, sets, numbers and measures.
-    "Monotone": "{0} is monotone", "Antitone": "{0} is antitone", "StrictMono": "{0} is strictly increasing",
-    "StrictAnti": "{0} is strictly decreasing", "Summable": "the family {0} is summable", "HasSum": "the family {0} has the sum {1}",
-    "Multipliable": "the family {0} is multipliable", "HasProd": "the family {0} has the product {1}",
-    "Function.LeftInverse": "{0} is a left inverse of {1}", "LeftInverse": "{0} is a left inverse of {1}",
-    "Function.RightInverse": "{0} is a right inverse of {1}", "RightInverse": "{0} is a right inverse of {1}",
-    "Set.InjOn": "{0} is injective on {1}", "InjOn": "{0} is injective on {1}",
-    "Set.MapsTo": "{0} maps {1} into {2}", "MapsTo": "{0} maps {1} into {2}",
-    "Set.BijOn": "{0} maps {1} bijectively onto {2}", "BijOn": "{0} maps {1} bijectively onto {2}",
-    "ContinuousOn": "{0} is continuous on {1}", "ContinuousAt": "{0} is continuous at {1}",
-    "DifferentiableAt": "{1} is differentiable at {2} over {0}", "Differentiable": "{1} is differentiable over {0}",
-    "DifferentiableOn": "{1} is differentiable on {2} over {0}",
-    "AnalyticAt": "{1} is analytic at {2} over {0}", "Convex": "{1} is convex over {0}",
-    "MeasurableSet": "{0} is measurable", "NullMeasurableSet": "{0} is measurable up to a set of {1}-measure zero",
-    "AEMeasurable": "{0} agrees with a measurable function almost everywhere for {1}",
-    "Integrable": "{0} is integrable with respect to {1}",
-    "Disjoint": "{0} and {1} are disjoint", "IsCompl": "{0} and {1} are complements of each other",
-    "IsUnit": "{0} is a unit", "Irreducible": "{0} is irreducible", "Prime": "{0} is prime", "Nat.Prime": "{0} is prime",
-    "IsCoprime": "{0} and {1} are coprime", "Even": "{0} is even", "Odd": "{0} is odd",
-    "Periodic": "{0} is periodic with period {1}", "Function.Periodic": "{0} is periodic with period {1}",
-    "Antiperiodic": "{0} is antiperiodic with antiperiod {1}", "Function.Antiperiodic": "{0} is antiperiodic with antiperiod {1}",
-    "SurjOn": "every element of {2} is the value of {0} at some element of {1}", "IsSelfAdjoint": "{0} is self-adjoint",
-    "Set.SurjOn": "every element of {2} is the value of {0} at some element of {1}",
-    "Commute": "{0} and {1} commute", "IsOfFinOrder": "{0} has finite order", "OrderTopology": "the topology of {0} is that of its order",
-    "IntegrableOn": "{0} is integrable on {1} with respect to {2}", "IsLimit": "{0} is a limit cone", "IsColimit": "{0} is a colimit cocone",
-}
-# Conditions Lean writes behind the thing, `s.Finite`, `n.Coprime m`.
-_BEHIND = {"Finite": "{0} is finite", "Infinite": "{0} is infinite", "Nonempty": "{0} is not empty", "Countable": "{0} is countable",
-           "Prime": "{0} is prime", "Coprime": "{0} and {1} are coprime", "IsCartanSubalgebra": "{0} is a Cartan subalgebra",
-           "IsPrime": "{0} is prime", "IsMaximal": "{0} is maximal", "Normal": "{0} is normal", "FG": "{0} is finitely generated",
-           "Full": "{0} is full", "Faithful": "{0} is faithful", "EssSurj": "{0} is essentially surjective",
-           "Additive": "{0} is additive", "IsHaarMeasure": "{0} is a Haar measure", "PosDef": "{0} is positive definite",
-           "Monic": "{0} is monic", "Separable": "{0} is separable", "Connected": "{0} is connected", "Subsingleton": "{0} has at most one element"}
-# What kind of thing an object is. The rest are said by their notation: x \in M, f : A \to B.
-_THINGS = {
-    "Set": "a subset of {0}", "Finset": "a finite subset of {0}", "Subgroup": "a subgroup of {0}", "AddSubgroup": "an additive subgroup of {0}",
-    "Submonoid": "a submonoid of {0}", "AddSubmonoid": "an additive submonoid of {0}", "Subring": "a subring of {0}",
-    "Subsemiring": "a subsemiring of {0}", "Ideal": "an ideal of {0}",
-    "Submodule": "a submodule of {1} over {0}", "Subalgebra": "a subalgebra of {1} over {0}", "Filter": "a filter on {0}",
-    "Measure": "a measure on {0}", "MeasureTheory.Measure": "a measure on {0}", "List": "a list of elements of {0}",
-    "Multiset": "a multiset of elements of {0}", "LieSubalgebra": "a Lie subalgebra of {1} over {0}",
-    "LieIdeal": "a Lie ideal of {1} over {0}", "LieSubmodule": "a Lie submodule of {2} over {0} and {1}",
-    "Matrix": "a matrix over {2}, with rows indexed by {0} and columns by {1}", "Matroid": "a matroid on {0}",
-    "SimpleGraph": "a simple graph on {0}", "Equiv.Perm": "a permutation of {0}", "Perm": "a permutation of {0}",
-    "Setoid": "an equivalence relation on {0}",
-}
 _ARROWS = {"⟶": "a morphism", "→*": "a multiplicative homomorphism", "→+": "an additive homomorphism", "→+*": "a ring homomorphism",
            "→ₗ": "a linear map over {0}", "→L": "a continuous linear map over {0}", "→ₐ": "a homomorphism of algebras over {0}",
            "→ₚ": "a positive linear map over {0}", "→o": "a monotone map", "⥤": "a functor", "≃": "a bijection",
@@ -162,21 +22,55 @@ _ARROWS = {"⟶": "a morphism", "→*": "a multiplicative homomorphism", "→+":
            "≃o": "an order isomorphism", "≃ᵢ": "a bijection that keeps distances", "≅": "an isomorphism",
            "↪": "an injective map", "↪o": "an order embedding",
            "→₀": "a function that is zero at all but finitely many places", "⊣": "an adjunction",
-           "→*₀": "a multiplicative homomorphism that sends 0 to 0", "≃*₀": "a multiplicative isomorphism that sends 0 to 0"}
+           "→*₀": "a multiplicative homomorphism that sends 0 to 0", "≃*₀": "a multiplicative isomorphism that sends 0 to 0",
+           "≌": "an equivalence of categories", "→ₛₗ": "a semilinear map along {0}", "≃ₛₗ": "a semilinear isomorphism along {0}",
+           "→SL": "a continuous semilinear map along {0}", "≃SL": "a semilinear isomorphism along {0}, continuous both ways",
+           "≃L": "a linear isomorphism over {0}, continuous both ways", "≃ₗᵢ": "a linear isomorphism over {0} that keeps norms",
+           "→ₗᵢ": "a linear map over {0} that keeps norms", "→ᵃ": "an affine map over {0}", "≃ᵃ": "an affine isomorphism over {0}",
+           "→A": "a continuous homomorphism of algebras over {0}", "→ᴬ": "a continuous affine map over {0}",
+           "→ₗ⁅": "a homomorphism of Lie algebras over {0}", "→⋆ₐ": "a homomorphism of algebras over {0} that respects the star",
+           "≃⋆ₐ": "an isomorphism of algebras over {0} that respects the star", "→ᵇ": "a bounded continuous function",
+           "→g": "a homomorphism of graphs", "↪g": "an embedding of graphs", "≃g": "an isomorphism of graphs",
+           "≃ᵐ": "a bijection measurable both ways", "→*o": "a monotone multiplicative homomorphism",
+           "≃*o": "an order isomorphism that respects multiplication", "→+*o": "a monotone ring homomorphism"}
 
 
 def _plural(kind: str) -> str:
     """"a commutative ring" as "commutative rings", "a module over R" as "modules over R"."""
-    m = re.match(r"an? (.*?)((?: (?:over|of|on|with|in|under|that)\b| \$|,).*|)$", kind)
-    head = m[1]
-    if not re.search(r"[a-z]$", head):
+    m = re.match(r"an? (.*?)((?: (?:over|of|on|with|in|under|that|between|for|from|along|to|whose|into|onto|at|as|by|which|between|or|and|"
+                 r"modulo|measurable|continuous both|made|given|up|both|inside|preserving|respecting|where|such)\b| \$|,).*|)$", kind)
+    head, rest = m[1], m[2]
+    if head.endswith("series"):
+        return head + rest
+    if not re.search(r"[a-z]$", head) or " that embeds " in rest or re.match(r" (?:or|and|as)\b", rest):
         return ""
-    head = head[:-1] + "ies" if head.endswith("y") else head[:-2] + "ices" if head.endswith("ix") else head + "s"
-    return head + m[2]
+    head = head[:-1] + "ies" if re.search(r"[^aeiou]y$", head) else head[:-2] + "ices" if head.endswith("rix") else \
+        head[:-2] + "es" if head.endswith("sis") else head[:-1] + "ves" if head.endswith("sheaf") else head + "es" if re.search(r"(?:s|x|z|ch|sh)$", head) else head + "s"
+    return head + rest
 
 
 def _listing(things: list[str]) -> str:
     return things[0] if len(things) == 1 else ", ".join(things[:-1]) + " and " + things[-1]
+
+
+def _and(things: list[str]) -> str:
+    if len(things) == 2 and "," in re.sub(r"\$[^$]*\$", "", things[0]):
+        return ", and ".join(things)
+    return things[0] if len(things) == 1 else " and ".join(things) if len(things) == 2 else ", ".join(things[:-1]) + ", and " + things[-1]
+
+
+def _bounded(said: str) -> str:
+    """A statement in front of "and" or "if and only if": a "not" that would seem to reach over
+    what follows is closed in by quotation marks."""
+    return f"“{said}”" if said.startswith(_NOT) else said
+
+
+def _formula(said: str) -> bool:
+    """Whether what is said is one formula and nothing else."""
+    return said.startswith("$") and said.endswith("$") and said.count("$") == 2
+
+
+_NOT = "it is not true that "
 
 
 class _Speaker:
@@ -202,30 +96,26 @@ class _Speaker:
     def applied(self, tree) -> str:
         """`IsOpen s` and its like in words, or ""."""
         tree = self.bare(tree)
-        if tree[0] == "app" and tree[1][0] == "name":
-            head, args = tree[1][1], tree[2]
-        elif tree[0] == "name":
-            head, args = tree[1], []
-        else:
+        head, args = (self.bare(tree[1]), tree[2]) if tree[0] == "app" else (tree, [])
+        if head[0] not in ("name", "dot"):
             return ""
-        first, rest = self.writer.split(head)
-        if first:
-            if len(rest) != 1 or rest[0] not in _BEHIND:
-                return ""
-            words, args = _BEHIND[rest[0]], [("name", first), *args]
+        first, rest = self.writer.split(head[1]) if head[0] == "name" else ("", [])
+        if first or head[0] == "dot":  # s.Finite, (f x).Prime: behind the first thing it is about
+            subject, name = (("name", first), rest[-1]) if first else (head[1], head[2])
+            for field in rest[:-1]:
+                subject = ("dot", subject, field)
+            args = [subject, *args]
+            said = words.behind(name, len(args))
         else:
-            head = re.sub(r"^(?:Limits|CategoryTheory|CategoryTheory\.Limits|MeasureTheory|Set|Filter|Topology)\.(?=[A-Z])", "", head) \
-                if head not in _SAID else head
-            if self.writer.known(head):
+            name = head[1]
+            if self.writer.known(name):
                 return ""
-            if head == "Tendsto" and len(args) == 3:
+            if re.fullmatch(r"(?:Filter\.)?Tendsto", name) and len(args) == 3:
                 return self.limit(*args)
-            if head not in _SAID:
-                return self.applied(args[0]) if head == "Fact" and len(args) == 1 else ""
-            words = _SAID[head]
-        if len(args) != len(set(re.findall(r"\{(\d)\}", words))):
-            return ""
-        return words.format(*(self.maths(a) for a in args))
+            if name == "Fact" and len(args) == 1:
+                return self.applied(args[0])
+            said = words.condition(name, len(args))
+        return said.format(*(self.maths(a) for a in args)) if said else ""
 
     def limit(self, f, source, target) -> str:
         """`Tendsto f (𝓝 a) (𝓝 b)`, for the filters whose meaning is plain."""
@@ -248,40 +138,166 @@ class _Speaker:
     def bare(self, tree):
         return self.writer._bare(tree)
 
-    def statement(self, tree) -> str:
-        """A statement: in words as far as this file has them, else as a formula."""
+    def clause(self, tree) -> str:
+        """A statement in words whose end is plain to see, so that more may follow it; or ""."""
         tree = self.bare(tree)
         if said := self.applied(tree):
             return said
+        if tree[0] == "not" and (said := self.applied(tree[1])):
+            return said[:-len("not empty")] + "empty" if said.endswith("$ is not empty") else _NOT + said
+        if tree[0] == "app" and tree[1] == ("name", "Pairwise") and len(tree[2]) == 1 and not self.writer.known("Pairwise"):
+            how = self.bare(tree[2][0])
+            family = how[4] if how[:3] == ("in", "on", None) and self.bare(how[3]) == ("name", "Disjoint") else \
+                how[2][1] if how[0] == "app" and how[1] in (("name", "Function.onFun"), ("name", "onFun")) \
+                and len(how[2]) == 2 and self.bare(how[2][0]) == ("name", "Disjoint") else None
+            if family and not self.writer.known("Disjoint"):
+                return f"the members of the family {self.maths(family)} are pairwise disjoint"
+            return f"any two different things are related by {self.maths(how)}"
+        return ""
+
+    def side(self, tree) -> str:
+        """The same, or a formula that may stand there."""
+        return self.clause(tree) or self.whole(tree)
+
+    def isa(self, tree) -> bool:
+        """Whether this is a statement, as far as its form or its name tells."""
+        return self.writer.states(tree) or bool(self.clause(tree))
+
+    def statement(self, tree, inside: bool = False) -> str:
+        """A statement: in words as far as this file has them, else as a formula. `inside`: it
+        stands behind "if ..., then"."""
+        tree = self.bare(tree)
+        if said := self.clause(tree):
+            return said
         if tree[0] == "app" and tree[1] == ("name", "Fact") and len(tree[2]) == 1:
             return self.statement(tree[2][0])
-        if tree[0] == "all":
-            # "for every x \in s, f is continuous at x"; without such words the whole is a formula.
-            binders, body = tree[1], tree[2]
-            if any(how == ":" and self.writer.states(kind) for _, how, kind in binders):
-                return self.maths(tree)
-            self.writer._enter(binders)
-            try:
-                inner = self.statement(body)
-                if not inner.startswith("$") or not inner.endswith("$") or inner.count("$") > 2:
-                    said = _listing([f"${self.writer.member(*b)}$" for b in binders])
-                    return f"for all {said}, {inner}"
-            finally:
-                self.writer._leave()
-            return self.maths(tree)
+        before = list(self.writer.bound)
+        try:
+            said = self.spelled(tree, inside)
+        except Unread:
+            said = ""
+        self.writer.bound = before
+        return said or self.maths(tree)
+
+    def spelled(self, tree, inside: bool) -> str:
+        """A statement made of others, in words; "" where a formula says it as well or better."""
+        if tree[0] in ("all", "pi"):
+            return self.for_all(tree)
+        if tree[0] == "some":
+            return self.there_is(tree)
         if tree[0] == "in" and tree[1] in ("↔", "∧") and tree[2] is None:
-            a, b = (self.applied(x) for x in tree[3:])
-            if a or b:
-                a, b = (said or self.whole(x) for said, x in zip((a, b), tree[3:]))
+            if self.clause(tree[3]) or self.clause(tree[4]):
+                a, b = self.side(tree[3]), self.side(tree[4])
+                if a == b and self.bare(tree[3]) != self.bare(tree[4]):
+                    raise Unread("two sides that look alike")  # with ↑x on one of them, or two kinds of sheaf
                 if a and b:
-                    return f"{a} if and only if {b}" if tree[1] == "↔" else f"{a}, and {b}"
-        return self.maths(tree)
+                    said = f"{_bounded(a)} if and only if {b}" if tree[1] == "↔" else f"{_bounded(a)}, and {b}"
+                    return "it holds that " + said if inside and tree[1] == "↔" else said
+        if tree[0] == "in" and tree[1] == "→" and self.isa(tree[3]):
+            given = self.side(tree[3])
+            then = self.statement(tree[4], inside=True)
+            if given == then and self.bare(tree[3]) != self.bare(tree[4]):
+                raise Unread("two sides that look alike")
+            if given and not (_formula(given) and _formula(then)):
+                return f"if {given}, then {then}"
+        return ""
+
+    def for_all(self, tree) -> str:
+        """"for all x in X, if s is open, then f is continuous at x"; "" where nothing in it has
+        words, and one formula says it."""
+        before = list(self.writer.bound)
+        try:
+            return self._for_all(tree)
+        finally:
+            self.writer.bound = before
+
+    def _for_all(self, tree) -> str:
+        parts, words_ = [], False
+        while True:
+            tree = self.bare(tree)
+            if tree[0] == "in" and tree[1] == "→" and self.isa(tree[3]):
+                binders, tree = [([], ":", tree[3])], tree[4]
+            elif tree[0] in ("all", "pi"):
+                binders, tree = tree[1], tree[2]
+            else:
+                break
+            for names, how, kind in binders:
+                if how == "[]" or how == ":" and self.isa(kind):
+                    said = self.clause(kind) or (self.family(self.bare(kind)) if self.bare(kind)[0] == "pi" else "")
+                    if not said:
+                        if how == "[]":
+                            raise Unread("a structure without words")
+                        said = self.whole(kind)
+                        if not said:
+                            raise Unread("a condition with an open end")
+                    words_ = words_ or not _formula(said)
+                    if any(formula.mentions(tree, n) for n in names) and how == "[]":
+                        raise Unread("a structure that is spoken of")
+                    self.writer.enter([(names, how, kind)], proofs=how == ":")
+                    kind_, text = "if", said
+                else:
+                    if kind is not None and _is_type(self.bare(kind)):
+                        self.writer.enter([(names, how, kind)])
+                        text = ("every set " if len(names) == 1 else "all sets ") + _listing([f"${self.writer.symbol(n)}$" for n in names])
+                        words_, kind_ = True, "set"
+                    else:
+                        self.writer.enter([(names, how, kind)])
+                        kind_, text = "all", f"${self.writer.member(names, how, kind)}$"
+                if parts and parts[-1][0] == kind_ and kind_ != "set":
+                    parts[-1][1].append(text)
+                else:
+                    parts.append((kind_, [text]))
+        end = self.statement(tree, inside=any(k == "if" for k, _ in parts))
+        if not words_ and _formula(end):
+            return ""
+        if parts and parts[-1] == ("if", [end]):
+            raise Unread("two sides that may be different and look alike")
+        said = [f"for all {_listing(t)}" if k == "all" else f"for {t[0]}" if k == "set" else
+                f"if {' and if '.join(t)}" if any(x.startswith(_NOT) for x in t[:-1]) else f"if {_and(t)}" for k, t in parts]
+        out = ""
+        for (kind_, _), one in zip(parts, said):
+            out += one + (", then " if kind_ == "if" else ", ")
+        return out + end
+
+    def there_is(self, tree) -> str:
+        """"there is x in X such that s is open and such that ..."; "" where nothing in it has words."""
+        lead, sets = [], []
+        while (tree := self.bare(tree))[0] == "some" and tree[1][0][1] != "[]" and not any(self.writer.fact(b) for b in tree[1]):
+            for names, how, kind in tree[1]:
+                self.writer.enter([(names, how, kind)])
+                if kind is None:
+                    lead += [f"${self.writer.symbol(n)}$" for n in names]
+                elif _is_type(self.bare(kind)):
+                    sets += names
+                    lead.append(("a set " if len(names) == 1 else "sets ") + _listing([f"${self.writer.symbol(n)}$" for n in names]))
+                else:
+                    lead.append(f"${self.writer.member(names, how, kind)}$")
+            tree = tree[2]
+        if not lead:
+            return ""
+        parts = []
+        while True:
+            tree = self.bare(tree)
+            if tree[0] == "in" and tree[1] == "∧":
+                parts.append(self.side(tree[3]))
+                tree = tree[4]
+            elif tree[0] == "some" and len(tree[1]) == 1 and self.writer.fact(tree[1][0]):
+                parts.append(self.side(tree[1][0][2]))
+                self.writer.enter(tree[1], proofs=True)
+                tree = tree[2]
+            else:
+                break
+        parts.append(self.statement(tree))
+        if not all(parts) or not sets and all(map(_formula, parts)):
+            return ""
+        return f"there {'is' if len(lead) == 1 and ',' not in lead[0].split(' : ')[0].split(chr(92) + 'in')[0] else 'are'} {_listing(lead)} " \
+            + _and([f"such that {p}" for p in parts])
 
     def whole(self, tree) -> str:
         """A side of an "and" or an "if and only if" that has no words of its own: only a formula
         whose end is plain to see may stand there."""
         tree = self.bare(tree)
-        return self.maths(tree) if tree[0] in ("app", "name", "in") and not self.writer._open(tree, 0) else ""
+        return self.maths(tree) if tree[0] in ("app", "name", "in", "not") and not self.writer._open(tree, 0) else ""
 
     # --- what is given
 
@@ -302,21 +318,25 @@ class _Speaker:
             is_ = f", namely {self.maths(self.read(value))}" if value else ""
             if kind == "Prop":
                 return [([self.maths(("name", n)) for n in names], "is", "a statement" + is_)]
-            who = [] if instance else [self.maths(("name", n)) for n in names]
-            if tree == ("name", "Type"):
-                return [(who, "is", "a set" + is_)]
-            structure = self.applied(tree)
-            if structure:
-                spoken_of = [w for n, w in zip(names, who) if re.search(r"(?<![\w.'])" + re.escape(n) + r"(?![\w'])", elsewhere)]
+            if not instance and (self.writer.states(tree) or tree[0] == "app" and tree[1][0] == "name"
+                                 and tree[1][1].split(".")[-1] in words.TWICE):
+                raise Unread("the name of a condition for a kind of thing")
+            if tree != ("name", "Type") and (structure := self.applied(tree) or (self.family(tree) if tree[0] == "pi" else "")):
+                # A structure's own name is told where something else of the line speaks of it.
+                spoken_of = [] if instance else [self.maths(("name", n)) for n in names
+                                                 if re.search(r"(?<![\w.'])" + re.escape(n) + r"(?![\w'])", elsewhere)]
                 return [([], "", structure + (f" (this is written {_listing(spoken_of)})" if spoken_of else "") + is_)]
-            if tree[0] == "pi" and (structure := self.family(tree)):
-                return [([], "", structure + is_)]
             if instance:
                 raise Unread("a structure without words")
+            who = [self.maths(("name", n)) for n in names]
+            if tree == ("name", "Type"):
+                return [(who, "is", "a set" + is_)]
             shown = ", ".join(self.writer.symbol(n) for n in names)
-            if tree[0] == "app" and tree[1][0] == "name" and tree[1][1] in _THINGS \
-                    and len(tree[2]) == len(set(re.findall(r"\{(\d)\}", _THINGS[tree[1][1]]))):
-                return [(who, "is", _THINGS[tree[1][1]].format(*(self.maths(a) for a in tree[2])) + is_)]
+            if tree[0] == "pi" and (tree[1][0][1] == "[]" or _is_type(self.bare(tree[1][0][2]) if tree[1][0][2] else tree)
+                                    or self.bare(tree[2])[0] == "pi" and self.bare(tree[2])[1][0][1] == "[]"):
+                return [(who, "gives,", self.gives(tree) + is_)]
+            if thing := self.thing(tree):
+                return [(who, "is", thing + is_)]
             if tree[0] == "in" and tree[1] == "→" and _is_type(self.bare(tree[3])):
                 if self.bare(tree[4]) == ("name", "Prop") and "Sort" not in kind:
                     return [(who, "is", "a property of sets" + is_)]
@@ -350,11 +370,52 @@ class _Speaker:
         except Unread:
             return [([], "", f"`{code}`" if not instance else f"`{kind}`")]
 
+    def gives(self, tree) -> str:
+        """`{α : Type} → [Fintype α] → M α`, whose elements are given for some things only:
+        "for every set α, if α is finite, an element of M(α)"."""
+        before, out = list(self.writer.bound), []
+        try:
+            while tree[0] == "pi":
+                names, how, kind = tree[1][0]
+                bare = self.bare(kind)
+                if how == "[]" or self.writer.states(bare):
+                    said = self.side(kind) if how != "[]" else self.clause(kind)
+                    if not said:
+                        raise Unread("a structure without words")
+                    out.append(f"if {said}")
+                    self.writer.enter(tree[1], proofs=how == ":")
+                elif _is_type(bare):
+                    self.writer.enter(tree[1])
+                    out.append(("for every set " if len(names) == 1 else "for all sets ") + _listing([f"${self.writer.symbol(n)}$" for n in names]))
+                else:
+                    self.writer.enter(tree[1])
+                    out.append(f"for all ${self.writer.member(names, how, kind)}$")
+                tree = self.bare(tree[2])
+            if _speaks_of_types(tree):
+                raise Unread("Type")
+            return ", ".join(out) + f", {self.thing(tree) or 'an element of ' + self.maths(tree)}"
+        finally:
+            self.writer.bound = before
+
+    def thing(self, tree) -> str:
+        """The kind of thing something is, "a subset of X", or ""."""
+        head, args = (self.bare(tree[1]), tree[2]) if tree[0] == "app" else (tree, [])
+        if head[0] != "name" or self.writer.known(head[1]):
+            return ""
+        first, rest = self.writer.split(head[1])
+        if first:
+            args = [("name", first), *args]
+        said = (words.thing_behind(rest[0], len(args)) if len(rest) == 1 else "") if first else words.thing(head[1], len(args))
+        return said.format(*(self.maths(a) for a in args)) if said else ""
+
     def family(self, tree) -> str:
         """`(i : ι) → Group (G i)`: "for all i, G(i) is a group"; "" without words for the structure."""
         binders, body = tree[1], self.bare(tree[2])
-        if self.writer.states(binders[0][2]):
-            return ""
+        if binders[0][1] == "[]" or self.writer.states(binders[0][2]) or _is_type(self.bare(binders[0][2])):
+            end = body
+            while end[0] in ("all", "pi") or end[:2] == ("in", "→"):
+                end = self.bare(end[4] if end[0] == "in" else end[2])
+            return self.for_all(tree) if self.isa(end) else ""
         self.writer._enter(binders)
         try:
             inner = self.family(body) if body[0] == "pi" else self.applied(body)
@@ -391,7 +452,7 @@ class _Speaker:
         for who, verb, what in parts:
             if not who:
                 clauses.append(what)
-            elif len(who) == 1 or not _plural(what):
+            elif len(who) == 1 or verb == "gives," or not _plural(what):
                 clauses += [f"{w} {verb} {what}" for w in who]
             else:
                 clauses.append(f"{_listing(who)} are {_plural(what)}")
@@ -408,6 +469,23 @@ class _Speaker:
         except Unread:
             return f"`{code}`"
 
+    def cited(self, tree) -> str:
+        """A statement in the middle of a sentence: its words stand in quotation marks."""
+        said = self.statement(tree) if self.isa(tree) or tree[0] in ("all", "some") else self.maths(tree)
+        return said if _formula(said) else f"“{said}”"
+
+    def asked(self, code: str) -> str:
+        """What is to be given where a goal asks for an object."""
+        self.writer.bound = []
+        try:
+            tree = self.bare(self.read(code))
+            if thing := self.thing(tree):
+                return thing
+            if said := self.applied(tree):
+                return f"the data by which {said}"
+        except Unread:
+            pass
+        return "an element of " + self.short(code)
 
     def short(self, code: str) -> str:
         """The same as a formula and nothing but a formula, to stand in the middle of a sentence:
@@ -416,10 +494,10 @@ class _Speaker:
         self.writer.bound = []
         try:
             if not colon or not re.fullmatch(r"[^\s()∀∃{}]+(?: [^\s()∀∃{}]+)*", names):
-                return self.maths(self.read(code))
+                return self.cited(self.read(code))
             tree = self.read(kind.partition(" := ")[0])
             if names.startswith("inst") or all(f"{n} : {kind}" in self.facts for n in names.split()):
-                return self.maths(tree)
+                return self.cited(tree)
             if _speaks_of_types(tree):
                 raise Unread("Type")
             return f"${self.writer.member(names.split(), ':', tree)}$"
@@ -542,6 +620,9 @@ def sentence(line: str, audience: str, facts: set[str], local: set[str], things:
     if audience == "lean_learner":
         return _for_lean_reader(line)
     speaker = _Speaker(facts, local, things)
+    for code in _codes(line):  # `p q : α → Prop`: "p x" is a statement
+        if (m := re.fullmatch(r"((?:[^\s:()]+ )+): ((?:[^()→:]+ → )*)Prop", code)) and code not in facts:
+            speaker.writer.properties.update(dict.fromkeys(m[1].split(), m[2].count("→")))
     # Where one `/` of the line rounds and another does not, only Lean's text tells them apart.
     speaker.leave = {m for m in re.findall(r"Not every `(.)` (?:here|in this part) is of that kind", line)}
     rest, said = line[_LABEL.match(line).end():], []
@@ -592,7 +673,7 @@ def sentence(line: str, audience: str, facts: set[str], local: set[str], things:
         said.append(f"To prove: {speaker.quoted(m[1])}.")
         rest = rest[m.end():]
     elif m := _GIVE.match(rest):
-        said.append(f"To be given: an element of {speaker.short(m[1])}.")
+        said.append(f"To be given: {speaker.asked(m[1])}.")
         rest = rest[m.end():]
     if rest.strip():  # a note on the notation, or on what the steps inside prove
         said.append(_note(speaker, rest.strip(), " ".join(said)))

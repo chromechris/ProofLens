@@ -104,7 +104,7 @@ def test_two_assignments_are_told_together():
 
 
 def test_the_words_for_a_structure_bring_no_letters_of_their_own():
-    from prooflens.openings import _BEHIND, _SAID
+    from prooflens.words import BEHIND as _BEHIND, SAID as _SAID
     for name, words in {**_SAID, **_BEHIND}.items():
         for formula in re.findall(r"\$([^$]*)\$", words if isinstance(words, str) else " ".join(words)):
             assert not re.search(r"(?<![\\A-Za-z{])[a-zA-Z](?![A-Za-z])", re.sub(r"\{\d\}", "", formula)), name
@@ -120,3 +120,34 @@ def test_a_name_used_again_for_another_thing():
 def test_the_new_name_of_a_fact_is_not_told():
     line = "This step as a whole adds the known fact `h : a ≤ b`; the earlier `h` is now shown as `h'`; the claim is unchanged." + BELOW
     assert said(line) == r"This part adds the known fact that $a \le b$. The claim is unchanged. Its steps are set out below."
+
+
+@pytest.mark.parametrize("goal, words", [
+    # What a "not" reaches must be seen: here it is the first half only.
+    ("¬M.Indep I ↔ M.Dep I", "“it is not true that $I$ is independent in $M$” if and only if $I$ is dependent in $M$"),
+    ("∀ (a b : α), ¬G.Adj a b → IsUnit a → IsUnit b",
+     "for all $a, b \\in \\alpha$, if it is not true that $a$ and $b$ are adjacent in $G$ and if $a$ is a unit, then $b$ is a unit"),
+    ("¬s.Nonempty", "$s$ is empty"),
+    ("∃ x ∈ s, IsUnit x", "there is $x \\in s$ such that $x$ is a unit"),
+    # The two sides differ in Lean and not in words: Lean's text it is.
+    ("Even ↑n ↔ Even n", "`Even ↑n ↔ Even n`"),
+])
+def test_a_claim_in_words(goal, words):
+    assert said(f"Given `n : ℕ`, `s : Set α`, `G : SimpleGraph α`, `M : Matroid α`, `I : Set α`. To prove: `{goal}`.").endswith(
+        f"To prove: {words}.")
+
+
+@pytest.mark.parametrize("entry, words", [
+    ("x : Q.Ring", r"$x \in \operatorname{Ring}(Q)$"),  # an element of the ring of Q; Q itself is no ring
+    ("T : Monad C", "`T : Monad C`"),  # a monad on C, which itself is no monad
+    ("e : (α : Type u) → t α ≃ s α", r"$e$ gives, for every set $\alpha$, an element of $t(\alpha) \simeq s(\alpha)$"),
+])
+def test_what_is_a_thing_is_not_told_as_a_condition(entry, words):
+    names = THINGS | {"Q", "C", "e", "t"}
+    assert sentence(f"Given `{entry}`. To prove: `a = b`.", "mathematician", FACTS, names, names) == \
+        f"What is given: {words}. To prove: $a = b$."
+
+
+def test_a_condition_made_from_a_property_that_is_given():
+    line = "Given `p : ι → Prop`, `K : ι → Set α`. To prove: `x ∈ ⋃ i, ⋃ (_ : p i), K i`."
+    assert said(line).endswith(r"To prove: $x \in \bigcup_{i,\ p(i)} K(i)$.")
