@@ -94,6 +94,17 @@ body[data-aud="exact"] .prose.exact { display: block; }
 .xl { margin: 0 0 7px; }
 .xl .lean { display: block; font: 12.5px/1.5 var(--mono); color: var(--muted); background: none; padding: 0; }
 .xl.goal .sent { color: var(--muted); }
+/* Above each set of steps: the principle by which it argues, read from the proof Lean built. */
+.pp { font: 600 14px/1.45 var(--sans); color: var(--accent); margin: 14px 0 5px; border-radius: 3px; cursor: pointer; }
+.pp.within { font-size: 13px; margin-top: 10px; }
+.prose > .pp:first-child { margin-top: 2px; }
+.pp + .pp { margin-top: 0; }
+.pp:hover, .pp.pin { background: var(--accent-soft); }
+.pp .how { font-weight: 400; color: var(--muted); }
+.pp .about { display: block; font-weight: 400; font-size: 13px; color: var(--muted); }
+.pp code { background: none; padding: 0; }
+.steps .pp { font-size: 13px; margin: 10px 0 2px; }
+body[data-aud="exact"] .steps .pp { display: none; } /* said above its lines already */
 .sent.xin { display: block; font: 14px/1.5 var(--sans); background: var(--code-bg); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
 .sent.xin.pin, .sent.xin:hover { background: var(--accent-soft); }
 .xin .xtag { font: 600 10.5px/1 var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: 8px; }
@@ -234,6 +245,9 @@ const checkLabel = f => (f.source === 'rule' ? 'Automatic check: ' : 'Model revi
 document.getElementById('meta').textContent = DATA.file + ' · ' + DATA.lean;
 const hasAny = () => Object.values(DATA.explanations).some(e => Object.keys(e.subproofs || {}).length > 0);
 const FROM_LEAN = '<b>From Lean:</b> the statements, every step, and the goals before and after each step. ';
+const named = DATA.theorems.some(t => t.root && (function any(n) { return (n.headings || []).length > 0 || n.children.some(any); })(t.root));
+const NAMED = named ? '<b>The headings</b>, such as <i>Proof by cases</i>, name the principle by which each set of steps argues. ' +
+  'Fixed rules read it from the proof Lean built, with no model; where Lean\'s record does not settle it, there is no heading. ' : '';
 function trustHtml(aud) {
   if (!DATA.theorems.length) {
     return '<b>There is no proof in this file.</b> Lean checked it and found no theorem, lemma or example, so there is nothing to explain.';
@@ -244,11 +258,11 @@ function trustHtml(aud) {
       : 'Lean accepts the file, but each of its proofs is written as a single term, and ProofLens reads out tactic steps (<code>by …</code>).');
   }
   if (aud === 'exact') {
-    return FROM_LEAN + '<b>Exact reading:</b> each line below is assembled from those goals by fixed rules. ' +
+    return FROM_LEAN + NAMED + '<b>Exact reading:</b> each line below is assembled from those goals by fixed rules. ' +
       'No AI model wrote or reworded any of it, so it reads stiffly and keeps Lean\'s own names and notation. ' +
       'It says what each step did to the goal, not why the author chose it. Click a line to see the step in the Lean source.';
   }
-  return FROM_LEAN + (hasAny()
+  return FROM_LEAN + NAMED + (hasAny()
     ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> what is said of the steps, which restates the <b>Exact</b> reading ' +
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
       'What is given and what is to be proved is put into words by fixed rules too. ' +
@@ -334,7 +348,7 @@ function stepEl(node, expl, t) {
 
   if (node.children.length) {
     const kids = el('div', 'kids');
-    node.children.forEach(c => kids.appendChild(nodeEl(c, expl, t)));
+    listNodes(kids, node.children, expl, t);
     wrap.appendChild(kids);
   }
   return wrap;
@@ -365,6 +379,42 @@ function showLines(p, span, lines, exact) {
   note.shownFor = span;
   note.appendChild(el('div', 'xhead', 'This sentence restates these lines of the Exact reading (from Lean\'s goals, no model):'));
   p.appendChild(lineRows(note, lines, exact));
+}
+
+// Above a set of steps: the principle by which it argues. Pointing at it shows the set in the source.
+// The undergraduate is told what a principle is the first time it occurs in a proof, the others on pointing at it.
+let explained = new Set();
+function headingEl(node, h, a) {
+  const {name, detail} = h.text[a];
+  const box = el('div', 'pp' + (h.level ? ' within' : ''));
+  box.setAttribute('role', 'heading');
+  box.setAttribute('aria-level', String(Math.min(4 + h.level, 6)));
+  box.appendChild(el('span')).innerHTML = proseHtml(name);
+  if (detail) box.appendChild(el('span', 'how')).innerHTML = ' — ' + proseHtml(detail);
+  if (h.about && a === 'undergraduate' && !explained.has(h.about)) {
+    explained.add(h.about);
+    box.appendChild(el('span', 'about', h.about));
+  } else if (h.about) box.title = h.about;
+  const steps = stepsUnder(node, h);
+  box.addEventListener('mouseenter', () => highlight(steps, false));
+  box.addEventListener('mouseleave', () => restore());
+  box.addEventListener('click', () => pin(box, steps));
+  return box;
+}
+// The steps of the lines below a heading, up to the next heading that does not belong to it.
+function stepsUnder(node, h) {
+  const next = node.headings.find(x => x.line > h.line && x.level <= h.level);
+  const steps = node.exact.slice(h.line, next ? next.line : undefined).flatMap(x => x.steps);
+  return [...new Set(steps)].filter(id => id !== node.id);
+}
+// Above which sentence of a reading each heading stands: the first one that restates its line, or a later one.
+function headingsAt(node, sentences) {
+  const at = {};
+  (node.headings || []).forEach(h => {
+    const i = sentences.findIndex(s => (s.lines || []).some(n => n >= h.line));
+    if (i >= 0) (at[i] = at[i] || []).push(h);
+  });
+  return at;
 }
 
 // The sub-proofs of a proof, outermost first.
@@ -415,9 +465,16 @@ function readingText(t, a) {
     const title = a !== 'exact' && sp && sp.title ? sp.title : isRoot ? 'Proof' : cap(node.label || 'Part of the proof');
     out.push((isRoot ? '### ' : '#### ') + title, '');
     const code = x => x.lean ? '`' + x.lean.split('\n')[0] + '` ' : '';
-    if (a === 'exact') node.exact.forEach(x => out.push('- ' + code(x) + x.text));
+    const heading = h => '**' + h.text[a].name + '**' + (h.text[a].detail ? ' — ' + h.text[a].detail : '');
+    if (a === 'exact') node.exact.forEach((x, i) => {
+      (node.headings || []).filter(h => h.line === i).forEach(h => out.push('', heading(h), ''));
+      out.push('- ' + code(x) + x.text);
+    });
     else if (sp && Array.isArray(sp[a])) {
-      out.push(sp[a].map(x => x.exact ? '[Exact line: ' + code(x) + x.text + '] ' : x.fixed ? x.text + '\n\n' : x.text + ' ').join('').trim());
+      const at = headingsAt(node, sp[a]);
+      out.push(sp[a].map((x, i) => (at[i] || []).map(h => '\n\n' + heading(h) + '\n\n').join('') +
+        (x.exact ? '[Exact line: ' + code(x) + x.text + '] ' : x.fixed ? x.text + '\n\n' : x.text + ' ')).join('')
+        .replace(/ *\n{2,}/g, '\n\n').trim());
     } else out.push('(Not written.)');
     out.push('');
     (function kids(n) { n.children.forEach(c => c.isSubproof ? walk(c, false) : kids(c)); })(node);
@@ -591,7 +648,11 @@ function subproofEl(node, expl, isRoot, t) {
 
   if (node.exact.length) {
     const p = el('div', 'prose exact');
-    node.exact.forEach(item => {
+    node.exact.forEach((item, i) => {
+      (node.headings || []).filter(h => h.line === i).forEach(h => {
+        const head = p.appendChild(headingEl(node, h, 'exact'));
+        head.style.marginLeft = (item.depth * 22) + 'px';
+      });
       const line = el('div', 'xl' + (item.lean ? '' : ' goal'));
       line.style.marginLeft = (item.depth * 22) + 'px';
       if (item.lean) line.appendChild(el('code', 'lean', item.lean));
@@ -616,7 +677,9 @@ function subproofEl(node, expl, isRoot, t) {
       return;
     }
     const p = el('p', 'prose ' + aud);
+    const headings = headingsAt(node, sp[aud]);
     sp[aud].forEach((s, i) => {
+      (headings[i] || []).forEach(h => p.appendChild(headingEl(node, h, aud)));
       const steps = s.steps.length ? s.steps : [node.id];
       const findings = (expl.findings || []).filter(
         f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
@@ -665,7 +728,10 @@ function subproofEl(node, expl, isRoot, t) {
   // The steps fold away; the parts the text calls "treated separately" do not. They are the
   // rest of the explanation, and stand below it, in the order of the proof.
   const outer = laterParts, mine = laterParts = [];
-  node.children.forEach(c => det.appendChild(nodeEl(c, expl, t)));
+  const around = partListed;
+  partListed = node;
+  listNodes(det, node.children, expl, t);
+  partListed = around;
   laterParts = outer;
   wrap.appendChild(det);
   mine.forEach(part => wrap.appendChild(subproofEl(part, expl, false, t)));
@@ -673,6 +739,14 @@ function subproofEl(node, expl, isRoot, t) {
 }
 
 let laterParts = [];  // the parts met among the steps now being listed, to be set out after them
+let partListed = null;  // the part whose steps these are: its headings stand above the steps that they name
+function listNodes(box, nodes, expl, t) {
+  nodes.forEach(c => {
+    (partListed.headings || []).filter(h => partListed.exact[h.line].steps[0] === c.id)
+      .forEach(h => box.appendChild(headingEl(partListed, h, 'exact')));
+    box.appendChild(nodeEl(c, expl, t));
+  });
+}
 function nodeEl(node, expl, t) {
   if (!node.isSubproof) return stepEl(node, expl, t);
   laterParts.push(node);
@@ -698,6 +772,7 @@ const STATUS = {
 };
 const proofsEl = document.getElementById('proofs');
 function cardEl(t) {
+  explained = new Set();
   const card = el('article', 'thm');
   card.id = t.id;
   const h = el('h2', null, t.label);

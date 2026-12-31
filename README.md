@@ -16,6 +16,12 @@ A fourth reading, **Exact**, involves no model at all: it reads the proof out
 step by step from Lean's goals by fixed rules. It is stiff, but it is the one
 to trust when the other three disagree with it.
 
+In all four readings, the **proof principle** that a set of steps uses is written
+above it: *Direct proof*, *Proof by contradiction*, *Proof by induction on n*,
+*Proof by cases*, *Uniqueness proof* and so on. Fixed code reads it from the
+proof that Lean built; no model has a say in it (see
+[The proof principles](#the-proof-principles)).
+
 It works one way only: Lean to natural language. By default everything runs on
 this machine: Lean checks the proof and a local model (through Ollama) writes
 the prose. No account or API key is needed, and the Exact reading needs no
@@ -37,15 +43,19 @@ ProofLens therefore never explains the source text directly. Instead:
    for one), and whether a division that does divide exactly stands beside
    it. For each goal it notes whether it is a statement to prove or asks for
    an object (`A ≃ B`: a bijection), and for each link of a calc chain the
-   relation Lean elaborated it to, with the `_` filled in. This trace is
-   Lean's own output.
+   relation Lean elaborated it to, with the `_` filled in. For each step it
+   notes by which rule the step proves its goal (`Nat.rec`, `Or.casesOn`,
+   `Classical.byContradiction`, …), what is assumed on the way and which goals
+   are left. This trace is Lean's own output.
 2. **Structure** (`prooflens/model.py`). The trace is arranged into proofs,
    sub-proofs (multi-step cases, `have` blocks and the like) and steps. For
    every step an "effect" is computed from Lean's goals by fixed rules, with no
    model involved: which facts it added, how the claim changed, whether it
    finished the goal, and whether it worked backwards ("it now suffices to
    prove…"). Put in order, these effects are the Exact reading of a sub-proof
-   (next section): one line per step, with no model involved.
+   (next section): one line per step, with no model involved. From the rules
+   in the trace, `prooflens/principles.py` names the principle of each set of
+   steps (see [The proof principles](#the-proof-principles)).
 3. **Restate** (`prooflens/explain.py`). The model does not explain the proof
    from Lean's trace. It is given the lines of the Exact reading of one
    sub-proof and asked to restate them for one reader, saying for each
@@ -304,6 +314,98 @@ Ollama. What it is and is not:
   `apply lemma h1 h2` names `h1` and `h2`, but not what the lemma made of
   them; it does not say that Lean renamed a bound variable, or that `Even n`
   was unfolded to `n = k + k`. It only shows the goals that resulted.
+
+### The proof principles
+
+Above each set of steps stands the principle by which it argues. A small proof
+that every number from 2 on has a prime divisor gets these headings (its steps
+are left out here):
+
+```
+Proof by strong induction on `n`
+    Inductive step · Proof by cases — `Nat.Prime n`, or `¬Nat.Prime n`
+        Case 1 of 2: `Nat.Prime n` · Existence proof, by construction — the witness is `n`
+        Case 2 of 2: `¬Nat.Prime n` · Existence proof — the witness is `p`
+```
+
+That is how they stand in the Exact reading. The other three have the same
+headings above their sentences; for the mathematician and the undergraduate the
+formulas in them are in ordinary notation. The undergraduate is also told in one
+sentence what the principle is, the first time it occurs in a proof; the others
+see that sentence when the pointer rests on the heading. A click on a heading
+marks all the steps it stands for. Copied text and exported documents have the
+headings too.
+
+What can be named:
+
+| Heading | When |
+|---|---|
+| **Direct proof** | the claim is reached from what is given, with none of the principles below. Beside it stands what else is known: that it goes by extensionality or by a chain of equalities or inequalities; the witness, for a claim like `a ∣ b` that says "there is" only by its definition; which automatic tactic settles what is left; that a step has a contradiction, cases or an induction inside its own text |
+| **Direct proof, in preparation**, **by reduction** | steps before the argument that has a name. They gather facts for it, or they replace the claim by another one from which it follows ("it comes down to …"), and that one is then proved |
+| **Proof by contradiction** | the claim is assumed to be false, or the claim is itself a denial and what it denies is assumed |
+| **Derivation of a contradiction** | the claim here is `False`: what has been assumed is to be led to something impossible |
+| **Proof by contrapositive** | `¬Q → ¬P` is proved in place of `P → Q`, or `¬P ↔ ¬Q` in place of `P ↔ Q` |
+| **Proof by induction**, **by strong induction**, **by structural induction**, **by well-founded induction**, **by transfinite induction**, **by rule induction** | from one number to the next, from all smaller numbers, on the way an object is built (a list, a tree), along an order, on an ordinal, over the ways in which a known fact can hold. Also with a principle of Mathlib's that has a name of its own (`Finset.induction_on`), along the definition of a recursive function (`fun_induction`), and for a theorem that uses itself for smaller values. Below it stand **Base case** and **Inductive step** |
+| **Proof by compactness** | `IsCompact.induction_on`: from a neighbourhood of every point to the whole compact set |
+| **Proof by cases** | with the cases, and above each of them "Case 1 of 2: …" |
+| **Proof by exhaustion** | finitely many values, each checked |
+| **Existence proof**, **Existence and uniqueness proof**, **Uniqueness proof** | with the witness. "By construction" is only said where the object is written out, and not where it comes from another existence statement or from a choice. Where the claim has to be restated first, it says as what |
+| **Proof by counterexample** | a statement about all things is refuted by one of them |
+| **Proof in two directions** | `P ↔ Q`, with **Forward direction** and **Backward direction** |
+| **Proof by double inclusion**, **by two inequalities**, **by divisibility both ways**, **by antisymmetry** | two things are equal because each is contained in the other, at most the other, and so on |
+| **Equivalence proof**, **Proof without loss of generality** | `tfae_finish`; `wlog`, with what is assumed |
+| **Vacuous proof**, **This case cannot arise** | what is assumed contradicts itself; if an automatic tactic found that, it says which |
+| **Construction** | the goal asks for an object, such as a bijection, and not for a proof |
+| **Proof by calculation**, **by simplification**, **by computation**, **Automatic proof** | an automatic tactic did it all. How is not recorded, so nothing more is said |
+
+A set of steps with a place in a larger argument is named after that place as
+well: "Inductive step · Proof by cases", "Side condition" (a hypothesis of a
+lemma that a step left to be proved), "Why that is enough" (after `suffices`).
+
+A set of steps that uses the pigeonhole principle, double counting, the
+inclusion–exclusion principle or Zorn's lemma, by citing a lemma that is called
+so in Mathlib, says so as well, and so does one that takes the least number with
+some property (the well-ordering principle).
+
+How it is decided:
+
+- **By what Lean built, not by the words of the proof.** `by_contra h`,
+  `refine not_not.mp fun h => ?_` and `Classical.byContradiction fun h => …`
+  are the same argument and get the same heading. `cases h` that only takes a
+  pair apart is not called a proof by cases, and `induction` whose hypothesis
+  is never used is said to be a proof by cases in fact.
+- **Where the record does not settle it, there is no heading.** That is so
+  after a tactic that ProofLens does not know, and in a few other places (see
+  [Limits](#limits)). A proof with an error or a `sorry` gets none at all.
+- **An automatic tactic is only said to be one.** Its proof terms are full of
+  case distinctions and contradictions that belong to its search and not to
+  the argument, so they are not counted. One thing is told of them: that a goal
+  was closed because what is assumed there contradicts itself.
+- A denial is proved by assuming what it denies. Logicians keep that apart from
+  a proof by contradiction, which assumes that a claim is false. Most textbooks
+  call both a proof by contradiction, and so does ProofLens, but it says
+  which of the two it is: "the claim denies `p ∣ 1`: assume it, and derive a
+  contradiction".
+
+**How the headings were checked.** The rules were written against 44 files of
+Mathlib (769 proofs, 2,265 headings). Three times they were then frozen and
+tried on files that they had not been written for, drawn at random among those
+with several proofs by tactics, and every heading was read against its proof:
+
+| Files | Proofs | Headings | Name a wrong principle | Misleading or inexact | Read by |
+|---|---|---|---|---|---|
+| 18 of Mathlib | 235 | 666 | 3 | 4 | three AI models, a third each |
+| 5 of Mathlib, 5 of its Archive | 132 | 424 | 3 | about 19, 10 of them from one automatic tactic that passed for a direct proof | the AI model that wrote the rules |
+| 7 of Mathlib, 5 of its Archive and Counterexamples | 141 | 391 | 0 | 1, and 5 clumsily worded | the same |
+
+What was wrong or misleading in one round was put right before the next, so each
+row is about the rules as they stood then. The first round also found 26 places
+where a heading was right but loose, and 14 that ought to have had one; most of
+those are mended too. What the last round found is put right as well, but the
+rules have not been tried on new files since. In the last two rounds the rules
+and the judgement came from the same AI model, which may have the same blind spot
+in both. **No mathematician has gone over the headings yet.** Where one looks
+wrong to you, go by the steps under it.
 
 ### How often a sentence is wrong
 
@@ -1819,7 +1921,13 @@ page as it stands: what you have open stays open.
   compared with those of the version before: the same to the last byte.
 - Every part of a proof stands on the page, one below the other. Only the
   raw tactics with their goals fold away, under **Lean steps**.
-- Under each proof's statement a line says what kind of proof it is, counted
+- **The headings in a proof name its proof principles**: "Proof by cases",
+  "Case 1 of 2: …", "Uniqueness proof". A click on one marks every step it
+  stands for, in the source and in the list of steps; the pointer resting on
+  one says what the principle is (see
+  [The proof principles](#the-proof-principles)). They come from the check by
+  Lean, so a file read by an earlier version is checked once more.
+- Under each proof's statement a line says how large the proof is, counted
   from Lean's record with no model involved: how many steps, in how many
   parts, how many of them automatic searches, and which lemmas it names. A
   proof of six steps or more also gets **In short**, two to four sentences on
@@ -2012,7 +2120,9 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files, one proof from Mathlib's Archive, and
 `tests/fixtures/Patterns.lean`, twenty-five small proofs with the steps that
-were read wrongly or loosely on the later sets of proofs) and
+were read wrongly or loosely on the later sets of proofs, and
+`tests/fixtures/Principles.lean`, 268 small proofs with the headings each is to
+get, among them many that look like a principle and are not one) and
 a few small proofs written out by hand (`tests/handmade.py`), and
 the fixed words for what is given and to be proved and the parser for Lean's
 formulas (`tests/test_openings.py`, `tests/test_formula.py`), the audit rules, the overview, the app's job runner and its local server
@@ -2045,7 +2155,8 @@ in `build/fresh/`.
 - A loose file is checked with Lean's default options. Only a file inside a
   Lake project gets that project's options; a loose file that imports Mathlib
   does not get the options Mathlib sets for its own files.
-- Proofs written as a single term (no tactics) are listed but have no steps.
+- Proofs written as a single term (no tactics) are listed but have no steps,
+  and so no headings.
 - With Lean versions older than the one ProofLens was built for, asking what
   imported lemmas rest on can be slow; it is given up after ten seconds, and
   a gap inside an imported file may then go unmentioned.
@@ -2060,6 +2171,13 @@ in `build/fresh/`.
   justified by a bare lemma name is shown as the author wrote it.
 - Automation (`simp`, `omega`, ...) is described by what it proved, not how:
   Lean does not record its internal reasoning in a readable form.
+- The headings name the principles in the table [above](#the-proof-principles),
+  and no others: a density argument, a diagonal argument or an infinite descent
+  is called by the form it has in Lean (direct, by contradiction, by
+  induction). An argument inside a term, such as
+  `exact ⟨fun h => …, fun h => …⟩`, has no headings of its own; the step it
+  stands in is named, or it is said that the step argues by contradiction, by
+  cases or by induction inside its term.
 - The app's own window has been driven through whole sessions, by an AI
   model on one computer: the first screen, Start Ollama, a file opened
   through the dialog, code pasted, Stop while Lean checks and while the

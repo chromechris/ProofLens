@@ -547,7 +547,7 @@ class _Speaker:
     def cited(self, tree) -> str:
         """A statement in the middle of a sentence: its words stand in quotation marks."""
         said = self.statement(tree) if self.isa(tree) or tree[0] in ("all", "some") else self.maths(tree)
-        return said if _formula(said) else f"“{said}”"
+        return said if _formula(said) else "“" + said.replace("“", "‘").replace("”", "’") + "”"
 
     def asked(self, code: str) -> str:
         """What is to be given where a goal asks for an object."""

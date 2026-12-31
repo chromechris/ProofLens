@@ -142,6 +142,11 @@ class Node:
     came_from: dict | None = None  # the one goal the enclosing step acted on, if it is one
     states: str = ""  # for a link of a calc chain: the relation it states, as Lean elaborated it
     states_traps: tuple = ()  # the look-alike arithmetic in that relation
+    # Read by the extractor from the proof Lean built, for `principles`: by which rule the step proves
+    # each goal it took up, and which terms in it argue by contradiction, by cases or by induction.
+    # None in a trace from before the extractor recorded this.
+    rules: list[dict] | None = None
+    indirect: list[dict] = field(default_factory=list)
     defines: bool = False  # on the root: the declaration is a definition or an instance, not a theorem
     # For every formula of this proof (as Lean prints it): the operations in it that look
     # like ordinary arithmetic and are not. One table, shared by the nodes of a proof.
@@ -650,7 +655,8 @@ class Node:
                 told.update(g["id"] for g in produced)
                 expected = produced[0]["id"] if len(produced) == 1 else None
 
-    def to_json(self, verified: bool = True, base: dict | None = None) -> dict:
+    def to_json(self, verified: bool = True, base: dict | None = None, headings=None) -> dict:
+        """`headings`: what gives the proof principles of a part of the proof, from `principles.headings`."""
         acted, produced, untouched = self.focus()
         exact = self.exact(base) if self.is_subproof and verified else []
         if self.kind == "proof":
@@ -660,6 +666,8 @@ class Node:
             "effect": self.effect(),
             # Only for proofs Lean accepted: an unfinished step would be read as finished.
             "exact": exact,
+            # The proof principle of each set of steps, to stand above the line it begins with.
+            "headings": headings(self, exact) if headings and exact else [],
             "unchanged": self.no_change,
             "kind": self.kind,
             "leanKind": self.lean_kind,
@@ -675,7 +683,7 @@ class Node:
             "synthetic": self.synthetic,
             "automation": self.automation,
             "lemmas": self.lemmas,
-            "children": [c.to_json(verified, base) for c in self.children],
+            "children": [c.to_json(verified, base, headings) for c in self.children],
         }
 
 
@@ -1371,6 +1379,8 @@ class Theorem:
         }
 
     def to_json(self) -> dict:
+        from . import principles  # it reads the tree this file builds, and so imports it
+
         return {
             "id": self.id,
             "name": self.name,
@@ -1386,7 +1396,7 @@ class Theorem:
             "rests": self.rests,
             "conventions": conventions.notes(self) if self.status == "verified" else [],
             "shape": self.shape(),
-            "root": self.root.to_json(self.status == "verified") if self.root else None,
+            "root": self.root.to_json(self.status == "verified", headings=principles.headings(self)) if self.root else None,
         }
 
 
@@ -1431,11 +1441,12 @@ def _merge_goals(into: list[dict], extra: list[dict]) -> None:
             seen.add(g["id"])
 
 
-def _tree(tactics: list[dict], src: Source) -> list[Node]:
+def _tree(tactics: list[dict], src: Source, indirect: dict[int, list[dict]] | None = None) -> list[Node]:
     """Rebuild Lean's own nesting of the recorded tactics (its info tree).
 
     This is not the same as nesting by source range: for example Lean hangs the
     tactics of an induction case under the `| zero =>` marker that precedes them.
+    `indirect`: by the number of a tactic, what was found in the terms written in it.
     """
     by_id: dict[int, Node] = {}
     roots: list[Node] = []
@@ -1450,6 +1461,7 @@ def _tree(tactics: list[dict], src: Source) -> list[Node]:
             is_atom=t["kind"].strip("«»") == src.slice(start, end),
             synthetic=bool(t.get("synthetic")),
             states=_one_line(t.get("states") or ""), states_traps=tuple(t.get("statesTraps") or ()),
+            rules=t.get("rules"), indirect=list((indirect or {}).get(t["id"], ())),
         )
         by_id[t["id"]] = node
         parent = by_id.get(t["parent"])
@@ -1493,6 +1505,8 @@ def _merge_runs(nodes: list[Node]) -> list[Node]:
             _merge_goals(first.goals_before, n.goals_before)
             _merge_goals(first.goals_after, n.goals_after)
             first.used = sorted(set(first.used) | set(n.used))
+            first.rules = (first.rules or []) + (n.rules or []) if first.rules is not None or n.rules is not None else None
+            first.indirect += [found for found in n.indirect if found not in first.indirect]
             first.children.extend(n.children)
     out = list(merged.values())
     for n in out:
@@ -1519,10 +1533,14 @@ def _set_head_ends(n: Node, src: "Source | None" = None) -> None:
 def _simplify(n: Node) -> list[Node]:
     """Remove grouping-only nodes, keeping one only where it separates cases."""
     kids = [k for c in n.children for k in _simplify(c)]
+    parts = n.children + kids
     if len(kids) == 1 and kids[0].is_wrapper:
         kids = kids[0].children
     if not n.is_wrapper and len(kids) == 1 and kids[0].lean_kind == PART_KIND:
         kids = []  # a single sub-step says nothing the step itself does not
+    for part in parts:  # what was found in a term stays with the step the term stands in
+        if not any(part is k for k in kids):
+            n.indirect += [found for found in part.indirect if found not in n.indirect]
     n.children = kids
     if n.is_wrapper:
         if not kids:
@@ -1680,6 +1698,12 @@ def build_document(trace: dict, source_text: str) -> Document:
     tactics_by_cmd: dict[int, list[dict]] = {}
     for t in trace.get("tactics", []):
         tactics_by_cmd.setdefault(t["cmd"], []).append(t)
+    indirect: dict[int, list[dict]] = {}
+    for found in trace.get("indirect", []):
+        kept = indirect.setdefault(found["tactic"], [])
+        told = {k: v for k, v in found.items() if k != "tactic"}
+        if told not in kept:
+            kept.append(told)
 
     theorems: list[Theorem] = []
     rests: list[dict | None] = []
@@ -1740,7 +1764,7 @@ def build_document(trace: dict, source_text: str) -> Document:
         body = _pos(cmd["body"])[0] if cmd.get("body") else None
         whole = cmd.get("bodyKind") == "Lean.Parser.Term.byTactic" if "body" in cmd else True
         if tactics:
-            tops = _tree(tactics, src)
+            tops = _tree(tactics, src, indirect)
             if "body" in cmd and not cmd.get("body"):
                 # The extractor reports no body for Mathlib's `lemma` (`theorem` under another
                 # keyword) nor for a declaration after `open X in`. Read it off the source:

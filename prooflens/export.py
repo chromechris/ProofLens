@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import conventions, safely, stopping
+from . import conventions, principles, safely, stopping
 from .accuracy import caution
 from .explain import AUDIENCES
 from .model import Document, Node, Theorem
@@ -83,19 +83,27 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
             continue
         depths = _depths(thm.root)
         base = thm.root.opening_goal()
+        argued = principles.headings(thm)
+        explained: set[str] = set()
         parts = []
         for sub in thm.subproofs():
             is_root = sub is thm.root
             plain = "Proof" if is_root else (sub.label or "part of the proof")
+            lines = sub.exact(None if is_root else base)
+            headings = argued(sub, lines)
             if reader == "exact":
                 items = [{"text": line["text"], "lean": line["lean"], "exact": True, "fixed": False, "depth": line["depth"]}
-                         for line in sub.exact(None if is_root else base)]
+                         for line in lines]
                 title = plain
+                placed = principles.place(headings, [{"lines": [i]} for i in range(len(lines))])
             else:
                 part = entry["subproofs"][sub.id]
                 items = [{"text": item["text"], "lean": item.get("lean", ""), "exact": bool(item.get("exact")),
                           "fixed": bool(item.get("fixed")), "depth": 0} for item in part[reader]]
                 title = part.get("title") or plain
+                placed = principles.place(headings, part[reader])
+            for i, item in enumerate(items):
+                item["heads"] = [_head(h, reader, explained) for h in placed.get(i, ())]
             parts.append({"title": title[:1].upper() + title[1:], "depth": depths.get(sub.id, 0),
                           "head": "" if is_root else sub.head.splitlines()[0], "items": items})
         overview = [] if reader == "exact" else [
@@ -114,16 +122,19 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
         raise ExportError("Nothing to export yet: no proof here has the " + READER_NAMES[reader]
                           + " reading. Explain a proof first, or export the Exact reading.")
     model = (explanations or {}).get("model")
+    named = ("The headings, such as \"Proof by cases\", name the principle by which each set of steps argues; fixed rules "
+             "read it from the proof Lean built, with no model. "
+             if any(item["heads"] for p in proofs for part in p["parts"] for item in part["items"]) else "")
     if reader == "exact":
         made = ("Exact reading. Every line was assembled by fixed rules from the goals Lean records before "
-                "and after each step of the proof. No AI model wrote or reworded any of it.")
+                "and after each step of the proof. No AI model wrote or reworded any of it. " + named).strip()
     else:
         made = (f"{READER_NAMES[reader]} reading. What is given and what is to be proved is put into words by fixed "
                 f"rules, from Lean's record. What is said of the steps was written by an AI model ({model or 'unknown'}) "
                 "as a restatement of the Exact reading, which is assembled by fixed rules from the goals Lean records "
                 "before and after each step. Every sentence of the model was checked against the lines it restates, by fixed rules and "
                 "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
-                "marked as Lean's record. "
+                "marked as Lean's record. " + named
                 + _summary_note([p for p in proofs if p["overview"]])
                 + "A sentence that passed can still be wrong: Lean has checked the proof, not this text. "
                 + caution(reader, model).strip())
@@ -131,6 +142,14 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
             "reader": reader, "reader_name": READER_NAMES[reader], "made": made, "proofs": proofs,
             "left_out": left_out,
             "unproved": "Also in this file, and not proved: " + "; ".join(unproved) + "." if unproved else ""}
+
+
+def _head(heading: dict, reader: str, explained: set[str]) -> dict:
+    """The principle that a set of steps argues by, for the document of one reader. What the principle is,
+    is told to an undergraduate, the first time that it occurs in a proof."""
+    about = heading["about"] if reader == "undergraduate" and heading["about"] not in explained else ""
+    explained.add(heading["about"])
+    return {**heading["text"][reader], "about": about, "within": heading["level"] > 0}
 
 
 def _by(proof: dict) -> str:
@@ -163,7 +182,7 @@ def _paragraphs(items: list[dict]) -> list[list[dict]]:
     out: list[list[dict]] = []
     for item in items:
         alone = item["exact"] or item["fixed"]
-        if alone or not out or out[-1][0]["exact"] or out[-1][0]["fixed"]:
+        if alone or not out or out[-1][0]["exact"] or out[-1][0]["fixed"] or item["heads"]:
             out.append([item])
         else:
             out[-1].append(item)
@@ -190,6 +209,11 @@ def _shape_text(shape: dict | None) -> str:
 # Markdown
 # ---------------------------------------------------------------------------
 
+def _md_head(head: dict) -> str:
+    return (f"**{head['name']}**" + (f" — {head['detail']}" if head["detail"] else "")
+            + (f"  \n*{head['about']}*" if head["about"] else ""))  # two spaces: a new line
+
+
 def to_markdown(data: dict) -> str:
     out = [f"# {data['file']}: {data['reader_name']} reading", "",
            f"*{data['made']}*", "", f"Checked by Lean ({data['lean']}). Made with ProofLens.", ""]
@@ -210,12 +234,16 @@ def to_markdown(data: dict) -> str:
             out += [f"{marks} {part['title']}" + (f" (`{part['head']}`)" if part["head"] else ""), ""]
             if data["reader"] == "exact":
                 for item in part["items"]:
-                    step = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else ""
-                    out.append("  " * item["depth"] + f"- {step}{item['text']}")
+                    step, indent = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else "", "  " * item["depth"]
+                    for head in item["heads"]:  # a line of its own between the steps
+                        out += [*([""] if out[-1] else []), indent + _md_head(head), ""]
+                    out.append(f"{indent}- {step}{item['text']}")
                 out.append("")
                 continue
             for together in _paragraphs(part["items"]):
                 item = together[0]
+                for head in item["heads"]:
+                    out += [_md_head(head), ""]
                 if not item["exact"]:
                     out += [" ".join(each["text"] for each in together), ""]
                     continue
@@ -345,6 +373,11 @@ _TEX_HEAD = r"""\documentclass[11pt]{article}
 """
 
 
+def _tex_head(head: dict, math: bool) -> str:
+    return (f"\\textbf{{{_tex_prose(head['name'], math)}}}" + (f" --- {_tex_prose(head['detail'], math)}" if head["detail"] else "")
+            + (f"\\\\\n\\emph{{{_tex_prose(head['about'], math)}}}" if head["about"] else ""))
+
+
 def to_latex(data: dict) -> str:
     exact = data["reader"] == "exact"
     out = [_TEX_HEAD, f"\\title{{{_tex_code(data['file'])}\\\\[4pt]\\large {_tex_text(data['reader_name'])} reading}}",
@@ -373,11 +406,14 @@ def to_latex(data: dict) -> str:
                 for item in part["items"]:
                     step = _tex_code(item["lean"].splitlines()[0]) + "\\quad " if item["lean"] else ""
                     indent = f"\\hspace*{{{item['depth'] * 1.5}em}}" if item["depth"] else ""
+                    out += [f"\\item[] {indent}{_tex_head(head, math=False)}" for head in item["heads"]]
                     out.append(f"\\item {indent}{step}{_tex_prose(item['text'], math=False)}")
                 out += ["\\end{itemize}", ""]
                 continue
             for together in _paragraphs(part["items"]):
                 item = together[0]
+                for head in item["heads"]:
+                    out += [f"\\noindent {_tex_head(head, math=True)}\\nopagebreak", ""]
                 if not item["exact"]:
                     out += [" ".join(_tex_prose(each["text"]) for each in together), ""]
                     continue
@@ -423,8 +459,13 @@ pre code { background: none; padding: 0; font-size: 1em; }
   padding: .5rem .8rem; margin: .6rem 0; }
 .record b { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: .5rem; }
 .record code { background: #fff; }
+.pp { color: #2f5fd0; font: .92rem/1.5 system-ui, "Segoe UI", sans-serif; margin: 1rem 0 .3rem; break-after: avoid; }
+.pp.within { font-size: .86rem; }
+.pp code { background: none; padding: 0; }
+.pp .how, .pp .about { color: var(--muted); }
 ul.exact { list-style: none; padding: 0; font: .92rem/1.5 system-ui, "Segoe UI", sans-serif; }
 ul.exact li { margin: 0 0 .45rem; }
+ul.exact li.pp { margin: .85rem 0 .3rem; }
 ul.exact code.step { display: block; background: none; padding: 0; color: var(--muted); }
 .size { color: var(--muted); font-size: .88rem; font-family: system-ui, "Segoe UI", sans-serif; }
 details { margin-top: .8rem; }
@@ -441,6 +482,15 @@ summary { cursor: pointer; color: var(--muted); font: .9rem system-ui, "Segoe UI
 def _h(text: str) -> str:
     """Prose as HTML: escaped, with `code` marked. Formulas stay as $...$ for KaTeX."""
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text, quote=False))
+
+
+def _html_class(head: dict) -> str:
+    return "pp within" if head["within"] else "pp"  # an argument within an argument
+
+
+def _html_head(head: dict) -> str:
+    return (f"<b>{_h(head['name'])}</b>" + (f' <span class="how">— {_h(head["detail"])}</span>' if head["detail"] else "")
+            + (f'<br><span class="about">{_h(head["about"])}</span>' if head["about"] else ""))
 
 
 def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) -> str:
@@ -475,12 +525,15 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
             if exact:
                 out.append('<ul class="exact nomath">')
                 for item in part["items"]:
+                    out += [f'<li class="{_html_class(head)}" style="margin-left:{item["depth"] * 1.4}rem">{_html_head(head)}</li>'
+                            for head in item["heads"]]
                     step = f'<code class="step">{html.escape(item["lean"].splitlines()[0])}</code>' if item["lean"] else ""
                     out.append(f'<li style="margin-left:{item["depth"] * 1.4}rem">{step}{_h(item["text"])}</li>')
                 out.append("</ul>")
                 continue
             for together in _paragraphs(part["items"]):
                 item = together[0]
+                out += [f'<p class="{_html_class(head)}">{_html_head(head)}</p>' for head in item["heads"]]
                 if not item["exact"]:
                     out.append("<p>" + " ".join(_h(each["text"]) for each in together) + "</p>")
                     continue

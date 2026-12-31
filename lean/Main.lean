@@ -110,6 +110,31 @@ def hidden (e : Expr) : MetaM (Array String) := do
   catch _ => pure ()
   found.get
 
+/-- The sign or word a statement is built with, on the outside: `Exists`, `Iff`, `∀`, `→`, `LE.le`. -/
+def signOf (e : Expr) : MetaM String := do
+  match e.consumeMData with
+  | .forallE _ t b _ => return if b.hasLooseBVars || !(← isProp t) then "∀" else "→"
+  | e => return match e.getAppFn with | .const n _ => n.toString | _ => ""
+
+/-- `x = y` is to be proved for two variables, and all that is known of `x` is known of `y` too and the
+other way round, and nothing of the two together: what is claimed is that no two things are like that. -/
+def sameOfBoth (target : Expr) : MetaM (Option (String × String)) := do
+  let some (_, a, b) := target.consumeMData.eq? | return none
+  unless a.isFVar && b.isFVar && a != b do return none
+  let (x, y) := (a.fvarId!, b.fvarId!)
+  let mut ofX : Array Expr := #[]
+  let mut ofY : Array Expr := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail || d.fvarId == x || d.fvarId == y then continue
+    let ty ← instantiateMVars d.type
+    match ty.containsFVar x, ty.containsFVar y with
+    | true, true => return none
+    | true, false => if ← isProp ty then ofX := ofX.push (ty.replaceFVar a b) else return none
+    | false, true => if ← isProp ty then ofY := ofY.push ty else return none
+    | false, false => continue
+  if ofX.isEmpty || ofX.size != ofY.size || !(ofX.all ofY.contains && ofY.all ofX.contains) then return none
+  return some ((← x.getUserName).toString, (← y.getUserName).toString)
+
 /-- One goal: its hypotheses and target, pretty-printed by Lean. -/
 def goalJson (g : MVarId) : MetaM Json := do
   let some decl := (← getMCtx).findDecl? g
@@ -142,7 +167,8 @@ def goalJson (g : MVarId) : MetaM Json := do
     let isP ← try isProp targetExpr catch _ => pure true
     return Json.mkObj [
       ("id", toJson g.name.toString), ("tag", tag), ("hyps", Json.arr hyps),
-      ("target", toJson target), ("isProp", toJson isP),
+      ("target", toJson target), ("isProp", toJson isP), ("sign", toJson (← signOf targetExpr)),
+      ("same", toJson ((← try sameOfBoth targetExpr catch _ => pure none).map fun (x, y) => #[x, y])),
       ("traps", toJson (traps targetExpr ++ (← hidden targetExpr))), ("pretty", toJson pretty)]
 
 def goalsJson (ctx : ContextInfo) (goals : List MVarId) : IO (Array Json) :=
@@ -157,6 +183,418 @@ def usedConstants (ctx : ContextInfo) (goals : List MVarId) : IO (Array Name) :=
       for c in e.getUsedConstants do
         seen := seen.insert c
     return seen.toList.toArray
+
+/-- What a rule of inference does, read off the form of its statement and not off its name, so that
+an induction principle stated for a type of one's own is known for one too. -/
+structure Form where
+  /-- The premises that establish the very claim the rule is used on, each with its place among the
+  arguments, how many induction hypotheses it offers and how much it is given in all: `zero`, 0, 0
+  and `succ`, 1, 2 for `Nat.rec`. -/
+  premises : Array (Name × Nat × Nat × Nat) := #[]
+  /-- An induction hypothesis holds under a condition, as in `∀ m, m < n → P m`. -/
+  guarded : Bool := false
+  /-- The places of the arguments the claim is about: what an induction or a case split is on. -/
+  on : Array Nat := #[]
+  /-- It proves a claim by refuting the claim's negation. -/
+  refutes : Bool := false
+  /-- It proves any claim whatever: its premises contradict each other. -/
+  anything : Bool := false
+  /-- It is a constructor: its premises are the parts of what the claim says. -/
+  builds : Bool := false
+  deriving Inhabited
+
+def formOf (c : Name) : MetaM Form := do
+  let some ci := (← getEnv).find? c | return {}
+  let builds := ci matches .ctorInfo _
+  forallTelescope ci.type fun xs claim => do
+    let motive := claim.getAppFn
+    unless motive.isFVar && xs.contains motive do return { builds }
+    unless (← inferType motive).getForallBody.isSort do return { builds }
+    let about := claim.getAppArgs
+    let mut form : Form := { builds }
+    let mut mentioned := false
+    for x in xs, i in [0:xs.size] do
+      if x == motive then continue
+      let ty := (← inferType x).consumeMData
+      let isNot (e : Expr) : Bool := e.isAppOfArity ``Not 1 && e.appArg! == claim
+      match ty with
+      | .forallE _ d b _ => if isNot d && b.isConstOf ``False then form := { form with refutes := true }
+      | _ => if ty.isAppOfArity ``Not 1 && isNot ty.appArg! then form := { form with refutes := true }
+      if ty.containsFVar motive.fvarId! then mentioned := true
+      -- `r a b → r b c → r a c`: what speaks of the very things the claim is about is a fact that is
+      -- handed in, not one of the cases the claim is broken into.
+      let handedIn (args : Array Expr) : Bool :=
+        args.any fun a => about.any fun t => t.isFVar && a.containsFVar t.fvarId!
+      let found? ← forallTelescope ty fun ys b => do
+        unless b.getAppFn == motive do return none
+        if handedIn b.getAppArgs then return some none
+        let mut ihs := 0
+        let mut guarded := false
+        for y in ys do
+          let yty ← inferType y
+          if yty.getForallBody.getAppFn == motive then
+            ihs := ihs + 1
+            if ← forallTelescope yty fun zs _ => zs.anyM fun z => do isProp (← inferType z) then guarded := true
+        return some (some (ihs, guarded, ys.size))
+      match found? with
+      | none => pure ()
+      | some none => return { builds }
+      | some (some (ihs, guarded, arity)) =>
+        form := { form with
+          premises := form.premises.push ((← x.fvarId!.getUserName), i, ihs, arity), guarded := form.guarded || guarded }
+    return { form with
+      on := (Array.range xs.size).filter (fun i => about.contains xs[i]!), anything := !mentioned }
+
+/-- What is kept while one command is read. -/
+structure Known where
+  forms : NameMap Form := {}
+  /-- The goals that the `by` blocks of the command set out to prove. -/
+  blocks : NameSet := {}
+  deriving Inhabited
+
+abbrev AskM := StateT Known MetaM
+
+/-- `formOf`, asked once for each constant. -/
+def knownForm (c : Name) : AskM Form := do
+  if let some form := (← get).forms.find? c then return form
+  let form ← (try formOf c catch _ => pure {} : MetaM Form)
+  modify fun s => { s with forms := s.forms.insert c form }
+  return form
+
+/-- Rules that only carry a proof over: the proof is the argument at this place. -/
+def carried : Name → Option Nat
+  | ``Eq.mpr | ``Eq.mp | ``cast => some 3
+  | ``id => some 1
+  | _ => none
+
+def shortly (e : Expr) : MetaM Json := do
+  let said := (← ppExpr (← instantiateMVars e)).pretty
+  return if said.length > 400 then Json.null else toJson said
+
+/-- What `headRule` finds: the rule, and those by which the facts named on the way in are proved. -/
+structure Head where
+  rule : List (String × Json) := []
+  facts : Array Json := #[]
+
+/-- The goals still open inside a term. -/
+def openIn (e : Expr) : MetaM (Array String) := do
+  if !e.hasExprMVar then return #[]
+  return (← getMVarsNoDelayed e).map (·.name.toString)
+
+/-- Among the arguments of a rule, a refutation written out: `fun h : p => …`, which assumes `p` and
+arrives at `False`, or is to. Gives `p`, and how many of the other arguments are something of this
+proof too: a fact of the goal, or what is still to be proved. -/
+def refuting? (f : Expr) (args : Array Expr) : MetaM (List (String × Json)) := do
+  let info ← getFunInfoNArgs f args.size
+  let mut found : Option Expr := none
+  let mut others := 0
+  for a in args, i in [0:args.size] do
+    unless (info.paramInfo[i]?.map (·.isExplicit)).getD true do continue
+    let ty ← instantiateMVars (← inferType a)
+    unless ← isProp ty do continue
+    let a := a.consumeMData
+    let stillOpen ← match a.getAppFn with
+      | .mvar m => pure ((← getDelayedMVarAssignment? m).isSome || !(← m.isAssigned))
+      | _ => pure false
+    let refuted? : Option Expr := match ← whnfR ty with
+      | .forallE _ d b _ => if b.isConstOf ``False then some d else none
+      | t => if t.isAppOfArity ``Not 1 then some t.appArg! else none
+    match refuted? with
+    | some p =>
+      if (a.isLambda || stillOpen) && found.isNone && (← isProp p) then found := some p
+      else if a.hasFVar || a.hasExprMVar then others := others + 1
+    | none => if a.hasFVar || a.hasExprMVar then others := others + 1
+  let some p := found | return []
+  return [("refuting", Json.mkObj [("assumes", ← shortly p), ("others", toJson others)])]
+
+/-- `k` and 3 for the natural number `k + 3`, whether written so or as `k.succ.succ.succ`. -/
+partial def countedOn (e : Expr) : Expr × Nat :=
+  if e.isAppOfArity ``Nat.succ 1 then
+    let (k, n) := countedOn e.appArg!
+    (k, n + 1)
+  else if e.isAppOfArity ``HAdd.hAdd 6 && (e.getArg! 0).isConstOf ``Nat then
+    match (e.getArg! 5).nat? with
+    | some more => let (k, n) := countedOn (e.getArg! 4); (k, n + more)
+    | none => (e, 0)
+  else (e, 0)
+
+/-- `k + 1` for `Nat.succ k`, as everybody writes it. -/
+partial def asWritten (e : Expr) : Expr :=
+  e.replace fun e =>
+    if e.isConstOf ``Nat.zero then some (toExpr 0)
+    else if e.isAppOfArity ``Nat.succ 1 then
+      let (k, n) := countedOn e
+      some (if k.isConstOf ``Nat.zero || k.nat? == some 0 then toExpr n else mkNatAdd (asWritten k) (toExpr n))
+    else none
+
+/-- What is known of one case: what it says, or that it is about something for which there is no name;
+and `n` and `0` where it says `n = 0`. -/
+structure Case where
+  said : Array Json := #[Json.null]
+  unnamed : Bool := false
+  same : Option (Expr × Expr) := none
+
+/-- What holds in each of the cases a rule distinguishes: the statement that it hands to the case, `p` and
+`¬p`, or what the thing taken apart is there, `n = 0` and `n = k + 1`. Where `k` has no name, or the name `n`
+too, `n ≥ 1` is said instead, and `l ≠ []` for the case beside `l = []`. Null where it cannot be said. -/
+def casesOf (c : Name) (us : List Level) (form : Form) (args : Array Expr) : MetaM (Array Json) := do
+  let some ci := (← getEnv).find? c | return #[]
+  let isMatch := (← getMatcherInfo? c).isSome
+  let mut found : Array Case := #[]
+  for (_, i, _, arity) in form.premises do
+    let some a := args[i]? | return #[]
+    let case ← forallBoundedTelescope (← instantiateMVars (← inferType a)) arity fun ys _ => do
+      if ys.size < arity then return ({}, none)
+      -- The premise proves `P (k + 1)`, by the statement of the rule for `P n`: there `n` is `k + 1`.
+      let about : Array (Expr × Expr) ←
+        forallTelescope (ci.type.instantiateLevelParams ci.levelParams us) fun xs claim => do
+          let some x := xs[i]? | return #[]
+          if args.size < xs.size then return #[]
+          let given := args.extract 0 xs.size
+          forallBoundedTelescope (← inferType x) arity fun zs b => do
+            if zs.size != ys.size then return #[]
+            return (claim.getAppArgs.zip b.getAppArgs).map fun (t, v) =>
+              (t.replaceFVars xs given, v.replaceFVars (xs ++ zs) (given ++ ys))
+      if let some y := ys[0]? then
+        let mut rest ← instantiateMVars (← inferType y)
+        let holds ← isProp rest
+        -- `match n with …` hands `h : n ≤ 3` on to every case, as `0 ≤ 3`: that is not what the case is.
+        if holds && !about.any (·.2 == y) then
+          -- `rcases h with h | h | h` for `h : p ∨ q ∨ r` is a split within a split.
+          let mut said : Array Json := #[]
+          while c.getPrefix == ``Or && rest.isAppOfArity ``Or 2 do
+            said := said.push (← shortly rest.appFn!.appArg!)
+            rest := rest.appArg!
+          return ({ said := said.push (← shortly rest) }, none)
+      -- `match a, b with …` takes several things apart at once.
+      let things ← if isMatch then about.filterM fun (t, _) => return !(← isProof t) else pure (about.toList.getLast?.toArray)
+      let #[(whole, value)] := things | return ({}, none)
+      if ← isProof whole then return ({}, none)
+      let name ← match whole with
+        | .fvar x => x.getUserName
+        | _ => pure .anonymous
+      if name.hasMacroScopes || value.isFVar then return ({}, none)
+      let nameless (y : Expr) : MetaM Bool := do
+        let given ← y.fvarId!.getUserName
+        return given.hasMacroScopes || given == name
+      let (k, n) := countedOn value
+      if n > 0 && ys.contains k then
+        if ← nameless k then return ({}, some (← mkAppM ``GE.ge #[whole, toExpr n]))
+      let own := ys.filter fun y => value.containsFVar y.fvarId!
+      if ← own.anyM nameless then return ({ unnamed := true }, none)
+      let value := asWritten value
+      return ({ said := #[← shortly (← mkEq whole value)], same := if own.isEmpty then some (whole, value) else none }, none)
+    -- What has no name of the case's own in it is written as it is outside, where `n` is still `n`.
+    found := found.push (← match case with
+      | (_, some e) => do pure { said := #[← shortly e] : Case }
+      | (case, none) => pure case)
+  if let #[one, two] := found then
+    if let (some (whole, value), true) := (one.same, two.unnamed) then
+      return one.said.push (← shortly (← mkAppM ``Ne #[whole, value]))
+    if let (true, some (whole, value)) := (one.unnamed, two.same) then
+      return #[← shortly (← mkAppM ``Ne #[whole, value])] ++ two.said
+  return found.flatMap (·.said)
+
+/-- The rule by which the term `e` proves the claim of a goal: the first one on the way in, past what
+is only assumed (`fun h => …`), named (`have`), carried over (a rewrite) or taken apart (`⟨x, hx⟩`).
+`assumes`: the statements assumed on the way; `negated`: what is then proved is `False`; `inside`: it
+is a rule by which a `by` block within the term proves the claim. Empty where the step leaves the
+claim open, or proves it by a fact of the goal. -/
+partial def headRule (e : Expr) (assumed : Array Json := #[]) (inside : Bool := false) (depth : Nat := 0) :
+    AskM Head := do
+  if depth > 60 then return {}
+  let e := e.consumeMData
+  let args := e.getAppArgs
+  let into (n : Name) (bi : BinderInfo) (t b : Expr) (rest : Array Expr) (assumed : Array Json) : AskM Head :=
+    fun s => withLocalDecl n bi t fun x => (headRule (mkAppN (b.instantiate1 x) rest) assumed inside (depth + 1)).run s
+  -- `have h : t := v; b`: on into `b`; how `v` proves `t` is kept beside it.
+  let named (n : Name) (t v b : Expr) (rest : Array Expr) : AskM Head := do
+    let fact ← if (← isProp t) && depth < 6 then headRule v (depth := depth + 20) else pure {}
+    let found ← into n .default t b rest assumed
+    return if fact.rule.isEmpty then found
+      else { found with facts := #[Json.mkObj (("fact", toJson n.toString) :: fact.rule)] ++ found.facts }
+  match e.getAppFn.consumeMData with
+  | .lam n t b bi =>
+    match args[0]? with
+    | none =>
+      let assumed ← if ← isProp t then pure (assumed.push (← shortly t)) else pure assumed
+      into n bi t b #[] assumed
+    | some a =>
+      if a.isFVar then headRule (mkAppN (b.instantiate1 a) args[1:]) assumed inside (depth + 1)
+      else named n t a b args[1:]
+  | .letE n t v b _ => named n t v b args
+  | .mvar m =>
+    let within := inside || (depth > 0 && (← get).blocks.contains m.name)
+    if let some v ← getExprMVarAssignment? m then return ← headRule (v.beta args) assumed within (depth + 1)
+    -- What a tactic leaves open below an `intro` hangs on a goal of its own.
+    if let some d ← getDelayedMVarAssignment? m then
+      return ← fun s => d.mvarIdPending.withContext do
+        (headRule (mkMVar d.mvarIdPending) assumed within (depth + 1)).run s
+    return { rule := ← negated assumed e }
+  | .const c us =>
+    if c == `letFun && args.size ≥ 4 then
+      if let .lam n t b _ := (← instantiateMVars args[3]!).consumeMData then return ← named n t args[2]! b args[4:]
+    if let some i := carried c then
+      if h : i < args.size then return ← headRule (mkAppN args[i] args[i+1:]) assumed inside (depth + 1)
+    let form ← knownForm c
+    -- One premise and no induction hypothesis: something is taken apart or substituted, no more.
+    if form.premises.size == 1 && form.premises[0]!.2.2.1 == 0 && !form.refutes then
+      if h : form.premises[0]!.2.1 < args.size then
+        return ← headRule args[form.premises[0]!.2.1] assumed inside (depth + 1)
+    let some ci := (← getEnv).find? c | return {}
+    let args ← args.mapM instantiateMVars
+    let mut out : List (String × Json) := [("by", toJson c.toString), ("given", toJson args.size)]
+    if inside then out := out ++ [("inside", toJson true)]
+    unless form.premises.isEmpty do
+      out := out ++ [("premises", toJson (form.premises.map fun (n, _, ihs, _) => (n.toString, ihs)))]
+      if form.premises.size > 1 && form.premises.all (·.2.2.1 == 0) then
+        out := out ++ [("cases", Json.arr (← try casesOf c us form args catch _ => pure #[]))]
+    if form.guarded then out := out ++ [("guarded", toJson true)]
+    if form.refutes then out := out ++ [("refutes", toJson true)]
+    if form.anything then out := out ++ [("anything", toJson true)]
+    if form.builds then out := out ++ [("builds", toJson true)]
+    let mut on : Array Json := #[]
+    for i in form.on do
+      if h : i < args.size then
+        let ty ← inferType args[i]
+        on := on.push <| Json.mkObj
+          [("term", ← shortly args[i]), ("type", ← shortly ty), ("isProof", toJson (← isProp ty))]
+    unless on.isEmpty do out := out ++ [("on", Json.arr on)]
+    if c == ``Iff.mp || c == ``Iff.mpr then
+      if h : 2 < args.size then
+        if let .const l _ := args[2].getAppFn.consumeMData then out := out ++ [("via", toJson l.toString)]
+    out := out ++ (← refuting? e.getAppFn args)
+    -- Which of the goals left open belongs to which argument.
+    let names := ci.type.getForallBinderNames.toArray
+    let mut still : Array Json := #[]
+    for a in args, i in [0:args.size] do
+      let ids ← openIn a
+      unless ids.isEmpty do still := still.push (toJson ((names[i]?.getD .anonymous).toString, ids))
+    if c == ``Exists.intro then
+      let mut given : Array Json := #[]
+      let mut x := mkAppN e.getAppFn args
+      while x.isAppOfArity ``Exists.intro 4 && !(x.getArg! 2).hasExprMVar do
+        -- `∃ x, ∃ (_ : p x), q x`: the second thing given is the proof of a part of the claim.
+        unless ← isProof (x.getArg! 2) do given := given.push (← shortly (x.getArg! 2))
+        x := (x.getArg! 3).consumeMData
+      -- `∃ a ∈ A, ∃ b ∈ B, a + b = n`: the second thing given comes after what is shown of the first.
+      let mut y := x
+      while y.isAppOfArity ``And.intro 4 do
+        y := (y.getArg! 3).consumeMData
+        while y.isAppOfArity ``Exists.intro 4 && !(y.getArg! 2).hasExprMVar do
+          unless ← isProof (y.getArg! 2) do given := given.push (← shortly (y.getArg! 2))
+          y := (y.getArg! 3).consumeMData
+      out := out ++ [("witness", Json.arr given), ("object", toJson (!(← isProof (args[2]?.getD e))))]
+      -- `⟨x, ?_, ?_⟩` for `∃! x, p x`: that `x` has the property, and that nothing else has it.
+      if x.isAppOfArity ``And.intro 4 then
+        still := still ++ #[toJson ("left", ← openIn (x.getArg! 2)), toJson ("right", ← openIn (x.getArg! 3))]
+    unless still.isEmpty do out := out ++ [("open", Json.arr still)]
+    return { rule := (← negated assumed e) ++ out }
+  | f =>
+    let refuted ← if f.isFVar then refuting? f (← args.mapM instantiateMVars) else pure []
+    return { rule := (← negated assumed e) ++ refuted }
+where
+  negated (assumed : Array Json) (e : Expr) : MetaM (List (String × Json)) := do
+    if assumed.isEmpty then return []
+    let ty ← whnfR (← instantiateMVars (← inferType e))
+    return ("assumes", Json.arr assumed) :: if ty.isConstOf ``False then [("negated", toJson true)] else []
+
+/-- Whether an induction hypothesis is used anywhere in what `e`, the finished proof, makes of the
+premises of the induction at its head. None if there is no telling. -/
+partial def usesHypothesis? (e : Expr) (depth : Nat := 0) : AskM (Option Bool) := do
+  if depth > 60 then return none
+  let e := e.consumeMData
+  let args := e.getAppArgs
+  let into (n : Name) (bi : BinderInfo) (t b : Expr) (rest : Array Expr) : AskM (Option Bool) :=
+    fun s => withLocalDecl n bi t fun x => (usesHypothesis? (mkAppN (b.instantiate1 x) rest) (depth + 1)).run s
+  match e.getAppFn.consumeMData with
+  | .lam n t b bi =>
+    match args[0]? with
+    | none => into n bi t b #[]
+    | some a => usesHypothesis? (mkAppN (b.instantiate1 a) args[1:]) (depth + 1)
+  | .letE n t _ b _ => into n .default t b args
+  | .const c _ =>
+    if let some i := carried c then
+      if h : i < args.size then return ← usesHypothesis? (mkAppN args[i] args[i+1:]) (depth + 1)
+    let form ← knownForm c
+    let some ci := (← getEnv).find? c | return none
+    let mut known := false
+    for (_, i, ihs, _) in form.premises do
+      if ihs == 0 then continue
+      let some premise := args[i]? | return none
+      let some hypotheses ← forallTelescope ci.type (fun xs claim => do
+        let some x := xs[i]? | return none
+        let motive := claim.getAppFn
+        forallTelescope (← inferType x) fun ys _ => do
+          return some (← ys.mapM fun y => return (← inferType y).getForallBody.getAppFn == motive)) | return none
+      let mut body := premise.consumeMData
+      for isHypothesis in hypotheses do
+        let .lam _ _ b _ := body | return none
+        if isHypothesis && b.hasLooseBVar 0 then return some true
+        body := b.consumeMData
+      known := true
+    return if known then some false else none
+  | _ => return none
+
+/-- Kinds of syntax that only hold other tactics together: what they do is said at those. -/
+def holdsTogether (k : SyntaxNodeKind) : Bool :=
+  #[`null, `by, `Lean.cdot, `Lean.cdotTk, `Lean.Parser.Term.byTactic, `Lean.Parser.Tactic.tacticSeq,
+    `Lean.Parser.Tactic.tacticSeq1Indented, `Lean.Parser.Tactic.tacticSeqBracketed, `Lean.Parser.Tactic.paren,
+    `Lean.Parser.Tactic.«tactic_<;>_», `ident, `Lean.binderIdent, `Lean.Parser.Term.hole, `Lean.calcSteps].contains k
+
+/-- For each goal a tactic took up: the rule by which this tactic proves its claim, and those by
+which it proves the facts it names. `final`: Lean's record at the end of the whole block, where
+nothing is open any more. -/
+def rulesJson (ctx : ContextInfo) (goals : List MVarId) (final : MetavarContext) : StateT Known IO (Array Json) :=
+  fun known => ctx.runMetaM {} <| StateT.run (s := known) do
+    let mut out : Array Json := #[]
+    for g in goals do
+      let some decl := (← getMCtx).findDecl? g | continue
+      unless (← g.isAssigned) || (← g.isDelayedAssigned) do continue
+      let found ← fun s => withLCtx decl.lctx decl.localInstances ((headRule (mkMVar g)).run s)
+      let mut rule := found.rule
+      if (← get).forms.any fun _ f => f.premises.any (·.2.2.1 > 0) then
+        if let some (_, premises) := rule.find? (·.1 == "premises") then
+          if (premises.getArr?.toOption.getD #[]).any fun p => (p.getArrVal? 1).toOption != some (toJson 0) then
+            let used? ← fun s => withMCtx final <| withLCtx decl.lctx decl.localInstances do
+              (usesHypothesis? (← instantiateMVars (mkMVar g))).run s
+            if let some used := used? then rule := rule ++ [("usesHypothesis", toJson used)]
+      unless found.facts.isEmpty do rule := rule ++ [("facts", Json.arr found.facts)]
+      unless rule.isEmpty do out := out.push (Json.mkObj (("goal", toJson g.name.toString) :: rule))
+    return out
+
+/-- What a term the author wrote holds that is not a direct inference: `fun h => …`, which assumes
+something and arrives at `False`, or a rule that refutes, distinguishes cases or is an induction. -/
+def indirect? (ctx : ContextInfo) (ti : TermInfo) : StateT Known IO (Option Json) :=
+  fun known => ctx.runMetaM ti.lctx <| StateT.run (s := known) do
+    if ti.stx.getKind == ``Lean.Parser.Term.fun then
+      let assumes? ← lambdaTelescope (← instantiateMVars ti.expr) fun xs b => do
+        unless (← whnfR (← inferType b)).isConstOf ``False do return none
+        for x in xs.reverse do
+          let ty ← inferType x
+          if ← isProp ty then return some (← shortly ty)
+        return none
+      return assumes?.map fun p => Json.mkObj [("assumes", p)]
+    let .const c _ := ti.expr.getAppFn.consumeMData | return none
+    -- `x ⊔ y` has the form of a case split, `α → α → α`, and proves nothing: only proofs are asked about.
+    unless ← forallTelescope (← instantiateMVars (← inferType ti.expr)) fun _ claim => isProp claim do return none
+    let form ← knownForm c
+    if form.refutes || form.premises.size > 1 || form.premises.any (·.2.2.1 > 0) then
+      return some <| Json.mkObj [("by", toJson c.toString), ("refutes", toJson form.refutes),
+        ("premises", toJson (form.premises.map fun (n, _, ihs, _) => (n.toString, ihs)))]
+    return none
+
+/-- The goals that the `by` blocks in a tree of Lean's record set out to prove. -/
+partial def blocksIn (t : InfoTree) (found : NameSet := {}) : NameSet :=
+  match t with
+  | .context _ t => blocksIn t found
+  | .hole _ => found
+  | .node info children =>
+    let found := match info with
+      | .ofTacticInfo ti => if ti.stx.getKind == `by || ti.stx.getKind == ``Lean.Parser.Term.byTactic
+          then ti.goalsBefore.foldl (fun s g => s.insert g.name) found else found
+      | _ => found
+    children.foldl (fun found c => blocksIn c found) found
 
 def tryIO (x : IO α) (dflt : α) : IO α := do
   try x catch _ => pure dflt
@@ -197,29 +635,49 @@ def linkStatement (mctx : MetavarContext) (found : ContextInfo × TermInfo) :
 structure St where
   nodes : Array Json := #[]
   consts : NameSet := {}
+  known : Known := {}
+  /-- By the number of a tactic: what the author's own terms in it hold that is not direct. -/
+  indirect : Array (Nat × Json) := #[]
 
 abbrev M := StateT St IO
 
-/-- Walk an info tree, recording every user-written tactic with its goals. -/
-partial def walk (fm : FileMap) (cmd : Nat) (ctx? : Option ContextInfo) (parent : Option Nat) :
-    InfoTree → M Unit
-  | .context pc t => walk fm cmd (pc.mergeIntoOuter? ctx?) parent t
+/-- Asks a question that needs `Known`, and goes on without the answer if Lean cannot give it. -/
+def asking (x : StateT Known IO α) (dflt : α) : M α := do
+  let known := (← get).known
+  let (a, known) ← tryIO (x.run known) (dflt, known)
+  modify fun s => { s with known }
+  return a
+
+/-- Walk an info tree, recording every user-written tactic with its goals. `final?`: Lean's record
+of the goals at the end of the outermost tactic block around, where all of them are closed. -/
+partial def walk (fm : FileMap) (cmd : Nat) (ctx? : Option ContextInfo) (parent : Option Nat)
+    (final? : Option MetavarContext := none) : InfoTree → M Unit
+  | .context pc t => walk fm cmd (pc.mergeIntoOuter? ctx?) parent final? t
   | .hole _ => pure ()
   | .node info children => do
     let mut parent' := parent
+    let mut final? := final?
     match info, ctx? with
+    | .ofTermInfo ti, some ctx =>
+      if let (some id, some final) := (parent, final?) then
+        if isOriginal ti.stx then
+          if let some found ← asking (indirect? { ctx with mctx := final } ti) none then
+            modify fun s => { s with indirect := s.indirect.push (id, found) }
     | .ofTacticInfo ti, some ctx =>
       if isOriginal ti.stx then
         if let some pos := posJson fm ti.stx then
           let before ← tryIO (goalsJson { ctx with mctx := ti.mctxBefore } ti.goalsBefore) #[]
           let after ← tryIO (goalsJson { ctx with mctx := ti.mctxAfter } ti.goalsAfter) #[]
           let used ← tryIO (usedConstants { ctx with mctx := ti.mctxAfter } ti.goalsBefore) #[]
+          if final?.isNone then final? := some ti.mctxAfter
+          let rules ← if holdsTogether ti.stx.getKind then pure #[]
+            else asking (rulesJson { ctx with mctx := ti.mctxAfter } ti.goalsBefore (final?.getD ti.mctxAfter)) #[]
           let id := (← get).nodes.size
           let node := Json.mkObj [
             ("id", toJson id), ("cmd", toJson cmd), ("parent", toJson parent),
             ("kind", toJson ti.stx.getKind.toString), ("pos", pos),
             ("goalsBefore", Json.arr before), ("goalsAfter", Json.arr after),
-            ("used", toJson (used.map (·.toString)))]
+            ("used", toJson (used.map (·.toString))), ("rules", Json.arr rules)]
           modify fun s =>
             { s with nodes := s.nodes.push node, consts := used.foldl (·.insert ·) s.consts }
           parent' := some id
@@ -251,7 +709,7 @@ partial def walk (fm : FileMap) (cmd : Nat) (ctx? : Option ContextInfo) (parent 
     | _, _ => pure ()
     let ctx' := info.updateContext? ctx?
     for c in children do
-      walk fm cmd ctx' parent' c
+      walk fm cmd ctx' parent' final? c
 
 /-- The command syntax at the root of a top-level info tree. -/
 partial def topCommand? : InfoTree → Option Syntax
@@ -517,7 +975,8 @@ unsafe def run (input output : System.FilePath) (setupFile? : Option System.File
   let mut s : St := {}
   let mut idx := 0
   for t in st.commandState.infoState.trees do
-    let (_, s') ← (walk fm idx none none t).run s
+    s := { s with known := { s.known with blocks := blocksIn t } }
+    let (_, s') ← (walk fm idx none none none t).run s
     s := s'
     match topCommand? t with
     | some stx =>
@@ -562,6 +1021,7 @@ unsafe def run (input output : System.FilePath) (setupFile? : Option System.File
     ("commands", Json.arr cmds),
     ("decls", Json.arr decls),
     ("tactics", Json.arr s.nodes),
+    ("indirect", toJson (s.indirect.map fun (id, found) => found.setObjVal! "tactic" (toJson id))),
     ("consts", consts)]
   IO.FS.writeFile output result.compress
   return true

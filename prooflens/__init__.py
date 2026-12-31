@@ -1,3 +1,3 @@
 """ProofLens: explain Lean 4 proofs in natural language, grounded in Lean's own goal states."""
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
