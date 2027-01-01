@@ -13,9 +13,11 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
-from . import conventions, principles, safely, stopping
+from . import conventions, linebreaks, principles, safely, stopping
 from .accuracy import caution
 from .explain import AUDIENCES
 from .model import Document, Node, Theorem
@@ -98,8 +100,9 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
                 placed = principles.place(headings, [{"lines": [i]} for i in range(len(lines))])
             else:
                 part = entry["subproofs"][sub.id]
-                items = [{"text": item["text"], "lean": item.get("lean", ""), "exact": bool(item.get("exact")),
-                          "fixed": bool(item.get("fixed")), "depth": 0} for item in part[reader]]
+                items = [{"text": item.get("said") or item["text"], "lean": "" if item.get("said") else item.get("lean", ""),
+                          "exact": bool(item.get("exact")) and not item.get("said"), "fixed": bool(item.get("fixed")),
+                          "said": bool(item.get("said")), "depth": 0} for item in part[reader]]
                 title = part.get("title") or plain
                 placed = principles.place(headings, part[reader])
             for i, item in enumerate(items):
@@ -129,12 +132,17 @@ def collect(doc: Document, explanations: dict | None, reader: str, ids: list[str
         made = ("Exact reading. Every line was assembled by fixed rules from the goals Lean records before "
                 "and after each step of the proof. No AI model wrote or reworded any of it. " + named).strip()
     else:
+        shortened = any(re.search(r"\[(?:\\ldots|…)\]", part["title"]) for p in proofs for part in p["parts"])
         made = (f"{READER_NAMES[reader]} reading. What is given and what is to be proved is put into words by fixed "
-                f"rules, from Lean's record. What is said of the steps was written by an AI model ({model or 'unknown'}) "
+                "rules, from Lean's record, and so are "
+                + ("" if reader == "lean_learner" else "the steps that bring in something new, make an assumption or split the proof, and ")
+                + "the titles of the parts" + (", where […] stands for what a title leaves out. " if shortened else ". ")
+                + f"What is said of the {'' if reader == 'lean_learner' else 'other '}steps was written by an AI model ({model or 'unknown'}) "
                 "as a restatement of the Exact reading, which is assembled by fixed rules from the goals Lean records "
                 "before and after each step. Every sentence of the model was checked against the lines it restates, by fixed rules and "
-                "by a second model pass. Where no sentence passed, the line of the Exact reading is shown and "
-                "marked as Lean's record. " + named
+                "by a second model pass. Where no sentence passed, "
+                + ("the line of the Exact reading is shown and marked as Lean's record. " if reader == "lean_learner" else
+                   "the step is put into words by fixed rules as well, from Lean's record, and set in from the margin. ") + named
                 + _summary_note([p for p in proofs if p["overview"]])
                 + "A sentence that passed can still be wrong: Lean has checked the proof, not this text. "
                 + caution(reader, model).strip())
@@ -177,12 +185,12 @@ def _summary_note(proofs: list[dict]) -> str:
 
 
 def _paragraphs(items: list[dict]) -> list[list[dict]]:
-    """The items of a part as they stand on the page: what fixed code says of a goal and a line of
-    Lean's record each by itself, the model's sentences between them run together."""
+    """The items of a part as they stand on the page: what fixed code says of a goal or a step and a
+    line of Lean's record each by itself, the model's sentences between them run together."""
     out: list[list[dict]] = []
+    alone = lambda item: item["exact"] or item["fixed"] or item["said"]
     for item in items:
-        alone = item["exact"] or item["fixed"]
-        if alone or not out or out[-1][0]["exact"] or out[-1][0]["fixed"] or item["heads"]:
+        if alone(item) or not out or alone(out[-1][0]) or item["heads"]:
             out.append([item])
         else:
             out[-1].append(item)
@@ -245,7 +253,7 @@ def to_markdown(data: dict) -> str:
                 for head in item["heads"]:
                     out += [_md_head(head), ""]
                 if not item["exact"]:
-                    out += [" ".join(each["text"] for each in together), ""]
+                    out += [("> " if item["said"] else "") + " ".join(each["text"] for each in together), ""]
                     continue
                 step = f"`{item['lean'].splitlines()[0]}` " if item["lean"] else ""
                 out += [f"> **Lean's record:** {step}{item['text']}", ""]
@@ -280,7 +288,7 @@ _SYMBOLS = {
     "⟨": r"\langle", "⟩": r"\rangle", "⌊": r"\lfloor", "⌋": r"\rfloor", "⌈": r"\lceil", "⌉": r"\rceil",
     "‖": r"\|", "↑": r"\uparrow", "↓": r"\downarrow", "↪": r"\hookrightarrow", "⋯": r"\cdots",
     "↥": r"\underline{\uparrow}",  # Lean's own arrow, kept apart from the plain one
-    "‹": r"\mbox{\guilsinglleft}", "›": r"\mbox{\guilsinglright}", "▸": r"\blacktriangleright", "⁻": r"{}^{-}",
+    "‹": r"\mbox{\guilsinglleft}", "›": r"\mbox{\guilsinglright}", "▸": r"\blacktriangleright",
     "✝": r"\dagger", "†": r"\dagger", "⊕": r"\oplus", "⊗": r"\otimes", "≪": r"\ll", "≫": r"\gg",
     "∆": r"\Delta", "∇": r"\nabla", "⋆": r"\star", "∎": r"\blacksquare", "≺": r"\prec", "≼": r"\preceq",
     "⁅": r"[", "⁆": r"]", "⦃": r"\{\!|", "⦄": r"|\!\}", "𝓝": r"\mathcal{N}", "𝓤": r"\mathcal{U}",
@@ -290,28 +298,73 @@ _SYMBOLS = {
     "ξ": r"\xi", "π": r"\pi", "ρ": r"\rho", "σ": r"\sigma", "τ": r"\tau", "υ": r"\upsilon", "φ": r"\varphi",
     "ϕ": r"\phi", "χ": r"\chi", "ψ": r"\psi", "ω": r"\omega", "Γ": r"\Gamma", "Δ": r"\Delta", "Θ": r"\Theta",
     "Λ": r"\Lambda", "Ξ": r"\Xi", "Π": r"\Pi", "Σ": r"\Sigma", "Φ": r"\Phi", "Ψ": r"\Psi", "Ω": r"\Omega",
+    "ϖ": r"\varpi", "ϑ": r"\vartheta", "ϱ": r"\varrho", "ς": r"\varsigma", "ϰ": r"\varkappa",
+    # The signs of Mathlib's notation, by how many of its files they stand in: `⟶` in 1,589 of them.
+    "⟶": r"\longrightarrow", "⟵": r"\longleftarrow", "⟷": r"\longleftrightarrow", "⟹": r"\Longrightarrow",
+    "⥤": r"\mathrel{\overset{\rightharpoonup}{\rightharpoondown}}", "⋙": r"\ggg", "⋘": r"\lll", "⇑": r"\Uparrow", "⇓": r"\Downarrow",
+    "⇐": r"\Leftarrow", "⇔": r"\Leftrightarrow", "⨆": r"\bigsqcup", "⨅": r"\mathop{\sqcap}", "⧸": r"\big/", "⁄": "/",
+    "≌": r"\mathrel{\overset{\backsim}{=}}", "↧": r"\overline{\downarrow}", "⟦": r"[\![", "⟧": r"]\!]", "⊣": r"\dashv",
+    "↾": r"\upharpoonright", "↿": r"\upharpoonleft", "◁": r"\triangleleft", "▷": r"\triangleright", "◃": r"\triangleleft",
+    "⊲": r"\vartriangleleft", "⊳": r"\vartriangleright", "⊴": r"\trianglelefteq", "⊵": r"\trianglerighteq",
+    "⟪": r"\langle\!\langle", "⟫": r"\rangle\!\rangle", "⦋": r"\underline{[}", "⦌": r"\underline{]}", "⟮": r"\big(", "⟯": r"\big)",
+    "ℵ": r"\aleph", "ℶ": r"\beth", "⨁": r"\bigoplus", "⨂": r"\bigotimes", "⨀": r"\bigodot", "⋀": r"\bigwedge", "⋁": r"\bigvee",
+    "∐": r"\coprod", "⨿": r"\amalg", "⨯": r"\mathbin{\pmb{\times}}", "⅟": r"{}^{1}\!/", "§": r"\S", "≍": r"\asymp", "⟂": r"\perp",
+    "⊞": r"\boxplus", "⊟": r"\boxminus", "⊠": r"\boxtimes", "⊡": r"\boxdot", "±": r"\pm", "∓": r"\mp", "−": "-", "⤳": r"\rightsquigarrow",
+    "⋖": r"\lessdot", "⋗": r"\gtrdot", "⩿": r"\mathrel{\underline{\lessdot}}", "ᗮ": r"{}^{\perp}", "ᘁ": r"{}^{\vee}", "⇨": r"\mathrel{\pmb{\Rightarrow}}",
+    "↘": r"\searrow", "↗": r"\nearrow", "↙": r"\swarrow", "↖": r"\nwarrow", "○": r"\bigcirc", "◯": r"\bigcirc", "∼": r"\sim", "∗": r"\ast",
+    "∠": r"\angle", "∡": r"\measuredangle", "∢": r"\sphericalangle", "∥": r"\parallel", "∦": r"\nparallel", "⊨": r"\vDash", "⊭": r"\nvDash",
+    "⊩": r"\Vdash", "⊑": r"\sqsubseteq", "⊒": r"\sqsupseteq", "⊏": r"\sqsubset", "⊐": r"\sqsupset", "∮": r"\oint", "⨍": r"{-}\mkern-17mu\int",
+    "￢": r"\pmb{\neg}", "°": r"{}^{\circ}", "≟": r"\overset{?}{=}", "∋": r"\ni", "∌": r"\not\ni", "⇉": r"\rightrightarrows", "⇄": r"\rightleftarrows",
+    "⇌": r"\rightleftharpoons", "⊙": r"\odot", "⊚": r"\circledcirc", "⊛": r"\circledast", "⊖": r"\ominus", "⊘": r"\oslash", "□": r"\square",
+    "△": r"\triangle", "▽": r"\triangledown", "⋊": r"\rtimes", "⋉": r"\ltimes", "′": r"{}^{\prime}", "⊃": r"\supset", "⊻": r"\veebar",
+    "⊼": r"\barwedge", "↠": r"\twoheadrightarrow", "↣": r"\rightarrowtail", "⤏": r"\dashrightarrow", "♯": r"\sharp", "♭": r"\flat",
+    "♮": r"\natural", "⋮": r"\vdots", "⋱": r"\ddots", "⋔": r"\pitchfork", "⋈": r"\bowtie", "≰": r"\nleq", "≮": r"\nless", "≱": r"\ngeq",
+    "≯": r"\ngtr", "⊈": r"\nsubseteq", "⊄": r"\not\subset", "⊊": r"\subsetneq", "⊋": r"\supsetneq", "≢": r"\not\equiv", "≀": r"\wr",
+    "∝": r"\propto", "⋅": r"\cdot", "⋄": r"\diamond", "◇": r"\Diamond", "∸": r"\mathbin{\dot{-}}", "≻": r"\succ", "≽": r"\succeq",
+    "≲": r"\lesssim", "≳": r"\gtrsim", "≐": r"\doteq", "≜": r"\triangleq", "∁": r"\complement", "∄": r"\nexists", "⊎": r"\uplus",
+    "℘": r"\wp", "ℏ": r"\hbar", "⌜": r"\ulcorner", "⌝": r"\urcorner", "⌞": r"\llcorner", "⌟": r"\lrcorner", "⊸": r"\multimap",
+    "✶": r"\star", "★": r"\bigstar", "‼": "!!",
+    **{greek: rf"\mathrm{{{latin}}}" for greek, latin in zip("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX")},  # TeX has these as Latin letters only
 }
-_SUBSCRIPTS = dict(zip("₀₁₂₃₄₅₆₇₈₉ₐₑᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ₊₋", "0123456789aeijklmnoprstuvx+-"))
-_SUPERSCRIPTS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ⁺", "0123456789ni+"))
 _TEXT_ESCAPES = {"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "$": r"\$", "&": r"\&", "#": r"\#",
                  "%": r"\%", "_": r"\_", "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
                  "<": r"\textless{}", ">": r"\textgreater{}", "|": r"\textbar{}", "\"": r"\textquotedbl{}",
                  "…": r"\ldots{}", "’": "'", "‘": "`", "“": "``", "”": "''", "–": "--", "—": "---",
-                 "«": r"\guillemotleft{}", "»": r"\guillemotright{}"}
+                 "«": r"\guillemotleft{}", "»": r"\guillemotright{}",
+                 # a diagram drawn in a comment: X ───> Y
+                 **dict.fromkeys("─━", "-{}"), **dict.fromkeys("│┃", r"\textbar{}"), **dict.fromkeys("┌┐└┘├┤┬┴┼", "+")}
+
+
+@lru_cache(maxsize=None)
+def _tex_sign(ch: str) -> str | None:
+    """A sign as a command for math mode: one of the table, or a letter in a style of its own (𝒜, 𝔭), raised or lowered
+    (Cᵒᵖ, sᶜ), which Unicode itself says. None for any other."""
+    if ch in _SYMBOLS:
+        return _SYMBOLS[ch]
+    plain, style = unicodedata.normalize("NFKC", ch), unicodedata.name(ch, "")
+    said = plain if re.fullmatch(r"[A-Za-z0-9+=()-]", plain) else _SYMBOLS.get(plain)
+    if len(plain) != 1 or plain == ch or said is None:
+        return None
+    place = unicodedata.decomposition(ch).partition(" ")[0]
+    if place in ("<super>", "<sub>"):
+        return f"{'^' if place == '<super>' else '_'}{{{said}}}"
+    if "DOUBLE-STRUCK" in style and (plain.isupper() or plain == "k"):
+        return r"\Bbbk" if plain == "k" else f"\\mathbb{{{said}}}"
+    if "SCRIPT" in style and plain.isupper():
+        return f"\\mathcal{{{said}}}"
+    if "FRAKTUR" in style or "BLACK-LETTER" in style:
+        return f"\\mathfrak{{{said}}}"
+    return f"\\mathsf{{{said}}}" if "SANS-SERIF" in style else f"\\mathbf{{{said}}}"
 
 
 def _tex_char(ch: str) -> str:
     """One character of Lean code or of prose outside a formula."""
     if ch in _TEXT_ESCAPES:
         return _TEXT_ESCAPES[ch]
-    if ch in _SYMBOLS:
-        return f"\\ensuremath{{{_SYMBOLS[ch]}}}"
-    if ch in _SUBSCRIPTS:
-        return f"\\ensuremath{{_{{{_SUBSCRIPTS[ch]}}}}}"
-    if ch in _SUPERSCRIPTS:
-        return f"\\ensuremath{{^{{{_SUPERSCRIPTS[ch]}}}}}"
     if ord(ch) < 128:
         return ch
+    if (sign := _tex_sign(ch)) is not None:
+        return f"\\ensuremath{{{sign}}}"
     if ch.isalpha() and ord(ch) < 0x250:  # accented Latin letters: inputenc handles them
         return ch
     return f"\\ensuremath{{\\langle\\mathrm{{U{ord(ch):04X}}}\\rangle}}"  # shown, never dropped
@@ -332,9 +385,25 @@ def _tex_code(code: str) -> str:
     return "\\texttt{" + "".join("\\ " if ch == " " else _tex_code_char(ch) for ch in code) + "}"
 
 
+# What KaTeX knows and amsmath with amssymb does not: the page would show it, and the document would not compile.
+_KATEX_ONLY = {"lt": "<", "gt": ">", "bm": r"\boldsymbol", "mathscr": r"\mathcal", "lcm": r"\operatorname{lcm}", "fint": r"{-}\mkern-17mu\int",
+               **{letter: rf"\mathbb{{{letter}}}" for letter in "NZQRC"}}
+
+
+def _letter(m: re.Match) -> str:
+    r"""\mathbb{k} and \mathbb{1}: the fonts of amssymb have other signs in the places of small letters and digits."""
+    return r"\Bbbk" if m[1] + m[2] == "bbk" else rf"\mathbf{{{m[2]}}}" if m[1] == "bb" else rf"\mathit{{{m[2]}}}"
+
+
 def _tex_math(math: str) -> str:
-    """A formula a model wrote for KaTeX: raw Unicode in it is put as commands."""
-    return "".join(_SYMBOLS.get(ch, ch) + (" " if ch in _SYMBOLS else "") if ord(ch) > 127 else ch for ch in math)
+    """A formula written for KaTeX: raw Unicode in it is put as commands. TeX weighs all the places where a line may
+    end, so the ones a long formula has besides its relations and operators are put as the last resort."""
+    math = re.sub(r"\\math(bb|cal)\s*\{\s*([a-z0-9])\s*\}", _letter, math)
+    math = re.sub(r"\\(" + "|".join(_KATEX_ONLY) + r")(?![A-Za-z])", lambda m: _KATEX_ONLY[m[1]], math)
+    math = re.sub(r"(\\\\\s+)\[", r"\1{}[", math)  # a bracket that begins a line of cases, not the room to leave above that line
+    math = linebreaks.breakable(math, "\\penalty900 ")
+    math = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁱⁿ]{2,}", lambda m: f"^{{{unicodedata.normalize('NFKC', m[0])}}}", math)  # x⁻¹: raised once, not twice
+    return "".join(ch if ord(ch) < 128 or (sign := _tex_sign(ch)) is None else sign + " " for ch in math)
 
 
 _PIECES_RE = re.compile(r"(\$[^$]*\$|`[^`]+`)")
@@ -369,6 +438,7 @@ _TEX_HEAD = r"""\documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
 \usepackage{parskip}
 \newenvironment{leanrecord}{\begin{quote}\small\textbf{Lean's record:} }{\end{quote}}
+\newenvironment{byrules}{\begin{quote}}{\end{quote}}
 \sloppy
 """
 
@@ -415,7 +485,8 @@ def to_latex(data: dict) -> str:
                 for head in item["heads"]:
                     out += [f"\\noindent {_tex_head(head, math=True)}\\nopagebreak", ""]
                 if not item["exact"]:
-                    out += [" ".join(_tex_prose(each["text"]) for each in together), ""]
+                    said = " ".join(_tex_prose(each["text"]) for each in together)
+                    out += [f"\\begin{{byrules}}{said}\\end{{byrules}}" if item["said"] else said, ""]
                     continue
                 step = _tex_code(item["lean"].splitlines()[0]) + "\\quad " if item["lean"] else ""
                 out += [f"\\begin{{leanrecord}}{step}{_tex_prose(item['text'], math=False)}\\end{{leanrecord}}", ""]
@@ -457,6 +528,7 @@ pre code { background: none; padding: 0; font-size: 1em; }
 .short { border-left: 3px solid var(--ok); padding-left: .9rem; }
 .record { font: .88rem/1.5 system-ui, "Segoe UI", sans-serif; background: var(--code); border-radius: 8px;
   padding: .5rem .8rem; margin: .6rem 0; }
+.byrules { border-left: 2px solid var(--line); padding-left: .8rem; margin: .5rem 0; }
 .record b { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: .5rem; }
 .record code { background: #fff; }
 .pp { color: #2f5fd0; font: .92rem/1.5 system-ui, "Segoe UI", sans-serif; margin: 1rem 0 .3rem; break-after: avoid; }
@@ -479,18 +551,39 @@ summary { cursor: pointer; color: var(--muted); font: .9rem system-ui, "Segoe UI
 """
 
 
+# A piece of a formula that cannot be broken and is wider than the text is set smaller: paper does not scroll.
+_FIT = """
+const fit = () => {
+  const pieces = [];
+  document.querySelectorAll('.base').forEach(b => { b.style.fontSize = ''; });
+  document.querySelectorAll('p, li, h3, h4, h5').forEach(p => p.querySelectorAll('.base').forEach(b => {
+    const part = p.clientWidth / b.scrollWidth;
+    if (part < 1) pieces.push([b, Math.max(98 * part, 40)]);
+  }));
+  pieces.forEach(([b, size]) => { b.style.fontSize = size + '%'; });
+};
+addEventListener('resize', fit);
+"""
+
+
 def _h(text: str) -> str:
     """Prose as HTML: escaped, with `code` marked. Formulas stay as $...$ for KaTeX."""
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text, quote=False))
+
+
+def _hm(text: str) -> str:
+    """The same for a text whose dollar signs hold formulas: a long one may go on in the next line."""
+    return _h(linebreaks.in_text(text))
 
 
 def _html_class(head: dict) -> str:
     return "pp within" if head["within"] else "pp"  # an argument within an argument
 
 
-def _html_head(head: dict) -> str:
-    return (f"<b>{_h(head['name'])}</b>" + (f' <span class="how">— {_h(head["detail"])}</span>' if head["detail"] else "")
-            + (f'<br><span class="about">{_h(head["about"])}</span>' if head["about"] else ""))
+def _html_head(head: dict, math: bool) -> str:
+    put = _hm if math else _h
+    return (f"<b>{put(head['name'])}</b>" + (f' <span class="how">— {put(head["detail"])}</span>' if head["detail"] else "")
+            + (f'<br><span class="about">{put(head["about"])}</span>' if head["about"] else ""))
 
 
 def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) -> str:
@@ -512,20 +605,20 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
         out += [f'<p class="nomath"><strong>{_h(note)}</strong></p>' for note in proof["rests"]]
         if proof["conventions"]:
             out.append(f'<div class="conventions"><p>{_h(conventions.HEAD)}</p><ul>'
-                       + "".join(f"<li>{_h(note)}</li>" for note in proof["conventions"]) + "</ul></div>")
+                       + "".join(f"<li>{_hm(note)}</li>" for note in proof["conventions"]) + "</ul></div>")
         if proof["overview"]:
-            out.append(f'<p class="short"><b>In short{html.escape(_by(proof))}.</b> ' + " ".join(_h(s) for s in proof["overview"])
+            out.append(f'<p class="short"><b>In short{html.escape(_by(proof))}.</b> ' + " ".join(_hm(s) for s in proof["overview"])
                        + (f' <span class="nomath"><i>{html.escape(proof["overview_gap"])}</i></span>'
                           if proof.get("overview_gap") else "") + "</p>")
         for part in proof["parts"]:
             tag = f"h{min(3 + part['depth'], 5)}"
             head = f' <code class="nomath">{html.escape(part["head"])}</code>' if part["head"] else ""
             cls = ' class="nomath"' if exact else ""
-            out.append(f"<{tag}{cls}>{_h(part['title'])}{head}</{tag}>")
+            out.append(f"<{tag}{cls}>{(_h if exact else _hm)(part['title'])}{head}</{tag}>")
             if exact:
                 out.append('<ul class="exact nomath">')
                 for item in part["items"]:
-                    out += [f'<li class="{_html_class(head)}" style="margin-left:{item["depth"] * 1.4}rem">{_html_head(head)}</li>'
+                    out += [f'<li class="{_html_class(head)}" style="margin-left:{item["depth"] * 1.4}rem">{_html_head(head, False)}</li>'
                             for head in item["heads"]]
                     step = f'<code class="step">{html.escape(item["lean"].splitlines()[0])}</code>' if item["lean"] else ""
                     out.append(f'<li style="margin-left:{item["depth"] * 1.4}rem">{step}{_h(item["text"])}</li>')
@@ -533,9 +626,9 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
                 continue
             for together in _paragraphs(part["items"]):
                 item = together[0]
-                out += [f'<p class="{_html_class(head)}">{_html_head(head)}</p>' for head in item["heads"]]
+                out += [f'<p class="{_html_class(head)}">{_html_head(head, True)}</p>' for head in item["heads"]]
                 if not item["exact"]:
-                    out.append("<p>" + " ".join(_h(each["text"]) for each in together) + "</p>")
+                    out.append(('<p class="byrules">' if item["said"] else "<p>") + " ".join(_hm(each["text"]) for each in together) + "</p>")
                     continue
                 step = f"<code>{html.escape(item['lean'].splitlines()[0])}</code> " if item["lean"] else ""
                 out.append(f'<div class="record nomath"><b>Lean\'s record</b>{step}{_h(item["text"])}</div>')
@@ -550,9 +643,11 @@ def to_html(data: dict, katex_base: str = KATEX_CDN, open_source: bool = False) 
         out.append(f'<p class="size nomath">{data["left_out"]} more proof(s) in this file have no '
                    f'{html.escape(data["reader_name"])} reading yet and are not included.</p>')
     out += [f'<script defer src="{katex_base}/katex.min.js"></script>',
+            f"<script>{_FIT}</script>",
             f'<script defer src="{katex_base}/contrib/auto-render.min.js" onload="renderMathInElement(document.body, '
             "{delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, "
-            "ignoredClasses: ['nomath']}); document.title += ' '\"></script>",
+            r"macros: {'\\lcm': '\\operatorname{lcm}', '\\fint': '{-}\\mkern-17mu\\int', '\\C': '\\mathbb{C}', '\\Q': '\\mathbb{Q}'}, "
+            "ignoredClasses: ['nomath']}); fit(); document.fonts.ready.then(fit); document.title += ' '\"></script>",
             "</body>", "</html>"]
     return "\n".join(out) + "\n"
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from prooflens import export, firstrun
+from prooflens.explain import LATEX_COMMANDS
 from prooflens.model import build_document
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,6 +98,28 @@ def test_markdown_latex_and_web_page_keep_formulas_code_and_lean_s_record_apart(
         assert written.suffix == "." + kind and written.stat().st_size > 500
     listed = export.to_markdown(export.collect(doc, None, "exact"))
     assert "- `rcases le_or_gt 0 x with h | h` Splits this into 2 goals" in listed
+
+
+def test_a_step_that_fixed_rules_put_into_words_is_set_in_and_has_no_lean_in_it():
+    doc = load()
+    thm, saved = readings(doc)
+    part = saved["theorems"][thm.id]["subproofs"][thm.root.id]["mathematician"]
+    part[1]["said"] = "This leaves 2 parts, each to be proved separately. (1) Known: $0 \\le x$."
+    data = export.collect(doc, saved, "mathematician")
+    first, second = data["proofs"][0]["parts"][0]["items"][:2]
+    assert (second["text"], second["lean"], second["exact"], second["said"]) == (part[1]["said"], "", False, True)
+    assert not first["said"]
+    # A paragraph of its own: the sentence before it was written by a model, this one was not.
+    assert [len(p) for p in export._paragraphs(data["proofs"][0]["parts"][0]["items"][:2])] == [1, 1]
+    assert "the step is put into words by fixed rules as well, from Lean's record, and set in from the margin" in data["made"]
+    assert "\n> This leaves 2 parts, each to be proved separately. (1) Known: $0 \\le x$.\n" in export.to_markdown(data)
+    assert "\\begin{byrules}This leaves 2 parts, each to be proved separately. (1) Known: $0 \\le x$.\\end{byrules}" in export.to_latex(data)
+    assert "\\newenvironment{byrules}" in export.to_latex(data)
+    assert '<p class="byrules">This leaves 2 parts, each to be proved separately.' in export.to_html(data)
+    # A learner of Lean is shown Lean's line, and told so.
+    saved["theorems"][thm.id]["subproofs"] = {i: {**sub, "lean_learner": [dict(item) for item in sub["mathematician"]]}
+                                              for i, sub in saved["theorems"][thm.id]["subproofs"].items()}
+    assert "the line of the Exact reading is shown and marked as Lean's record" in export.collect(doc, saved, "lean_learner")["made"]
 
 
 @pytest.mark.skipif(export.find_browser() is None, reason="no Edge or Chrome to print with")
@@ -208,8 +231,15 @@ def test_the_measured_error_rate_is_stated_for_the_reading_and_the_model_that_wr
     made = export.collect(doc, saved, "mathematician")["made"]
     wrong, of = WRONG["mathematician"]
     assert f"one sentence in {round(of / wrong)} that the model wrote about the steps for this reading was wrong ({wrong} of {of})" in made
-    assert "What is given and what is to be proved is put into words by fixed rules" in made
+    assert ("What is given and what is to be proved is put into words by fixed rules, from Lean's record, and so are the steps that bring in something "
+            "new, make an assumption or split the proof, and the titles of the parts. What is said of the other steps was written by an AI model") in made
+    # A learner of Lean reads the model's sentences for those steps too.
+    learner = json.loads(json.dumps(saved).replace('"mathematician"', '"lean_learner"'))
+    assert "and so are the titles of the parts. What is said of the steps was written by an AI model" in export.collect(doc, learner, "lean_learner")["made"]
     assert "AI models" in made
+    # A title that is cut down says so with "[…]", and then the page says what that is.
+    next(iter(next(iter(e for e in saved["theorems"].values() if e.get("subproofs")))["subproofs"].values()))["title"] = r"Proof that $a = [\ldots]$"
+    assert "the titles of the parts, where […] stands for what a title leaves out. What is said" in export.collect(doc, saved, "mathematician")["made"]
     # Another model's sentences were not part of that check, and the Exact reading has none.
     assert "has not been measured" in caution("undergraduate", "claude-opus-5-5 (Claude API)")
     assert caution("exact", "gemma4:12b (local, via Ollama)") == ""
@@ -230,3 +260,52 @@ def test_what_fixed_rules_say_of_the_goal_stands_in_a_paragraph_of_its_own():
         in export.to_markdown(data)
     assert "\n\nAssume $p \\land q$. Both halves hold." in export.to_latex(data)
     assert ".</p>" in export.to_html(data).split("What is given")[1].split("Assume")[0]
+
+
+def test_the_signs_of_mathlib_s_notation_have_commands_in_latex():
+    """Until 1.7.0 `X ⟶ Y`, `C ⥤ D`, `sᶜ` and 𝟙 came out of the LaTeX export as the numbers of their signs."""
+    code = "(f ≫ g : X ⟶ Z) (F : Cᵒᵖ ⥤ D) 𝟙 X ⇑φ ⨆ i, sᶜ G ⧸ H ⟪x, y⟫ 𝔭 𝒜 𝓘 ₗ[R] ℍ n‼ ⁅a, b⁆"
+    tex = export._tex_code(code)
+    assert "mathrm{U" not in tex and all(ord(ch) < 128 for ch in tex), tex
+    for said in (r"\longrightarrow", r"C\ensuremath{^{o}}\ensuremath{^{p}}", r"\ensuremath{\mathbf{1}}", r"\bigsqcup", r"s\ensuremath{^{c}}",
+                 r"\big/", r"\langle\!\langle", r"\mathfrak{p}", r"\mathcal{A}", r"\mathcal{I}", r"\ensuremath{_{l}}", r"\mathbb{H}"):
+        assert said in tex, (said, tex)
+    assert export._tex_char("\U0001F419") == r"\ensuremath{\langle\mathrm{U1F419}\rangle}", "a sign without a command is shown, never dropped"
+
+
+def test_a_diagram_drawn_in_a_comment_is_drawn_and_not_numbered():
+    for write in (export._tex_text, export._tex_code):
+        tex = write("X ───> Y │ └──")
+        assert "U+" not in tex and r"\mathrm{U" not in tex and tex.count("-{}") == 5
+        assert "--" not in tex  # which LaTeX would join into one longer dash
+
+
+def test_a_raised_sign_in_a_formula_is_raised_once():
+    """TeX stops at a second superscript of the same letter ("double superscript")."""
+    assert export._tex_math("x⁻¹") == "x^{- 1}" and export._tex_math("x²") == "x^{2} "
+
+
+def test_what_only_the_page_s_renderer_knows_is_put_in_plain_latex():
+    """KaTeX shows \\mathbb{k}, \\mathbb{1}, \\R, \\lt and \\bm. The fonts of amssymb have other signs where k and 1 would be,
+    and a document with \\R or \\lt in it does not compile."""
+    assert export._tex_math(r"x \in \mathbb{k}") == r"x \in \Bbbk"
+    assert export._tex_math(r"\mathbb{1}_A \lt \R, \bm{x} \gt 0") == r"\mathbf{1}_A < \mathbb{R}, \boldsymbol{x} > 0"
+    assert export._tex_math(r"\Rightarrow \Re z \in \mathbb{R}") == r"\Rightarrow \Re z \in \mathbb{R}", "longer names stay"
+    assert export._tex_math(r"\fint_{s} f \, d\mu") == r"{-}\mkern-17mu\int_{s} f \, d\mu"
+    assert set(export._KATEX_ONLY) <= LATEX_COMMANDS
+    page = (Path(export.__file__).parent / "viewer.html").read_text(encoding="utf-8")
+    assert all(r"'\\fint': '{-}\\mkern-17mu\\int'" in text for text in (page, Path(export.__file__).read_text(encoding="utf-8")))  # KaTeX has none
+    # After a line end LaTeX can take "[" for the room to leave there; a line of cases that begins with one is shown as it is.
+    cases = r"\begin{cases} a & \text{if } p \\ [\ldots] & \text{otherwise} \end{cases}"
+    assert export._tex_math(cases) == cases.replace(r"\\ [", r"\\ {}[")
+
+
+def test_no_two_signs_look_the_same_by_accident():
+    """Signs that share a command are twins that look alike in Lean too."""
+    shared = {}
+    for sign, said in export._SYMBOLS.items():
+        shared.setdefault(said, []).append(sign)
+    assert {frozenset(signs) for signs in shared.values() if len(signs) > 1} == set(map(frozenset, SHARED))
+
+
+SHARED = ["·⬝⋅", "•∙", "✝†", "∆Δ", "⋆✶", "◁◃", "○◯"]

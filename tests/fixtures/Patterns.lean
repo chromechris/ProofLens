@@ -142,3 +142,83 @@ theorem case_rename (p q : Prop) : p ∨ q → (p → q) → q := by
   rcases hpq with _ | _
   case inl h => exact hp h
   case inr h => exact h
+
+/-- A block of tactics written inside one of several rules of a rewrite. -/
+theorem rw_block_in_a_rule (a b c : ℕ) (h : a = b) (hc : 0 < c) : a * c / c = b := by
+  rw [Nat.mul_div_cancel a (by omega), h]
+
+/-- The same in the only rule. -/
+theorem rw_block_in_the_only_rule (a b c : ℕ) (h : a = b) (hc : 0 < c) : a * c / c = b := by
+  rw [Nat.mul_div_cancel a (by omega)]
+  exact h
+
+/-- And in the other tactics that rewrite. -/
+theorem rwa_block_in_a_rule (a b c : ℕ) (h : a * c / c = b) (hc : 0 < c) : a = b := by
+  rwa [Nat.mul_div_cancel a (by omega)] at h
+
+theorem nth_rw_block_in_a_rule (a b c : ℕ) (h : a = b) (hc : 0 < c) : a * c / c = b := by
+  nth_rw 1 [Nat.mul_div_cancel a (by omega)]
+  exact h
+
+theorem simp_rw_block_in_a_rule (a b c : ℕ) (h : a = b) (hc : 0 < c) : a * c / c = b := by
+  simp_rw [Nat.mul_div_cancel a (by omega : 0 < c)]
+  exact h
+
+theorem grw_block_in_a_rule (a b c : ℕ) (h : 0 < c → a ≤ b) (hc : 0 < c) : a + 1 ≤ b + 1 := by
+  grw [h (by omega)]
+
+/-- What a rule of `grw` asks for is left as a goal of its own. -/
+theorem grw_condition (a b c : ℕ) (h : 0 < c → a ≤ b) (hc : 0 < c) : a + 1 ≤ b + 1 := by
+  grw [h]
+  exact hc
+
+/-- A rewrite in a part of a known fact. -/
+theorem conv_at_example (a b c : ℕ) (h : a * c / c = b) (hc : 0 < c) : b = a := by
+  conv_lhs at h => rw [Nat.mul_div_cancel a (by omega)]
+  exact h.symm
+
+/-- A step that leaves a place open, which a step on another goal fills. -/
+theorem open_place (a b c : ℕ) (h1 : a ≤ b) (h2 : b ≤ c) : a ≤ c := by
+  apply le_trans
+  swap
+  · exact h2
+  · have h3 := h1
+    exact h3
+
+theorem open_place_in_a_row (a b c : ℕ) (h1 : a ≤ b) (h2 : b ≤ c) : a ≤ c := by
+  apply le_trans
+  rotate_left
+  exact h2
+  have h3 := h1
+  exact h3
+
+/-- A condition with variables and facts of its own. -/
+theorem condition_with_variables (n : ℕ) (f g : ℕ → ℕ) (h : ∀ i < n, f i = g i) :
+    ∑ i ∈ Finset.range n, f i = ∑ i ∈ Finset.range n, g i := by
+  rw [Finset.sum_congr rfl fun i hi ↦ ?_]
+  exact h i (Finset.mem_range.mp hi)
+
+/-- A rewrite whose rule still has to be given a number. -/
+theorem still_to_be_given (s : Finset ℕ) (f : ℕ → ℕ) (h : ∀ x ∈ s, f x = 2) : ∑ x ∈ s, f x = s.card * 2 := by
+  rw [Finset.sum_const_nat]
+  exact h
+
+/-- Patterns after `intro` and `with` are names, not steps. -/
+theorem intro_pattern (p : ℕ → Prop) : ∀ k : ℕ, (∃ u, p u ∧ k < u) → ∃ v, k < v := by
+  intro k ⟨u, hu, hk⟩
+  exact ⟨u, hk⟩
+
+theorem eventually_pattern (f : ℕ → ℕ) (h : ∀ᶠ x in Filter.atTop, 0 < f x) : ∀ᶠ x in Filter.atTop, f x ≠ 0 := by
+  filter_upwards [h] with x (hx : 0 < f x)
+  exact hx.ne'
+
+/-- A tactic run on many goals: what it leaves is written out for the first four. -/
+theorem many_runs (p : ℕ → ℕ → Prop) (h : ∀ i x, p i x) :
+    (∀ x, p 0 x) ∧ (∀ x, p 1 x) ∧ (∀ x, p 2 x) ∧ (∀ x, p 3 x) ∧ (∀ x, p 4 x) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  all_goals intro x
+  · exact h 0 x
+  · exact h 1 x
+  · exact h 2 x
+  · exact h 3 x
+  · exact h 4 x

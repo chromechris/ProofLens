@@ -183,11 +183,30 @@ def _workspace_env(workspace: Path, lake: str, env: dict, should_stop=None) -> t
 # Which environment does a file need?
 # ---------------------------------------------------------------------------
 
-_IMPORT_RE = re.compile(r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([\w.«»']+)", re.M)
+# What may stand before the last import of a file: blanks, comments (`/-! ... -/` is none), `module`, `import ...`.
+_TOP_RE = re.compile(r"[\s\ufeff]+|--[^\n]*|/-(?![-!])|(module\b|prelude\b|"
+                     r"(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?(?:«[^»\n]*»|[\w.'])+)")
+
+
+def _top_of(source: str) -> list[str]:
+    """`module` and the imports at the top of a file. Further down, "import cycle" is text of a comment."""
+    found, at = [], 0
+    while m := _TOP_RE.match(source, at):
+        at = m.end()
+        if m[1]:
+            found.append(" ".join(m[1].split()))
+        depth = int(m[0] == "/-")  # comments may stand inside each other
+        while depth and (mark := re.compile("/-|-/").search(source, at)):
+            depth += 1 if mark[0] == "/-" else -1
+            at = mark.end()
+        if depth:
+            break
+    return found
 
 
 def imports_of(source: str) -> list[str]:
-    return _IMPORT_RE.findall(source)
+    return [said.split(" ", 1)[1].removeprefix("all ") for said in (re.sub(r"^(?:(?:public|private|meta) )+", "", s) for s in _top_of(source))
+            if said.startswith("import ")]
 
 
 def find_project(lean_file: Path) -> Path | None:
@@ -567,8 +586,7 @@ def header_of(lean_file: Path) -> str:
     """The imports of a file, on one line, for a Lean to load ahead. Lean compares them with the
     file's own before it uses what it loaded, so nothing depends on this being right."""
     source = lean_file.read_text(encoding="utf-8", errors="replace")
-    kind = "module " if re.search(r"^\s*module\s*$", source, re.M) else ""  # it sees less of what it imports
-    return kind + " ".join(" ".join(m.group(0).split()) for m in _IMPORT_RE.finditer(source))
+    return " ".join(said for said in _top_of(source) if said != "prelude")  # after `module` it sees less of what it imports
 
 
 def _ahead_key(header: str, env: LeanEnv, exe: Path, state: str, library: str) -> tuple:

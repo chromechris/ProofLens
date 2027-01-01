@@ -28,7 +28,8 @@ def _document(source: str, proof: str, tactics: list[tuple], command: dict | Non
     `used`: the constants Lean saw in the last step."""
     trace = {"file": "T.lean", "lean": "4", "messages": [], "decls": [], "consts": {}, "tactics": [
         {"id": i, "cmd": 0, "parent": parent, "kind": kind, "pos": _span(source, text),
-         "goalsBefore": list(before), "goalsAfter": list(after), "used": []}
+         "goalsBefore": list(before), "goalsAfter": list(after), "used": [],
+         "synthetic": kind in ("Lean.calcFirstStep", "Lean.calcStep")}  # the links of a chain, which have no goals of their own
         for i, (parent, kind, text, before, after) in enumerate(tactics)
     ], "commands": [{"index": 0, "kind": "Lean.Parser.Command.theorem", "name": "t",
                      "pos": _span(source, source.rstrip()), "body": _span(source, proof),
@@ -38,7 +39,8 @@ def _document(source: str, proof: str, tactics: list[tuple], command: dict | Non
 
 
 def induction_doc(on: str = "h"):
-    """`induction h with ...` on the known fact `h : n < m`, or with on="n" on the variable."""
+    """`induction h with ...` on the known fact `h : n < m`, or with on="n" on the variable, or by a
+    rule of its own with on="h using Nat.lt_induction"."""
     source = (f"theorem t (n m : Nat) (h : n < m) : n ! < m ! := by\n"
               f"  induction {on} with\n  | refl => simp\n  | step hk ih => omega\n")
     proof = source[source.index("by\n"):].rstrip()
@@ -54,6 +56,18 @@ def induction_doc(on: str = "h"):
         (1, "Lean.Parser.Tactic.simp", "simp", [refl], []),
         (1, "Lean.Parser.Tactic.omega", "omega", [step], []),
     ])
+
+
+def runs_doc(does: str):
+    """`rw [h]` run several times: "x" on a goal of its own, and "-" without any change, as `repeat` ends."""
+    source = "theorem t (h : a = b) : p := by\n  repeat rw [h]\n"
+    proof = source[source.index("by\n"):].rstrip()
+    h = ("h", "a = b", True)
+    start, runs = goal("g0", "p", h), []
+    for i, what in enumerate(does):
+        before = goal(f"g{i}.0", f"q {i} a", h)
+        runs.append((0, "Lean.Parser.Tactic.rwSeq", "rw [h]", [before], [goal(f"g{i}.1", f"q {i} b", h) if what == "x" else before]))
+    return _document(source, proof, [(None, "Lean.Parser.Term.byTactic", proof, [start], []), *runs])
 
 
 def limit_doc():
@@ -212,4 +226,21 @@ def primed_dagger_doc():
     return _document(source, proof, [
         (None, "Lean.Parser.Term.byTactic", proof, [start], []),
         (0, "Lean.Parser.Tactic.simp", "simp", [start], []),
+    ])
+
+
+def denied_iff_doc():
+    """`¬p ↔ ¬q` by `Iff.not`: one direction stays open, the other is proved inside the step. What is assumed in the one is what
+    the other one ends in."""
+    source = ("theorem t (p q : Prop) (hq : p → q) (hp : q → p) : ¬p ↔ ¬q := by\n"
+              "  refine Iff.not ⟨fun h ↦ ?_, fun h ↦ by exact hp h⟩\n  exact hq h\n")
+    context = [("p", "Prop", False), ("q", "Prop", False), ("hq", "p → q", True), ("hp", "q → p", True)]
+    start, there = goal("g0", "¬p ↔ ¬q", *context), goal("g1", "q", *context, ("h", "p", True), tag="refine_1")
+    back = goal("g2", "p", *context, ("h", "q", True))
+    return _document(source, source[source.index("by\n"):].rstrip(), [
+        (None, "Lean.Parser.Term.byTactic", source[source.index("by\n"):].rstrip(), [start], []),
+        (0, "Lean.Parser.Tactic.refine", "refine Iff.not ⟨fun h ↦ ?_, fun h ↦ by exact hp h⟩", [start], [there]),
+        (1, "Lean.Parser.Term.byTactic", "by exact hp h", [back], []),
+        (2, "Lean.Parser.Tactic.exact", "exact hp h", [back], []),
+        (0, "Lean.Parser.Tactic.exact", "exact hq h", [there], []),
     ])

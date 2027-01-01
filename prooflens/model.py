@@ -27,8 +27,10 @@ WRAPPER_KINDS = {
     # The body of a `conv` block, which Lean records once per layer of its syntax.
     "Lean.Parser.Tactic.Conv.convSeq", "Lean.Parser.Tactic.Conv.convSeq1Indented",
     "Lean.Parser.Tactic.Conv.convSeqBracketed",
-    # Names inside a tactic, such as the `y` of `intro x y`. Not steps.
+    # Names and patterns inside a tactic, such as the `y` of `intro x y`, and the `⟨u, hu⟩` or the
+    # `(hx : 0 < x)` of `intro k ⟨u, hu⟩` and `filter_upwards [h] with x (hx : 0 < x)`. Not steps.
     "ident", "Lean.binderIdent", "Lean.Parser.Term.hole", "Lean.Parser.Term.syntheticHole",
+    "Lean.Parser.Term.anonymousCtor", "Lean.Parser.Term.typeAscription", "Lean.Parser.Term.tuple", "Lean.Parser.Term.paren",
 }
 
 # Tactics that search for a proof themselves. Lean records that they succeeded and
@@ -43,13 +45,16 @@ AUTOMATION = {
     "exact_mod_cast", "assumption_mod_cast", "apply_mod_cast", "cancel_denoms", "simp_rw",
 }
 # Tactics that rewrite with lemmas and leave a lemma's hypotheses as goals of their own.
-REWRITERS = {"rw", "rwa", "rewrite", "nth_rewrite", "nth_rw", "erw"}
+REWRITERS = {"rw", "rwa", "rewrite", "nth_rewrite", "nth_rw", "erw", "grw", "grewrite", "nth_grw", "nth_grewrite"}
 MAX_UNNAMED_LEMMAS = 4
+MAX_CLAIMS_SHOWN = 3  # of goals that a step takes up or leaves together
 MAX_RUNS_SHOWN = 4  # of a tactic Lean ran on many goals in turn
 
 # Our own kind for a sub-step Lean records without a kind: one rule of `rw [...]`,
 # or the `]` where `rw` closes the goal by reflexivity.
 PART_KIND = "ProofLens.part"
+# The kinds of the tactics that rewrite with a list of rules: `rwSeq`, `rwa`, `grwSeq`, `tacticSimp_rw___`, `convRw__`, ...
+_REWRITE_KIND_RE = re.compile(r"(?:rw|rewrite)(?:Seq|a|aAt|_mod_cast)?_*$", re.I)
 
 # Declaration kinds whose body is a proof worth explaining.
 PROOF_DECL_KINDS = {
@@ -82,6 +87,7 @@ NOISE_PREFIXES = (
 
 _INSTANCE_NAME_RE = re.compile(r"^(inst([A-Z_]|$)|to[A-Z])")
 _NAME_RE = re.compile(r"[A-Za-z_][\w.'!?]*")
+_ANY_NAME_RE = re.compile(r"[^\W\d][\w.'!?]*")  # `ε` too
 
 
 def _is_noise(const: str) -> bool:
@@ -151,6 +157,7 @@ class Node:
     # For every formula of this proof (as Lean prints it): the operations in it that look
     # like ordinary arithmetic and are not. One table, shared by the nodes of a proof.
     traps: dict = field(default_factory=dict)
+    names: frozenset = frozenset()  # what is called something in this proof, for a note that needs a name of its own
 
     @property
     def is_wrapper(self) -> bool:
@@ -213,9 +220,13 @@ class Node:
                 tag = f" (case {gone[0]['tag']})" if gone and gone[0].get("tag") else ""
                 what = self._describe(gone, new, in_list=True) if gone else "closes no goal and creates none"
                 said.append(f"run {i}{tag}: {what}")
-            rest = len(self.runs) - len(said)
-            if rest:
-                said.append(f"the other {rest} runs are not listed here")
+            rest = self.runs[MAX_RUNS_SHOWN:]
+            if rest:  # `repeat` ends on a run that changes nothing
+                idle = sum({g["id"] for g in before} == {g["id"] for g in after} for before, after in rest)
+                others = "the other run" if len(rest) == 1 else f"the other {len(rest)} runs"
+                said.append(f"{others} {'changes' if len(rest) == 1 else 'change'} nothing" if idle == len(rest) else
+                            others + (f", {idle} of which {'changes' if idle == 1 else 'change'} nothing," if idle else "")
+                            + f" {'is' if len(rest) == 1 else 'are'} not listed here")
             return f"is run {len(self.runs)} times, on different goals: " + "; ".join(said)
         if len(self.runs) > 1 and len(acted) == 1 and all(
                 any(g["id"] in {a["id"] for a in after} for g in later_before)
@@ -241,13 +252,26 @@ class Node:
             # A rewrite with a lemma that has hypotheses leaves them as goals of their own.
             # Such a goal is a condition for the rewrite, not what the claim was turned into.
             main = [g for g in produced if g not in side]
-            left = (f"{'a side condition' if len(side) == 1 else f'{len(side)} side conditions'} of the "
-                    f"rewrite {'remains' if len(side) == 1 else 'remain'} to be proved: {_claims(side)}")
+            left = _side_conditions(side, acted[0])
             if not main:
                 return f"finishes the proof of `{_one_line(acted[0]['target'])}`, except that {left}"
             if len(main) == 1:
                 return _delta(acted[0], main[0], backward_note=True) + "; " + left
         return self._describe(acted, produced)
+
+    def tells(self) -> list[dict]:
+        """The goals this step leaves that `effect` states in full: not one that it only counts ("and 2
+        more"), and not one of several goals taken up together where a variable or a fact is new in it."""
+        def stated(acted: list[dict], produced: list[dict]) -> list[dict]:
+            return produced if len(acted) == 1 else [
+                g for g in produced[:MAX_CLAIMS_SHOWN] if any(not _compare(a["hyps"], g["hyps"])[0] for a in acted)]
+
+        acted, produced, _ = self.focus()
+        if len(acted) < 2 or len(self.runs) < 2:
+            return stated(acted, produced)
+        return [g for before, after in self.runs[:MAX_RUNS_SHOWN]
+                for g in stated([b for b in before if b["id"] not in {a["id"] for a in after}],
+                                [a for a in after if a["id"] not in {b["id"] for b in before}])]
 
     def own_text(self) -> str:
         """The author's text for this step without the tactic steps nested in it, which
@@ -277,10 +301,9 @@ class Node:
                     starts[g["id"]] = g
         return starts
 
-    def inner_goal_note(self) -> str:
-        """For a step with tactic steps written inside its own text: what those prove, where
-        that is one goal other than the step's own. In `have : t < 3 := Nat.mod_lt _ (by decide)`
-        the `decide` proves `0 < 3`, which the step needs, and not `t < 3`, which it adds."""
+    def _inner_goal(self) -> dict | None:
+        """For a step with tactic steps written inside its own text: the goal those prove, where
+        that is one goal other than the step's own."""
         own = {g["id"] for g in self.goals_before}
         made = {g["id"] for k in self.children if not k.no_change and k.goals_before for g in k.focus()[1]}
         starts = {}
@@ -297,9 +320,14 @@ class Node:
             for g in first:
                 if g["id"] not in own and g["id"] not in made:
                     starts[g["id"]] = g
-        if len(starts) != 1 or self.no_change or not self.goals_before:
+        return None if len(starts) != 1 or self.no_change or not self.goals_before else next(iter(starts.values()))
+
+    def inner_goal_note(self) -> str:
+        """What the tactic steps written inside a step prove. In `have : t < 3 := Nat.mod_lt _ (by decide)`
+        the `decide` proves `0 < 3`, which the step needs, and not `t < 3`, which it adds."""
+        inner = self._inner_goal()
+        if inner is None:
             return ""
-        (inner,) = starts.values()
         if _first_word(self.head) == "match":
             # `match k with | k + 1 => ...`: the one arm proves the claim in the form its
             # pattern gives it, and the names in that form are the pattern's own.
@@ -310,12 +338,16 @@ class Node:
                  if h.get("isProp")} if acted else set()
         claim = _one_line(inner["target"])
         if _in_conv(inner):
-            return "rewrite a part of the claim: what they work on is an expression in focus, not a claim"
+            at = re.match(r"conv(?:_lhs|_rhs)?\s+at\s+([^\s]+)", self.head)  # `conv_rhs at h => ...`
+            return (f"rewrite a part of {f'the known fact `{_shown(at[1])}`' if at else 'the claim'}: "
+                    "what they work on is an expression in focus, not a claim")
         if claim in added and acted and len(produced) == 1 and _iff_direction(acted[0], produced[0]):
             # `refine ⟨fun h ↦ ?_, fun h ↦ by grind⟩`: the fact added is the assumption of the
             # direction left open, and happens to be what the other direction concludes.
             return "prove the other direction"
-        if claim in added:
+        if claim in added and not _compare(acted[0]["hyps"], inner["hyps"])[0]:
+            # (Where they assume something of their own, as in `refine Iff.not ⟨fun h ↦ ?_, fun h ↦ by simp [h]⟩`,
+            # they prove another direction that happens to end in the words of what is assumed in this one.)
             return "prove that fact"
         if acted and not produced and claim == _one_line(acted[0]["target"]):
             return ""  # the step's own claim again (`next ih _ _ =>` only renames what is known)
@@ -327,17 +359,60 @@ class Node:
             return f"prove the earlier claim `{claim}` from the new one, which is why the new one is enough"
         return f"prove only `{claim}`, which the step needs on the way"
 
-    def side_proof_note(self) -> str:
-        """For a link of a calc chain justified by a term with tactic steps inside it: what
-        those steps prove, which is not the link."""
+    def proves(self) -> tuple[str, str]:
+        """What this part establishes, for its title. ("claim", a statement) or ("object", its type), where the goal asks for one;
+        for steps that prove something else ("enough", ""): why a new claim is enough, ("other", ""): the other direction of an
+        equivalence, ("rewrite", what they rewrite), ("several", what they do with several goals), ("step", ""): several things that
+        one step needed; and ("", "") for all else."""
+        goal = self.opening_goal()
+        if goal is None and (self.no_change or not self.goals_before):
+            goal = self.link_goal() or self._side_goal()
+            if goal is None:
+                return ("step" if self.synthetic and self.children else ""), ""
+        if goal:
+            if _in_conv(goal):
+                return "rewrite", "an expression"
+            return "claim" if goal.get("isProp") is not False else "object", _one_line(goal["target"])
+        own, produced, _ = self.focus()
+        if len(own) > 1:  # as `effect` tells it
+            return "several", (f"The same steps, run {len(self.runs)} times on different goals" if len(self.runs) > 1 else
+                               f"Steps that {'take up' if produced else 'finish'} {len(own)} goals at once")
+        if not own:
+            return "", ""
+        inner = self.inner_goal_note()
+        if inner.startswith("prove the earlier claim"):
+            return "enough", ""
+        if inner.startswith("prove the other direction"):
+            return "other", ""
+        if m := re.match(r"rewrite a part of the (claim|known fact)", inner):
+            return "rewrite", "a part of the claim" if m[1] == "claim" else "a part of a known fact"
+        if len(produced) == 1 and _one_line(own[0]["target"]) == _one_line(produced[0]["target"]):
+            new, gone, _ = _compare(own[0]["hyps"], produced[0]["hyps"])
+            # `have h : P := ...`: here P is proved, whatever the steps inside show of it. (Not so where a step only
+            # gives a known fact another form: the steps inside `rw [show a = b by simp] at h` prove what it is rewritten with.)
+            if len(new) == 1 and new[0].get("isProp") and (
+                    _first_word(self.head) in _DERIVING or new[0]["name"] not in {h["name"] for h in gone}):
+                return "claim", _one_line(new[0]["type"])
+        if goal := self._inner_goal():  # what the step needs on the way
+            return "claim" if goal.get("isProp") is not False else "object", _one_line(goal["target"])
+        return "step", ""
+
+    def _side_goal(self) -> dict | None:
+        """For a link of a calc chain justified by a term with tactic steps inside it: the goal
+        those prove, where it is one. It is not the link, but something the link needs."""
+        if not self.synthetic:
+            return None
         made = {g["id"] for k in self.children if not k.no_change and k.goals_before for g in k.focus()[1]}
         starts = {}
         for k in self.children:
             for g in (k.focus()[0] if k.goals_before and not k.no_change else [])[:1]:
                 if g["id"] not in made:
                     starts[g["id"]] = g
-        if len(starts) == 1:
-            (inner,) = starts.values()
+        return next(iter(starts.values())) if len(starts) == 1 else None
+
+    def side_proof_note(self) -> str:
+        """What the steps inside a link of a calc chain prove, where that is not the link."""
+        if inner := self._side_goal():
             return (f"the steps written inside it prove only `{_one_line(inner['target'])}`, which the "
                     "link needs on the way, and not the link itself")
         return "the steps written inside it prove only what the link needs on the way, and not the link itself"
@@ -445,8 +520,7 @@ class Node:
             return None
         first, last = self.children[0], self.children[-1]
         at = self.text.find(first.text)
-        if at < 0 or not re.search(r":=\s*(by\s*)?$", self.text[:at]) \
-                or not self.text.rstrip().endswith(last.text.rstrip()):
+        if at < 0 or not _NOTHING_BUT_STEPS.search(self.text[:at]) or not self.text.rstrip().endswith(last.text.rstrip()):
             return None
         acted = [] if first.no_change or not first.goals_before else first.focus()[0]
         return acted[0] if len(acted) == 1 else None
@@ -478,7 +552,7 @@ class Node:
 
         def say(text: str) -> None:
             items.append({"lean": "", "steps": [self.id], "depth": 0,
-                          "text": text + _notes(text, self.traps, noted)})
+                          "text": text + _notes(text, self.traps, noted, self.names)})
 
         opening = self.opening_goal()
         own, produced = ([], []) if self.no_change or not self.goals_before else self.focus()[:2]
@@ -486,7 +560,7 @@ class Node:
             # The steps inside prove this node's own goal: a tactic proof, a case, a calc.
             # `base` is the goal the whole proof opened with, stated above this part.
             fact = self.induction_fact()
-            note = _induction_note(fact) if fact else ""
+            note = _induction_note(fact, self.text) if fact else ""
             # `exact ⟨_, d.adj, by ext <;> rfl⟩` as a part of its own: the step closes the
             # goal stated here, and the steps written inside it prove one piece of it.
             piece = self.inner_goal_note() if self.kind == "step" else ""
@@ -515,7 +589,7 @@ class Node:
             # one (`suffices P by ...`), say so here too: set out apart, they read like more
             # steps towards the goal.
             inner = self.inner_goal_note()
-            if inner.startswith("rewrite a part of the claim"):
+            if inner.startswith("rewrite a part of "):
                 say(f"This step as a whole {self.effect()}. Below are the steps written inside it. "
                     f"They {inner}.")
             else:
@@ -525,13 +599,13 @@ class Node:
         elif own:
             say(f"This block {self.effect()}.")  # e.g. a bullet after `<;>`, run on each goal
         # Otherwise (a link of a calc chain) the goal of the steps is stated when they start.
-        self._exact_steps(items, 0, opening, {opening["id"]} if opening else set(), base, noted)
+        self._exact_steps(items, 0, opening, {opening["id"]: _one_line(opening["target"])} if opening else {}, base, noted)
         return items
 
-    def _exact_steps(self, items: list[dict], depth: int, outer: dict | None, told: set[str],
+    def _exact_steps(self, items: list[dict], depth: int, outer: dict | None, told: dict[str, str],
                      base: dict | None, noted: set[str]) -> None:
         """`outer` is the goal this block started from, if the reading has stated one;
-        `told` holds the goals it has stated, so that it says so when a step turns to another.
+        `told` holds the goals it has stated, each with its claim, so that it says so when a step turns to another.
         `base` is the goal the whole proof opened with, when this is a part of that proof."""
         expected = outer["id"] if outer else None  # the goal the next step is expected to continue
         for c in self.children:
@@ -569,9 +643,13 @@ class Node:
                 body = c.effect() or "Lean records no goals for this step"
                 fact = c.induction_fact()
                 if fact:
-                    body += "; " + _induction_note(fact)
+                    body += "; " + _induction_note(fact, c.text)
                 prefix = ""
-                if goal and goal["id"] != expected and not c.no_change:
+                claim = _one_line(goal["target"]) if goal else ""
+                # `trans f ?a` leaves `x = f ?a` to be proved, and a step on another goal then settles
+                # what `?a` is. From there on the claim reads otherwise, with no step that changed it.
+                filled = goal is not None and told.get(goal["id"], claim) != claim
+                if goal and not c.no_change and (goal["id"] != expected or filled):
                     # The step turns to another goal. If the reading has not stated that goal
                     # (a case of an induction, the side goal of a `have`), state it first,
                     # unless the step's own line will: a nested sub-proof opens with its goal,
@@ -585,12 +663,16 @@ class Node:
                     restates = (c.is_subproof and c.opening_goal() is not None) or (
                         not produced and outer is not None and "New here" not in line
                         and "is now shown as" not in line)
-                    if goal["id"] in told or restates:
+                    if filled and restates:
+                        body += "; what was left open in this claim has been filled in since"
+                    elif filled:
+                        line = _goal_line(goal, goal) + " What was left open in this claim has been filled in since."
+                    if restates or goal["id"] in told and not filled:
                         prefix = _case(goal, ": ")
                     else:
                         items.append({"lean": "", "steps": [c.id], "depth": depth,
-                                      "text": line + _notes(line, self.traps, noted)})
-                    told.add(goal["id"])
+                                      "text": line + _notes(line, self.traps, noted, self.names)})
+                    told[goal["id"]] = claim
             if not c.synthetic:
                 body += c.contraposition_note(body) + c.closing_fact_note()
             if c.own_use:
@@ -641,7 +723,7 @@ class Node:
             nested = bool(c.children) and not c.is_subproof
             # Say that the indented lines are inside this step, not further steps after it.
             said = prefix + body + "."
-            notes = _notes(said, self.traps, noted)  # last, so that "it" still reads as the step
+            notes = _notes(said, self.traps, noted, self.names)  # last, so that "it" still reads as the step
             inside = ""
             if nested:
                 proves = "" if c.synthetic else c.inner_goal_note()
@@ -652,8 +734,9 @@ class Node:
             if nested:
                 c._exact_steps(items, depth + 1, goal or outer, told, base, noted)
             if not c.synthetic and not c.no_change:
-                told.update(g["id"] for g in produced)
-                expected = produced[0]["id"] if len(produced) == 1 else None
+                stated = c.tells()
+                told.update((g["id"], _one_line(g["target"])) for g in stated)
+                expected = produced[0]["id"] if len(produced) == 1 == len(stated) else None
 
     def to_json(self, verified: bool = True, base: dict | None = None, headings=None) -> dict:
         """`headings`: what gives the proof principles of a part of the proof, from `principles.headings`."""
@@ -747,16 +830,16 @@ def _introduced(text: str) -> set[str]:
     known before, the text means the new one."""
     names = set()
     for binders in re.findall(r"(?:\bfun|λ)\s+([^=↦]*)(?:=>|↦)", text):
-        names.update(_NAME_RE.findall(binders))
+        names.update(_ANY_NAME_RE.findall(binders))
     word = _first_word(text)
     if word in _ONLY_INTRODUCE:
-        names.update(_NAME_RE.findall(text))
+        names.update(_ANY_NAME_RE.findall(text))
     elif word in _INTRODUCE_BEFORE_ASSIGN:
-        names.update(_NAME_RE.findall(text.split(":=")[0]))
+        names.update(_ANY_NAME_RE.findall(text.split(":=")[0]))
     elif word in _INTRODUCE_AFTER_WITH:
-        names.update(_NAME_RE.findall(text.partition(" with")[2]))
+        names.update(_ANY_NAME_RE.findall(text.partition(" with")[2]))
         if word == "by_cases":
-            names.update(_NAME_RE.findall(text.split(":")[0]))
+            names.update(_ANY_NAME_RE.findall(text.split(":")[0]))
     return names
 
 
@@ -813,12 +896,19 @@ def named_facts(text: str, goal: dict) -> list[dict]:
     return found
 
 
+# These get a new fact, also where it takes the name of a known one, which others only give another form.
+_DERIVING = {"have", "haveI", "replace", "obtain", "rcases", "apply", "specialize", "suffices"}
+# `:= by` and at most a comment before the first step: the steps are the whole proof of what stands before.
+_NOTHING_BUT_STEPS = re.compile(r":=\s*(?:by\b)?(?:\s|--[^\n]*\n|/-.*?-/)*$", re.S)
 _INDUCTION_RE = re.compile(r"induction'?\s+([A-Za-z_][\w'!?]*)(?=\s|$)")
 
 
-def _induction_note(fact: dict) -> str:
+def _induction_note(fact: dict, step: str) -> str:
+    # `induction h using closure_induction`: its cases are those of the theorem named, not of a definition.
+    rule = re.match(r"induction'?\s+\S+\s+using\s+([^\s,;()\[\]]+)", step)
+    cases = f"by the cases of the rule `{rule[1]}`" if rule else "over the ways Lean's definition lets that fact hold"
     return (f"the induction is over the known fact `{_shown(fact['name'])} : {_one_line(fact['type'])}` "
-            "itself (over the ways Lean's definition lets that fact hold), not over a variable")
+            f"itself ({cases}), not over a variable")
 
 
 # Mathlib writes every limit as `Tendsto f l₁ l₂`. What the two filters say is fixed by
@@ -888,11 +978,20 @@ TRAP_NOTES = {
     "natSqrt": ("`k.sqrt`, here and below, is the natural-number square root of `k`: the largest natural "
                 "number whose square is at most `k`. It is not the real root `√k`."),
     "natPred": "`pred`, here and below, is the predecessor of a natural number: `n - 1`, and `0` for `n = 0`.",
+    # Read off the formula as printed: `?a`, `?m.192`, and not the `?` of `l[i]?` or `head?`.
+    "open": "A name that begins with `?` stands for something left open here; it is filled in later in the proof.",
     # Read off the formula as printed: a divisor that is `0`, `↑0`, or a product starting with it.
     "divZero": ("A division by `0` is written in this part. Lean gives it a value: for natural, "
                 "integer, rational and real numbers `x / 0 = 0`. It is not undefined, as it is on paper."),
+    # Read off the formula as printed.
+    "average": ("`⨍`, here and below, is an average: the integral, divided by the measure of the whole space (or of the "
+                "set named after `in`). It is not the integral itself. Where that measure is 0 or infinite, it is 0."),
 }
+# How the formula shows it. The extractor also finds what Lean leaves out in print (a proof, `⋯`, or an argument it does
+# not mention), and a note on a sign that is nowhere to be seen only puzzles the reader.
+_TRAP_SIGNS = {"natDiv": "/", "intDiv": "/", "otherDiv": "/", "natSub": "-", "natSqrt": "sqrt", "natPred": "pred"}
 _DIVISION_BY_ZERO_RE = re.compile(r"/ ↑?0(?![\d.])|/ \(↑?0 \* ")
+_LEFT_OPEN_RE = re.compile(r"(?<![\w\])}⟩✝'!?.])\?[^\W\d]\w*")
 
 
 def _hidden_kinds(traps) -> list[str]:
@@ -913,6 +1012,16 @@ def _hidden_kinds(traps) -> list[str]:
         what = f"{', '.join(relations[:-1])} and {relations[-1]} are statements" if relations[1:] else f"{relations[0]} is a statement"
         said.append(f"{what} about elements of `{kind}`{also}, not about ordinary numbers.")
     return said
+
+
+def _as_shown(trap: str, text: str) -> str:
+    """A trap of a hidden kind with its relation as a formula quoted in `text` has it, "" where none does: it can stand
+    in a proof that Lean leaves out (`⋯`), and a bound variable can go by another name there (`1 i_1 = 0` for `1 i = 0`)."""
+    before, relation, kind = trap.split("\t")
+    pattern = re.sub(r"[^\W\d][\w'✝]*|\d+|\s+|.", lambda m: r"\s+" if m[0].isspace() else re.escape(m[0])
+                     + (r"(?:_\d+)?" if m[0][0].isalpha() else ""), _one_line(relation))
+    shown = re.search(r"(?<![\w.'])" + pattern + r"(?![\w'])", " ".join(re.findall(r"`([^`]+)`", text)))
+    return "\t".join((before, shown[0], kind)) if shown else ""
 
 
 def _trap_table(root: "Node") -> dict[str, set[str]]:
@@ -941,19 +1050,36 @@ def quoted_traps(text: str, table: dict[str, set[str]]) -> set[str]:
     for code in re.findall(r"`([^`]+)`", text):
         formula = re.sub(r"^[^:()]+ : ", "", code)  # a fact is quoted as `h : formula`
         for kinds in (table.get(code, set()), table.get(formula, set())):
+            kinds = {kind for kind in kinds if _TRAP_SIGNS.get(kind, "") in formula}
             found |= kinds - {"otherDiv"}
             if "otherDiv" in kinds and kinds & {"natDiv", "intDiv"}:
                 found.add("mixedDiv")
         if _DIVISION_BY_ZERO_RE.search(code):
             found.add("divZero")
+        if _LEFT_OPEN_RE.search(formula):
+            found.add("open")
+        if "⨍" in code:
+            found.add("average")
     return found
 
 
-def _notes(text: str, table: dict[str, set[str]], noted: set[str]) -> str:
+def meant_in(code: str, table: dict[str, set[str]]) -> tuple[set[str], list[tuple[str, str]]]:
+    """What one formula does not show by itself: the look-alike arithmetic in it (`natDiv`, ...), and each relation
+    in it that is about another kind of number than it seems (`↑d = 1` in `ZMod p`), with that kind."""
+    text = f"`{code}`"
+    found = quoted_traps(text, table)
+    shown = [_as_shown(trap, text) for trap in sorted(found) if trap.startswith("hidden\t")]
+    return {trap for trap in found if "\t" not in trap}, [tuple(s.split("\t")[1:]) for s in shown if s]
+
+
+def _notes(text: str, table: dict[str, set[str]], noted: set[str], names: frozenset = frozenset()) -> str:
     """What the notation quoted in `text` means where it is not what it looks like: the
     limit formulas, and the arithmetic in `table`. To follow `text`; "" if nothing applies.
-    Each kind of arithmetic is explained once in a part: `noted` holds those already done."""
+    Each kind of arithmetic is explained once in a part: `noted` holds those already done.
+    `names`: what is called something in this proof."""
     found = quoted_traps(text, table)
+    hidden = {trap: shown for trap in found - noted if trap.startswith("hidden\t") and (shown := _as_shown(trap, text))}
+    found = {trap for trap in found if not trap.startswith("hidden\t") or trap in hidden or trap in noted}
     if "natSub" in noted | found and "otherSub" not in noted:
         # The note on natural-number `-` holds "here and below", and a later formula may
         # subtract numbers of another kind (after `zify`, say): the note is not about that one.
@@ -963,9 +1089,9 @@ def _notes(text: str, table: dict[str, set[str]], noted: set[str]) -> str:
             if kinds is not None and "natSub" not in kinds and re.search(r"\S - \S", formula):
                 found.add("otherSub")
     arithmetic = " ".join([*(note for kind, note in TRAP_NOTES.items() if kind in found - noted),
-                           *_hidden_kinds(trap for trap in sorted(found - noted) if trap.startswith("hidden\t"))])
+                           *_hidden_kinds(hidden[trap] for trap in sorted(hidden))])
     noted |= found
-    limits = _limit_notes(text)
+    limits = _limit_notes(text, names)
     if not arithmetic:
         return limits
     return (limits or " Notation:") + " " + arithmetic
@@ -1023,18 +1149,23 @@ def _iff_direction(before: dict, after: dict) -> str:
     return ""
 
 
-def _limit_notes(text: str) -> str:
-    """What the limit formulas quoted in `text` mean, to follow it; "" if it quotes none."""
-    notes: list[str] = []
-    for code in re.findall(r"`([^`]+)`", text):
+def _limit_notes(text: str, names: frozenset = frozenset()) -> str:
+    """What the limit formulas quoted in `text` mean, to follow it; "" if it quotes none. The function is called
+    `f` there, unless the proof has another `f`."""
+    quoted = re.findall(r"`([^`]+)`", text)
+    limits: dict[tuple[str, str], list[str]] = {}  # of what each is said: once is enough
+    for code in quoted:
         for match in _TENDSTO_RE.finditer(code):
-            args = _arguments(code, match.end(), 3)
-            if not args:
-                continue
-            source, target = _limit(args[1], True), _limit(args[2], False)
-            note = f"`Tendsto f {args[1]} {args[2]}` means that `f` {target} as {source}."
-            if source and target and note not in notes:
-                notes.append(note)
+            if args := _arguments(code, match.end(), 3):
+                limits.setdefault((args[1], args[2]), []).append(args[0])
+    taken = names | {name for code in quoted for name in re.findall(r"(?<![\w.✝])[^\W\d][\w'✝]*", code)} if limits else names
+    notes: list[str] = []
+    for (near, value), functions in limits.items():
+        source, target = _limit(near, True), _limit(value, False)
+        if source and target:
+            f = "f" if "f" not in taken or "f" in functions else next(
+                (g for g in [*(g for g in functions if g in taken), *"gFGuvw"] if g in functions or g not in taken), "f")
+            notes.append(f"`Tendsto {f} {near} {value}` means that `{f}` {target} as {source}.")
     return " Notation: " + " ".join(notes) if notes else ""
 
 
@@ -1072,18 +1203,152 @@ def _hyp_id(h: dict):
     """Lean's own identity for a hypothesis. Names will not do: an induction case may
     introduce a new `t` while the old one lives on as `t✝`. (Traces from before the
     extractor recorded this fall back to name and type.)"""
-    return h.get("fvar") or (h["name"], _one_line(h["type"]))
+    return h.get("same") or h.get("fvar") or (h["name"], _one_line(h["type"]))
+
+
+def _follow(root: "Node") -> None:
+    """Follows each variable and each fact from step to step. Lean gives one another identity where
+    it takes it down and puts it up again: `rw ... at h` does so with everything behind `h`,
+    `obtain ⟨_, rfl⟩ := h` with all that speaks of the variable it replaces. `same` then says which
+    it was before. One that the step itself names is another one, whatever it is called: `named`."""
+    first: dict[str, str] = {}  # an identity: the one it had before
+    named: set[str] = set()
+
+    def from_within(step: "Node"):  # a block tells less of what a step inside it names
+        for inner in step.children:
+            yield from from_within(inner)
+        yield step
+
+    for step in from_within(root):
+        if step.no_change or not step.goals_before or step.synthetic:
+            continue
+        text = step.own_text()
+        brings = _introduced(text) | {
+            n for arm in re.findall(r"\|((?:(?!=>|↦)[^|])*)(?:=>|↦)", text) for n in _ANY_NAME_RE.findall(arm)}
+        for before, after in step.runs or [(step.goals_before, step.goals_after)]:
+            were, are = {g["id"] for g in before}, {g["id"] for g in after}
+            acted = [g for g in before if g["id"] not in are]
+            for goal in (g for g in after if g["id"] not in were) if acted else ():
+                now = {h.get("fvar") for h in goal["hyps"]}
+                source = max(acted, key=lambda g: len(now & {h.get("fvar") for h in g["hyps"]}))
+                had = {h.get("fvar") for h in source["hyps"]}
+                gone = {h["name"]: h for h in source["hyps"] if h.get("fvar") and h["fvar"] not in now}
+                own = brings | set(_brought_in(source, goal))
+                others: set[str] = set()  # names that stand for something else from here on
+                for h in goal["hyps"]:
+                    this = h.get("fvar")
+                    if not this or this in had or this in first or this in named:
+                        if this in named and this not in had:
+                            others.add(h["name"])
+                        continue
+                    was = gone.get(h["name"])
+                    alike = was is not None and _one_line(was["type"]) == _one_line(h["type"])
+                    if h["name"] in own:
+                        named.add(this)
+                    # In other words it is what it was, now for `n + 1`. In the same words about a new `n`
+                    # it is not: `hn : 0 < n` once more, after `wlog h : ... generalizing n`.
+                    elif was is not None and (not any(_speaks_of(h["type"], n) for n in others) if alike
+                                              else "✝" not in h["name"]):
+                        first[this] = first.get(was["fvar"], was["fvar"])
+                        continue
+                    others.add(h["name"])
+    for step in root.walk():
+        for h in (h for g in [*step.goals_before, *step.goals_after] for h in g["hyps"]):
+            this = first.get(h.get("fvar"), h.get("fvar"))
+            if this != h.get("fvar"):
+                h["same"] = this
+            if this in named:
+                h["named"] = True
 
 
 _NAME_END = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 
 
+_BINDS_RE = re.compile(r"(?:[∀∃λ⨆⨅⋃⋂⨁⨂∐Π]|∃!|∑'?|∏'?|∫[⁻ᵐᶠ]*|\bfun\b|\blet\b|\bhave\b)\s*((?:(?!in\b)[^\W\d][\w'✝.]*\s*|[({\[⦃⟨][^:)}\]⦄⟩]*(?::[^)}\]⦄⟩]*)?[)}\]⦄⟩]\s*)+)"
+                       r"|\{\s*([^\W\d][\w']*)\s*(?:\||∈|:|//)|\|\s*([^|=↦]*?)\s*(?:=>|↦)")
+
+
+_NAME_IN_TEXT_RE = re.compile(rf"(?<![\w.✝'])[^\W\d][\w'!?]*(?:✝[{_NAME_END}]*)?")
+
+
+def _bound(text: str) -> list[tuple[int, int, list[str]]]:
+    """What the text brings in itself: from where to where, and the names. `∃ x, 0 < x`, `{x | 0 < x}`."""
+    found = []
+    for m in _BINDS_RE.finditer(text):
+        # Of `(x y : T)` only what stands before the colon is brought in.
+        names = _NAME_IN_TEXT_RE.findall(re.sub(r":[^)}\]⦄⟩]*", " ", m[1]) if m[1] else m[2] or m[3] or "")
+        depth, end = 0, len(text)
+        for at in range(m.end(), len(text)):  # as far as the bracket around it goes
+            depth += (text[at] in "([{⟨⦃⟦") - (text[at] in ")]}⟩⦄⟧")
+            if depth < 0:
+                end = at
+                break
+        found.append((m.start(), end, names))
+    return found
+
+
+def _free(text: str, name: str) -> list[int]:
+    """Where `text` has the name and means what is called so outside of it: the last `x` of `(fun x => s • x) x`."""
+    found = [m.start() for m in re.finditer(rf"(?<![\w.✝]){re.escape(name)}(?![\w'✝{_NAME_END}])", text)]
+    within = [(a, b) for a, b, names in _bound(text) if name in names] if found else []
+    return [at for at in found if not any(a <= at < b for a, b in within)]
+
+
+def _whatever_named(text: str) -> str:
+    """The text with a number for each name that it brings in itself, in order: `fun j => f j` and
+    `fun j_1 => f j_1` say the same, and Lean goes over to the second where there is a `j` already."""
+    of: dict[int, tuple[int, str]] = {}
+    for a, b, names in reversed(_bound(text)):  # of two with one name the inner one counts
+        for m in _NAME_IN_TEXT_RE.finditer(text, a, b):
+            if m[0] in names:
+                of.setdefault(m.start(), (a, m[0]))
+    order: dict[tuple[int, str], int] = {}
+    return _NAME_IN_TEXT_RE.sub(lambda m: f"§{order.setdefault(of[m.start()], len(order))}" if m.start() in of else m[0], text)
+
+
+def _speaks_of(text: str, name: str) -> bool:
+    """Whether `text` has the name, and not as one that it brings in itself, `∀ x, ...`."""
+    return bool(_free(text, name))
+
+
 def _with_names(text: str, shown_as: dict[str, str]) -> str:
-    """`text` with each hypothesis named as Lean now shows it."""
-    if not shown_as:
+    """`text` with each hypothesis named as Lean now shows it. Where the text brings in something of its own under
+    such a name, that gets another one, as in Lean: `∑ j, f n j` is `∑ j_1, f j j_1` once `n` is shown as `j`."""
+    changed = {at: (old, shown_as[old]) for old in shown_as for at in _free(text, old)}
+    if not changed:
         return text
-    names = "|".join(re.escape(n) for n in sorted(shown_as, key=len, reverse=True))
-    return re.sub(rf"(?<![\w.✝])({names})(?![\w'✝{_NAME_END}])", lambda m: shown_as[m.group(1)], text)
+    scopes = _bound(text)
+    taken = {(a, new) for at, (_, new) in changed.items() for a, b, names in scopes if new in names and a <= at < b}
+    if taken:
+        there = set(_NAME_IN_TEXT_RE.findall(text)) | set(shown_as.values())
+        for m in _NAME_IN_TEXT_RE.finditer(text):  # each such name, where it means what the text brings in there
+            own = max(((a, m[0]) for a, b, names in scopes if m[0] in names and a <= m.start() < b), default=None)
+            if own in taken:
+                changed[m.start()] = m[0], next(n for i in range(1, 99) if (n := f"{m[0]}_{i}") not in there)
+    for at, (old, new) in sorted(changed.items(), reverse=True):
+        text = text[:at] + new + text[at + len(old):]
+    return text
+
+
+def _today(text: str, renamed: list[tuple[str, str]]) -> str:
+    """What was said before, in the names of today, as far as it then still says the same: `k ∈ s k✝` would not tell
+    its two `k` apart, were `k✝` now shown as `k`."""
+    names = dict(renamed)
+    return text if any(_free(text, new) for old, new in renamed if new not in names and _free(text, old)) else _with_names(text, names)
+
+
+def _instance(was: str, now: str, names: list[str]) -> bool:
+    """Whether a text says what the other said, with something else in the place of each of `names`."""
+    shown = re.compile(rf"(?<![\w.✝])({'|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True))})(?![\w'✝{_NAME_END}])") if names else None
+    at = shown and shown.search(was)
+    if not at:
+        return False
+    pattern, end, group = "", 0, {}
+    for m in shown.finditer(was):
+        pattern += re.escape(was[end:m.start()]) + r"\(?" + (f"(?P={group[m[1]]})" if m[1] in group else f"(?P<v{len(group)}>.+?)") + r"\)?"
+        group.setdefault(m[1], f"v{len(group)}")
+        end = m.end()
+    return re.fullmatch(pattern + re.escape(was[end:]), now) is not None
 
 
 def _compare(before: list[dict], after: list[dict],
@@ -1099,10 +1364,10 @@ def _compare(before: list[dict], after: list[dict],
                 if _hyp_id(h) in old and old[_hyp_id(h)]["name"] != h["name"]}
 
     def same(a: dict, b: dict) -> bool:
-        # Printed as before (it may bind an `x` of its own while the free `x` became `x✝`),
-        # or printed as before but for the hypotheses Lean now shows under another name.
-        was, now = _one_line(a["type"]), _one_line(b["type"])
-        return was == now or _with_names(was, shown_as) == now
+        # Printed as before, or as before but for the hypotheses that Lean now shows under another name.
+        was, now = _one_line(a["type"]), _with_names(_one_line(a["type"]), shown_as)
+        return _one_line(b["type"]) in (was, now) or a.get("fvar") == b.get("fvar") is not None and (
+            _whatever_named(now) == _whatever_named(_one_line(b["type"])))  # and for names that the text brings in itself
 
     kept, unmatched, renamed = set(), [], []
     for h in after:
@@ -1117,12 +1382,15 @@ def _compare(before: list[dict], after: list[dict],
     # everything listed after `h`), under a new identity but the same name and type.
     # Those are the same hypothesis to a reader. Not so a name that the case itself brings
     # in: the `xs` of `| cons x xs ih =>` is a new list, whatever was called `xs` before.
-    new = []
+    # Nor a fact about such a new thing: `hf : Nat.Primrec f`, where `f` is now another function.
+    new, others = [], set()
     for h in unmatched:
-        key = None if h["name"] in bound else next(
+        key = None if h["name"] in bound or h.get("named") or any(_speaks_of(_one_line(h["type"]), n) for n in others) else next(
             (k for k, o in old.items() if k not in kept and o["name"] == h["name"] and same(o, h)), None)
         if key is None:
             new.append(h)
+            if not h.get("isProp") and _hyp_id(h) not in old:
+                others.add(h["name"])
         else:
             kept.add(key)
     return new, [h for key, h in old.items() if key not in kept], renamed
@@ -1137,14 +1405,21 @@ def _brought_in(before: dict | None, after: dict) -> tuple:
     return tuple(after.get("bound", ()))
 
 
-def _new_under_old_name(names: list[str], by: str = "this case") -> str:
-    listed = ", ".join(f"`{_shown(n)}`" for n in names)
-    if len(names) == 1:
-        return f"The {listed} here is a new variable, brought in by {by}; it is not the earlier {listed}"
-    return f"The {listed} here are new variables, brought in by {by}; they are not the earlier ones"
+def _new_under_old_name(names: list[str], hyps: list[dict], by: str = "this case") -> list[str]:
+    """That these names stand for something new, for the variables among them and for the facts. `hyps`: what there is now."""
+    facts = {h["name"] for h in hyps if h.get("isProp")}
+    said = []
+    for what, which in (("variable", [n for n in names if n not in facts]), ("fact", [n for n in names if n in facts])):
+        listed = ", ".join(f"`{_shown(n)}`" for n in which)
+        if len(which) == 1:
+            said.append(f"The {listed} here is a new {what}, brought in by {by}; it is not the earlier {listed}")
+        elif which:
+            said.append(f"The {listed} here are new {what}s, brought in by {by}; they are not the earlier ones")
+    return said
 
 
-_CASE_PATTERN_RE = re.compile(r"(?:\|\s*|\bcase\s+)@?([A-Za-z_][\w.']*)((?:\s+(?:[A-Za-z_][\w']*|_))*)\s*=>")
+_CASE_PATTERN_RE = re.compile(r"(?:\|\s*|\bcase\s+)@?([^\W\d][\w.']*)((?:\s+[^\W\d][\w']*)*)\s*=>")
+_UNNAMED_CASE_RE = re.compile(r"\|\s*@?_((?:\s+[^\W\d][\w']*)+)\s*=>")
 
 
 def case_patterns(source: str) -> dict[str, set[str]]:
@@ -1177,8 +1452,25 @@ def _asks_for_object(goal: dict) -> bool:
 
 
 def _claims(goals: list[dict]) -> str:
-    shown = "; ".join(f"`{_one_line(g['target'])}`" for g in goals[:3])
-    return shown + (f"; and {len(goals) - 3} more" if len(goals) > 3 else "")
+    shown = "; ".join(f"{'to give an element of ' if _asks_for_object(g) else ''}`{_one_line(g['target'])}`"
+                      for g in goals[:MAX_CLAIMS_SHOWN])
+    more = len(goals) - MAX_CLAIMS_SHOWN
+    return shown + (f"; and {more} more" if more > 0 else "")
+
+
+def _side_conditions(side: list[dict], source: dict) -> str:
+    """What a rewrite of the goal `source` leaves besides the rewritten goal: the conditions of its rules, each with
+    the variables and facts that it brings in (`rw [Finset.sum_congr rfl fun i hi ↦ ?_]`), and what a rule is used with."""
+    def said(goal: dict) -> str:
+        new = _compare(source["hyps"], goal["hyps"])[0]
+        return f"`{_one_line(goal['target'])}`" + (f", given {_context(new)}" if new else "")
+
+    conditions = [said(g) for g in side if not _asks_for_object(g)]
+    objects = [f"an element of {said(g)}" for g in side if _asks_for_object(g)]
+    left = [f"{'a side condition' if len(conditions) == 1 else f'{len(conditions)} side conditions'} of the "
+            f"rewrite {'remains' if len(conditions) == 1 else 'remain'} to be proved: {'; '.join(conditions)}"] if conditions else []
+    left += [f"the rewrite still has to be given {_listed(objects, len(objects))}"] if objects else []
+    return "; ".join(left)
 
 
 def _context(hyps: list[dict]) -> str:
@@ -1214,16 +1506,28 @@ def _goal_line(goal: dict, outer: dict | None, new_label: str = "New here: ",
         bound = _brought_in(outer, goal)
         new, gone, renamed = _compare(outer["hyps"], goal["hyps"], bound)
         again = [h["name"] for h in new if h["name"] in bound and any(g["name"] == h["name"] for g in gone)]
-        gone = [g for g in gone if g["name"] not in again]
+        # A variable that is still there is not gone where its type only speaks of `n + 1`, say, in place of `n`.
+        there = {_hyp_id(h): _one_line(h["type"]) for h in goal["hyps"]}
+        replaced = [g["name"] for g in gone if not g.get("isProp") and _hyp_id(g) not in there]
+        gone = [g for g in gone if (g.get("isProp") or g["name"] not in again and not (
+            _hyp_id(g) in there and _instance(_with_names(_one_line(g["type"]), dict(renamed)), there[_hyp_id(g)], replaced)))]
+        # The same words about something else. A variable is said to be another one. A fact that is gone is
+        # told in the names of today, and not at all where it would read like the one there is now.
+        alike = {h["name"]: _one_line(h["type"]) for h in new if any(
+            g["name"] == h["name"] and _one_line(g["type"]) == _one_line(h["type"]) for g in gone)}
+        others = [n for n in alike if not next(h for h in new if h["name"] == n).get("isProp")]
+        gone = [{**g, "type": _today(_one_line(g["type"]), renamed)} for g in gone]
+        gone = [g for g in gone if g["name"] not in alike or g.get("isProp") and g["type"] != alike[g["name"]]]
         if earlier is not None and earlier["id"] != goal["id"]:
             had = {h["name"]: h for h in earlier["hyps"]}
-            still = {h.get("fvar") for h in goal["hyps"]}  # an earlier one kept as `n✝` is said to be renamed
+            still = {_hyp_id(h) for h in goal["hyps"]}  # an earlier one kept as `n✝` is said to be renamed
             again += [h["name"] for h in goal["hyps"]
                       if h["name"] in bound and h["name"] not in again and h["name"] in had
-                      and h.get("fvar") and had[h["name"]].get("fvar") and h["fvar"] != had[h["name"]]["fvar"]
-                      and had[h["name"]]["fvar"] not in still]
+                      and h.get("fvar") and had[h["name"]].get("fvar") and _hyp_id(h) != _hyp_id(had[h["name"]])
+                      and _hyp_id(had[h["name"]]) not in still]
+        others = [n for n in others if n not in again]
         text += f"{new_label}{_context(new)}. " if new else ""
-        text += _new_under_old_name(again) + ". " if again else ""
+        text += "".join(s + ". " for s in _new_under_old_name(again, goal["hyps"]) + _new_under_old_name(others, goal["hyps"], "an earlier step"))
         text += f"No longer available: {_context(gone)}. " if gone else ""
         text += "T" + _renamed(renamed)[1:] + ". " if renamed else ""
     if _in_conv(goal):
@@ -1245,7 +1549,11 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     by_step = tuple(n for n in named if n in variables and n not in bound)
     new_hyps, lost, renamed = _compare(before["hyps"], after["hyps"], bound + by_step)
     # Facts of the old goal that are absent or altered in the new one, by name.
-    gone = {h["name"]: _one_line(h["type"]) for h in lost}
+    same = {h["name"] for h in lost if any(h["name"] == n["name"] and _one_line(h["type"]) == _one_line(n["type"]) for n in new_hyps)}
+    gone = {h["name"]: _today(_one_line(h["type"]), renamed) for h in lost}  # see `_goal_line`
+    for h in new_hyps:  # the same words about something else
+        if h.get("isProp") and h["name"] not in bound + by_step and h["name"] in same and gone[h["name"]] == _one_line(h["type"]):
+            del gone[h["name"]]
     phrases = []
     fresh = []
     again = []
@@ -1254,7 +1562,7 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
         if h["name"] in gone and h["name"] in bound:
             again.append(h["name"])  # the case's own variable, under the name of one that is gone
             del gone[h["name"]]
-        elif h["name"] in gone and h["name"] in by_step:
+        elif h["name"] in gone and (h["name"] in by_step or not h.get("isProp") and h["name"] in same):
             again_by_step.append(h["name"])
             del gone[h["name"]]
         if h["name"] not in gone:  # also the second of two new hypotheses sharing a name
@@ -1270,8 +1578,7 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
     if objects:
         phrases.append("introduces " + _context(objects))
     for names, by in ((again, "this case"), (again_by_step, "this step")):
-        if names:
-            phrases.append(_new_under_old_name(names, by)[0].lower() + _new_under_old_name(names, by)[1:])
+        phrases += [s[0].lower() + s[1:] for s in _new_under_old_name(names, after["hyps"], by)]
     if facts:
         phrases.append("adds the known fact" + ("s " if len(facts) > 1 else " ") + ", ".join(facts))
     if gone:
@@ -1290,7 +1597,8 @@ def _delta(before: dict, after: dict, backward_note: bool, named: tuple = ()) ->
             phrases.append(f"changes what is in focus from `{old_claim}` to `{new_claim}`")
         return "; ".join(phrases)
     if old_claim != new_claim and _with_names(old_claim, dict(renamed)) == new_claim:
-        # Only the names in it are shown differently.
+        # Only the names in it are shown differently. (Where only a name that the claim brings in itself is another one,
+        # `∏ b, ‖b x‖` and `∏ x_1, ‖x_1 x‖`, it may be a product over other things.)
         phrases.append(f"the claim is the same, now shown as `{new_claim}`")
         return "; ".join(phrases)
     # After `wlog h : m ≤ n generalizing m n` the claim has the same words, but its `m` and
@@ -1351,6 +1659,10 @@ class Theorem:
     rests: list[dict] = field(default_factory=list)
     # The other theorems of a `mutual` block, which stands on the page as one proof.
     others: list[str] = field(default_factory=list)
+    # What the saved readings of its parts became when they were last brought up to date (see `explain`).
+    brought: dict = field(default_factory=dict, repr=False, compare=False)
+    titles: dict[str, str] = field(default_factory=dict, repr=False, compare=False)  # what stands above each part, by its id (the same)
+    roles: dict[str, str] | None = field(default=None, repr=False, compare=False)  # see `principles.roles`, once read
 
     @property
     def label(self) -> str:
@@ -1530,14 +1842,17 @@ def _set_head_ends(n: Node, src: "Source | None" = None) -> None:
         _set_head_ends(c, src)
 
 
-def _simplify(n: Node) -> list[Node]:
+def _simplify(n: Node, in_rewrite: bool = False) -> list[Node]:
     """Remove grouping-only nodes, keeping one only where it separates cases."""
-    kids = [k for c in n.children for k in _simplify(c)]
+    rewrites = bool(_REWRITE_KIND_RE.search(n.lean_kind))
+    kids = [k for c in n.children for k in _simplify(c, rewrites)]
+    if n.lean_kind == "Lean.Parser.Tactic.intro":
+        kids = []  # `intro k ⟨u, hu⟩`: Lean records `intro k` and the pattern apart, and both are this one step
     parts = n.children + kids
     if len(kids) == 1 and kids[0].is_wrapper:
         kids = kids[0].children
     if not n.is_wrapper and len(kids) == 1 and kids[0].lean_kind == PART_KIND:
-        kids = []  # a single sub-step says nothing the step itself does not
+        kids = kids[0].children  # a single sub-step says nothing the step itself does not, unless a block stands in it
     for part in parts:  # what was found in a term stays with the step the term stands in
         if not any(part is k for k in kids):
             n.indirect += [found for found in part.indirect if found not in n.indirect]
@@ -1554,18 +1869,31 @@ def _simplify(n: Node) -> list[Node]:
                 n.lean_kind, n.is_atom = PART_KIND, False
                 return [n]
             return []
+        if in_rewrite and n.lean_kind == "null" and n.changed_goals():
+            # `rw [a, f (by simp), b]`: the block proves what `f` asks for, and what the rule itself
+            # does is a step like the others. Without it the claim would change with nothing said.
+            n.label, n.lean_kind = "rule", PART_KIND
+            return [n]
         if len(kids) == 1:
             return kids
     return [n]
 
 
-def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str) -> None:
+def _own_names(name: str, head: str) -> list[str]:
+    """What a theorem can be called in its own proof, where that means the theorem itself: `N.t` or `t`.
+    `head`: the source up to its proof. Of a protected one Lean asks for `N.t`, and `t` is then another theorem."""
+    parts = name.split(".") if name != "example" else []
+    protected = re.search(r"\bprotected\s+(?:[a-z]+\s+)*(?:theorem|lemma|def|abbrev|instance)\b", head)
+    return [".".join(parts[i:]) for i in range(len(parts) - bool(protected and len(parts) > 1))]
+
+
+def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str, own_names: list[str]) -> None:
     n.id = node_id
     n.text = src.slice(n.start, n.end)
     n.head = n.text
     if n.lean_kind == PART_KIND:
-        if n.label == "closing":
-            n.head = "rfl  -- tried automatically by rw once the rewrites are done"
+        if n.label.startswith("closing"):
+            n.head = f"rfl  -- tried automatically by {n.label.partition(' ')[2] or 'rw'} once the rewrites are done"
         else:
             # The range includes the separator, and a long rule may be broken over lines.
             n.head = " ".join(n.text.rstrip().rstrip(",").split())
@@ -1588,29 +1916,36 @@ def _finish(n: Node, node_id: str, src: Source, consts: dict, own_name: str) -> 
     if _first_word(n.text) in REWRITERS:
         for c in n.children:
             c.rule_of_rewrite = c.lean_kind == PART_KIND
-    if n.is_leaf:
+            if c.label == "closing":
+                c.label += " " + _first_word(n.text)  # `grw`, `erw` and `nth_rw` try it too
+    if n.is_leaf or n.lean_kind == PART_KIND:
         usable = [c for c in n.used if c in consts and c != own_name
                   and not consts[c].get("isInstance") and not _is_noise(c)]
-        tokens = set(_NAME_RE.findall(n.text))
+        written = n.own_text()  # `f (by simp [h])`: what `simp` uses is on the line of `simp`
+        tokens = set(_NAME_RE.findall(written))
         # A step that names the theorem itself uses it on other values: a recursive proof.
         # (Not for a name that is also a hypothesis here, which is then what the step means.)
         local = {h["name"] for g in n.goals_before for h in g["hyps"]}
-        # Two look-alikes: a tactic whose name the theorem's name ends in (`ext` in the proof of
-        # `SemilatticeSup.ext`), and another theorem of the same short name, which Lean's record
-        # then lists. (A recursive use is never in the record under a theorem's name.)
-        parts = own_name.split(".") if own_name != "example" else []
-        said = set(_NAME_RE.findall((_INNER_TACTIC_RE if n.lean_kind == PART_KIND else _TACTIC_WORD_RE)
-                                    .sub(" ", n.text)))
-        n.own_use = next((short for i in range(len(parts))
-                          if (short := ".".join(parts[i:])) in said and short not in local
-                          and not any(c != own_name and (c == short or c.endswith("." + short)) for c in n.used)), "")
+        # Look-alikes: a tactic whose name the theorem's name ends in (`ext` in the proof of
+        # `SemilatticeSup.ext`), another theorem of the same short name, which Lean's record of the
+        # file then lists, the definition that the theorem is named after, `unfold f` in the proof of
+        # `Continuous.f`, which stands in the goal, and `congr(f $h)`, which is no name at all.
+        # (A recursive use is never in the record under a theorem's name.)
+        words = (_INNER_TACTIC_RE if n.lean_kind == PART_KIND else _TACTIC_WORD_RE).sub(
+            " ", re.sub(r"(?<![\w.])congr\(", "(", written))
+        said = {m[0] for m in _NAME_RE.finditer(words) if words[:m.start()][-1:] != "."}  # not `(N : T).f`
+        n.own_use = next((short for short in own_names if short in said and short not in local
+                          and not any(c == short or c.endswith("." + short) for c in {*n.used, *consts}
+                                      if c != own_name and not (c.startswith("_private.") and c.endswith("." + own_name)))
+                          and not any(_speaks_of(t, short) for g in n.goals_before + n.goals_after
+                                      for t in [g["target"], *(h["type"] for h in g["hyps"])])), "")
         named = [c for c in usable if _named_in(c, tokens)]
         unnamed = [c for c in usable if c not in named]
-        if n.automation or n.synthetic:
+        if n.automation or n.synthetic or not n.is_leaf:
             unnamed = []  # what the search happened to use says little about the argument
         n.lemmas = (named + unnamed[:MAX_UNNAMED_LEMMAS])[:MAX_LEMMAS]
     for i, c in enumerate(n.children, 1):
-        _finish(c, f"{node_id}.{i}", src, consts, own_name)
+        _finish(c, f"{node_id}.{i}", src, consts, own_name, own_names)
 
 
 def _mark_subproofs(n: Node) -> None:
@@ -1768,12 +2103,13 @@ def build_document(trace: dict, source_text: str) -> Document:
             if "body" in cmd and not cmd.get("body"):
                 # The extractor reports no body for Mathlib's `lemma` (`theorem` under another
                 # keyword) nor for a declaration after `open X in`. Read it off the source:
-                # one `by` block that follows the `:=` and runs to the end of the declaration
-                # is the proof. (A proof by cases, `| 0 => by ...`, has no such block.)
+                # one `by` block that follows the `:=` and runs to the end of the declaration, or to
+                # why a recursion ends, is the proof. (A proof by cases, `| 0 => by ...`, has no such block.)
                 block = tops[0]
-                whole = (len(tops) == 1 and block.lean_kind == "Lean.Parser.Term.byTactic"
-                         and src.slice(start, block.start).rstrip().endswith(":=")
-                         and not src.slice(block.end, end).strip())
+                after = src.slice(block.end, end).strip()
+                ends = re.match(r"(?:termination_by|decreasing_by)(?![\w'])", after)
+                whole = ((not after and len(tops) == 1 or bool(ends)) and block.lean_kind == "Lean.Parser.Term.byTactic"
+                         and src.slice(start, block.start).rstrip().endswith(":="))
                 body = block.start if whole else None
             root = Node(
                 lean_kind="proof", kind="proof",
@@ -1783,7 +2119,8 @@ def build_document(trace: dict, source_text: str) -> Document:
             )
             _set_head_ends(root, src)
             (root,) = _simplify(root)
-            _finish(root, tid, src, consts, name)
+            _finish(root, tid, src, consts, name, _own_names(name, src.slice(start, root.start)))
+            _follow(root)
             _mark_subproofs(root)
             _drop_redundant_subproofs(root)
             for node in root.walk():
@@ -1794,9 +2131,15 @@ def build_document(trace: dict, source_text: str) -> Document:
             root.label = "proof"
             root.defines = kind.split(".")[-1] in ("definition", "abbrev", "instance")
             table = _trap_table(root)
+            names = frozenset(_shown(h["name"]) for node in root.walk() for g in node.goals_before + node.goals_after for h in g["hyps"])
             patterns = case_patterns(src.slice(start, end))
+            for t in tactics:  # `| _ x ih =>`: which case that is stands in Lean's record
+                if t["goalsBefore"] and (arm := _UNNAMED_CASE_RE.match(src.slice(*_pos(t["pos"])))):
+                    for tag in (g.get("tag") for g in t["goalsBefore"]):
+                        if tag:
+                            patterns.setdefault(tag.split(".")[-1], set()).update(n for n in arm[1].split() if n != "_")
             for node in root.walk():
-                node.traps = table
+                node.traps, node.names = table, names
                 for g in node.goals_before + node.goals_after:
                     if g.get("tag"):
                         g["bound"] = sorted(patterns.get(g["tag"].split(".")[-1], ()))

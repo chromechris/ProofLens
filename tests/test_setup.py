@@ -1,6 +1,7 @@
 """The setup program: what it finds installed, and that a working ProofLens is there at every
 moment of replacing it. Everything goes into a temporary folder, with an entry of its own name in
 the registry; the window is built but never shown, and its buttons are pressed for it."""
+import gc
 import os
 import re
 import shutil
@@ -250,7 +251,15 @@ def test_two_setup_programs_do_not_work_at_once(pc):
 # --- the window ----------------------------------------------------------------------------------
 
 @pytest.fixture
-def show(pc, monkeypatch):
+def cleared():
+    """Clear away the windows that are closed, here in the main thread. The program opens one window; the tests
+    open many, and Tcl ends everything when an earlier one is cleared away by the thread that works for a later one."""
+    yield gc.collect
+    gc.collect()
+
+
+@pytest.fixture
+def show(pc, monkeypatch, cleared):
     """Open the window out of sight, press the buttons named, and say what it showed each time."""
     tk = pytest.importorskip("tkinter")
     from tkinter import ttk
@@ -299,6 +308,7 @@ def show(pc, monkeypatch):
 
     def go(*presses):
         Hidden.presses, Hidden.seen = presses, []
+        cleared()
         assert setup_app.main([]) == 0
         return Hidden.seen
     return go
@@ -396,7 +406,7 @@ def test_an_unregistered_copy_is_updated_and_nothing_else(pc, monkeypatch, tmp_p
 
 
 @pytest.fixture
-def updating(pc, show, monkeypatch):
+def updating(pc, show, monkeypatch, cleared):
     """Run the update as ProofLens starts it, its window out of sight; says what was opened, and what
     the window showed if it stayed."""
     import tkinter as tk
@@ -424,6 +434,7 @@ def updating(pc, show, monkeypatch):
 
     def go(folder, *more):
         opened.clear()
+        cleared()
         assert setup_app.main(["--update", "--dir", str(folder), *more]) == 0
         return opened
     return go

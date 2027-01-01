@@ -26,6 +26,21 @@ example (f : ℕ → ℝ) (h : (Function.support f).Infinite) : ∑ᶠ n, f n = 
 example (f : ℝ → ℝ) (μ : Measure ℝ) (h : ¬Integrable f μ) : ∫ x, f x ∂μ = 0 := integral_undef h
 example (f : ℝ → ℝ) (a b : ℝ) (h : ¬IntervalIntegrable f volume a b) : ∫ x in a..b, f x = 0 := intervalIntegral.integral_undef h
 example (f : ℝ → ℝ) (μ : Measure ℝ) (h : Integrable f μ) : Integrable (fun x => |f x|) μ := h.abs
+-- averages: the integral divided by the measure of all that they are taken over, 0 where that is 0 or infinite
+example {α : Type*} [MeasurableSpace α] (f : α → ENNReal) (μ : Measure α) : ⨍⁻ x, f x ∂μ = (∫⁻ x, f x ∂μ) / μ Set.univ := laverage_eq μ f
+example {α : Type*} [MeasurableSpace α] (f : α → ENNReal) (s : Set α) (μ : Measure α) : ⨍⁻ x in s, f x ∂μ = (∫⁻ x in s, f x ∂μ) / μ s :=
+  setLAverage_eq μ f s
+example {α : Type*} [MeasurableSpace α] (f : α → ℝ) (μ : Measure α) : ⨍ x, f x ∂μ = (μ.real Set.univ)⁻¹ * ∫ x, f x ∂μ := by simp [average_eq]
+example {α : Type*} [MeasurableSpace α] (f : α → ℝ) (s : Set α) (μ : Measure α) : ⨍ x in s, f x ∂μ = (μ.real s)⁻¹ * ∫ x in s, f x ∂μ := by
+  simp [setAverage_eq]
+example (f : ℝ → ℝ) (a b : ℝ) : ⨍ x in a..b, f x = (b - a)⁻¹ * ∫ x in a..b, f x := by simp [interval_average_eq]
+example {α : Type*} [MeasurableSpace α] (f : α → ENNReal) (μ : Measure α) (h : μ Set.univ = 0 ∨ μ Set.univ = ⊤) : ⨍⁻ x, f x ∂μ = 0 := by
+  rcases h with h | h
+  · simp [laverage_eq, Measure.measure_univ_eq_zero.1 h]
+  · simp [laverage, h]
+example {α : Type*} [MeasurableSpace α] (f : α → ℝ) (μ : Measure α) (h : μ Set.univ = 0 ∨ μ Set.univ = ⊤) : ⨍ x, f x ∂μ = 0 := by
+  rcases h with h | h <;> simp [average_eq, Measure.real, h]
+example (f : ℝ → ℝ) (μ : Measure ℝ) (h : ¬Integrable f μ) : ⨍ x, f x ∂μ = 0 := by simp [average_eq, integral_undef h]
 -- functions of a real number
 example (x : ℝ) (h : x < 0) : √x = 0 := Real.sqrt_eq_zero_of_nonpos h.le
 example (x : ℝ) : Real.log x = Real.log |x| := (Real.log_abs x).symm
@@ -63,6 +78,7 @@ example (p : ℕ) : padicValNat p 0 = 0 := by simp [padicValNat]
 example {A B : Type*} [Field A] [Ring B] [Algebra A B] (x : B) (h : ¬IsIntegral A x) : minpoly A x = 0 := minpoly.eq_zero h
 -- arithmetic in Fin n goes round
 example (n : ℕ) (i j : Fin n) : (i + j).val = (i.val + j.val) % n := Fin.val_add i j
+example (n : ℕ) (i j : Fin n) : ((i - j).val : ℤ) = ((i.val : ℤ) - j.val) % n := Fin.coe_int_sub_eq_mod i j
 example (n : ℕ) : Fin.last n + 1 = 0 := Fin.last_add_one n
 -- more
 example : (0 : ENNReal) / 0 = 0 := by simp
@@ -119,6 +135,11 @@ example {Ω : Type*} {m m0 : MeasurableSpace Ω} (P : Measure Ω) (X : Ω → EN
     P⁻[X | m] = 0 := condLExp_of_not_sigmaFinite hm h
 example {α : Type*} [ConditionallyCompleteLinearOrder α] (s : Set α) (h : ¬BddAbove s) : sSup s = sSup ∅ := csSup_of_not_bddAbove h
 example {α : Type*} [ConditionallyCompleteLinearOrder α] (s : Set α) (h : ¬BddBelow s) : sInf s = sInf ∅ := csInf_of_not_bddBelow h
+-- the three signs of a norm
+example {E : Type*} [SeminormedAddCommGroup E] (x : E) : ((‖x‖₊ : NNReal) : ℝ) = ‖x‖ := coe_nnNorm x
+example {E : Type*} [SeminormedAddCommGroup E] (x : E) : ‖x‖ₑ = ENNReal.ofReal ‖x‖ := (ofReal_norm x).symm
+example {E : Type*} [SeminormedAddCommGroup E] (x : E) : ‖x‖ₑ.toReal = ‖x‖ := toReal_eNorm x
+-- topologies and complex numbers
 open Topology in example {X : Type*} (s t : TopologicalSpace X) : s ≤ t ↔ ∀ u, IsOpen[t] u → IsOpen[s] u := Iff.rfl
 open ComplexOrder in example (z w : ℂ) : z ≤ w ↔ z.re ≤ w.re ∧ z.im = w.im := Complex.le_def
 open ComplexOrder in example (z w : ℂ) : z < w ↔ z.re < w.re ∧ z.im = w.im := Complex.lt_def
@@ -139,3 +160,16 @@ example (x y : ℝ) (h : x < 0) : x ^ y = Real.exp (y * Real.log |x|) * Real.cos
   rw [Real.rpow_def_of_neg h, Real.log_abs, mul_comm y, mul_comm y]
 example (p : ℕ) : padicValInt p 0 = 0 := by simp [padicValInt]
 example (p : ℕ) : padicValRat p 0 = 0 := by simp [padicValRat, padicValInt]
+example (y : ℝ) (h : y ≠ 0) : (0 : NNReal) ^ y = 0 := NNReal.zero_rpow h
+example (y : ℝ) (h : y < 0) : (0 : ENNReal) ^ y = ⊤ := ENNReal.zero_rpow_of_neg h
+example (y : ℝ) (h : y < 0) : (⊤ : ENNReal) ^ y = 0 := ENNReal.top_rpow_of_neg h
+example : (0 : ENNReal) ^ (0 : ℝ) = 1 := ENNReal.rpow_zero
+-- complex powers
+example (x y : ℂ) (h : x ≠ 0) : x ^ y = Complex.exp (y * Complex.log x) := by rw [Complex.cpow_def_of_ne_zero h, mul_comm]
+example (x : ℂ) : (Complex.log x).im ∈ Set.Ioc (-Real.pi) Real.pi := ⟨Complex.neg_pi_lt_log_im x, Complex.log_im_le_pi x⟩
+example (x : ℂ) (h : x ≠ 0) : Complex.exp (Complex.log x) = x := Complex.exp_log h
+example : (0 : ℂ) ^ (0 : ℂ) = 1 := Complex.cpow_zero 0
+example (y : ℂ) (h : y ≠ 0) : (0 : ℂ) ^ y = 0 := Complex.zero_cpow h
+-- products are read from the left, and there are multiplications for which that matters
+example {A : Type*} [NonUnitalNonAssocSemiring A] (a b c : A) : a * b * c = (a * b) * c := rfl
+example : ∃ (M : Type) (_ : Mul M) (a b c : M), a * b * c ≠ a * (b * c) := ⟨ℤ, ⟨fun a b => a - b⟩, 0, 0, 1, by decide⟩

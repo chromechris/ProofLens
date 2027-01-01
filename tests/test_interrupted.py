@@ -40,16 +40,41 @@ def test_a_file_can_be_read_while_it_is_being_replaced(tmp_path):
                 assert safely.read_bytes(file) == data
             except Exception as e:
                 refused.append(e)
+            stop.wait(0.001)  # two that never let go of the file could hold it for good on a busy computer
 
-    readers = [threading.Thread(target=read) for _ in range(2)]
+    readers = [threading.Thread(target=read, daemon=True) for _ in range(2)]
     for t in readers:
         t.start()
-    for _ in range(40):
-        safely.write_bytes(file, data, last=False)
-    stop.set()
+    try:
+        for _ in range(40):
+            safely.write_bytes(file, data, last=False)
+    finally:
+        stop.set()
     for t in readers:
         t.join()
     assert not refused
+
+
+def test_a_part_that_has_not_changed_is_not_brought_up_to_date_again(controller, monkeypatch):
+    """The page is made anew after every part that is written. In a long file nearly all is as it was."""
+    from prooflens import explain
+    assert run(controller)["state"] == "done"
+    doc, path, looked = controller.doc, controller.out / "explanations.json", []
+    now = lambda: json.dumps(valid_cached(doc, path)["theorems"], sort_keys=True)  # noqa: E731
+    first = now()
+    monkeypatch.setattr(explain, "sheet", lambda *a, real=explain.sheet: looked.append(a[1].id) or real(*a))
+    tid, part = next((tid, sid) for tid, t in valid_cached(doc, path)["theorems"].items() for sid in t["subproofs"])
+    valid_cached(doc, path)["theorems"][tid]["subproofs"][part]["mathematician"].clear()
+    assert now() == first and not looked  # what a caller does with it is no concern of the next one
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    items = saved["theorems"][tid]["subproofs"][part]["mathematician"]
+    said = next(i for i in items if not i.get("exact") and not i.get("fixed"))
+    said["text"] = "Now $x_9 + y_9 = z_9$ follows."
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert now() != first and looked == [part]  # that one part, and by today's rules
+    texts = [i["text"] for i in valid_cached(doc, path)["theorems"][tid]["subproofs"][part]["mathematician"]]
+    assert not any("x_9" in t for t in texts) and looked == [part]
 
 
 @pytest.mark.parametrize("left", [b"", b"\0" * 400, b'{"theorems": {"t0": {"subpro', b"[1, 2]", b'{"theorems": 3}'])

@@ -4,7 +4,8 @@ from pathlib import Path
 
 from dataclasses import replace
 
-from prooflens.explain import (_fix_latex, _function_powers, _settled, brought_up_to_date, explain_document,
+from prooflens.explain import (_fix_latex, _function_powers, _left_to_the_model, _said_by_rule, _settled,
+                               brought_up_to_date, explain_document,
                                explain_subproof, missing_parts, rule_findings, sentence_problems, sheet,
                                valid_cached)
 from prooflens.model import build_document
@@ -24,6 +25,7 @@ def item(text, *lines):
 # What fixed code says for line 1 of `and_swap`, whatever the model wrote for it.
 OPENING = {"text": "What is given: $p$ and $q$ are statements. To prove: $p \\land q \\to q \\land p$.",
            "steps": ["t1"], "lines": [0], "fixed": True}
+FOR_A_LEARNER_OF_LEAN = {**OPENING, "text": "Given `p q : Prop`. The goal is `p ∧ q → q ∧ p`."}
 
 
 def problems(doc, thm, audience, items, sub=None):
@@ -57,6 +59,11 @@ def test_the_model_is_shown_the_exact_reading_line_by_line():
     assert "LEMMA STATEMENTS" in rewrite and "Nat.add_assoc : " in rewrite
 
 
+def but_for_formulas(found):
+    """What is found apart from formulas that the proof does not have: the sentences of some tests are made up."""
+    return [p for p in found if "does not occur in this part of the proof" not in p[1]]
+
+
 def test_complete_explanation_passes():
     doc, thm = and_swap()
     items = [
@@ -69,10 +76,15 @@ def test_complete_explanation_passes():
 
 def test_line_nobody_restates_is_reported():
     doc, thm = and_swap()
-    found = problems(doc, thm, "mathematician", [item("Assume $p \\land q$.", 2)])
+    found = problems(doc, thm, "lean_learner", [item("Assume $p \\land q$.", 2)])
     assert len(found) == 1 and found[0][0] == 0
     assert "line 3 [step: constructor]" in found[0][1] and "line 5 [step: exact h.1]" in found[0][1]
     assert "line 1" not in found[0][1]  # restating the goal is optional
+    # What a step assumes, brings in or splits is said by fixed code to those who do not know Lean: it need not be restated.
+    ((_, missed),) = problems(doc, thm, "mathematician", [item("It is part of the assumption.", 4)])
+    assert "line 5 [step: exact h.1]" in missed and "line 2" not in missed and "line 3" not in missed
+    assert problems(doc, thm, "mathematician", [item("Both are parts of the assumption.", 4, 5)]) == []
+    assert "line 2 [step: intro h]" in problems(doc, thm, "lean_learner", [item("Use `h`.", 4, 5)])[-1][1]
 
 
 def test_item_without_lines_is_reported():
@@ -122,7 +134,7 @@ def test_number_that_occurs_nowhere_in_the_part_is_reported():
     # 0, 1 and 2 arrive with ordinary notation and are let through.
     assert problems(doc, thm, "mathematician", [item("Assume $p \\land q$ with $0 < 1$.", 2), *rest]) == []
     # An index on a variable is a name, not a number of the proof.
-    assert problems(doc, thm, "mathematician", [item("Assume $h_1 : p \\land q$.", 2), *rest]) == []
+    assert but_for_formulas(problems(doc, thm, "mathematician", [item("Assume $h_1 : p \\land q$.", 2), *rest])) == []
     doc = load("MathlibBasics")
     amgm = doc.theorems[0]  # two_mul_le_add_sq': 0 and 2 occur, 4 does not
     fine = [item("We have $0 \\le (a-b)^2$.", 2), item("Expand.", 3, 4), item("So $0 \\le a^2 - 2ab + b^2$.", 5)]
@@ -144,7 +156,7 @@ def test_lean_vocabulary_only_matters_for_non_lean_readers():
 def test_ordinary_words_and_maths_are_not_flagged():
     doc, thm = and_swap()
     items = [item("We obtain the exact claim $rw = simp$ and decide it.", 2, 3, 4, 5)]
-    assert problems(doc, thm, "mathematician", items) == []
+    assert but_for_formulas(problems(doc, thm, "mathematician", items)) == []
 
 
 def test_latex_broken_by_json_escapes_is_repaired():
@@ -184,6 +196,9 @@ def test_slips_of_form_are_put_right_without_asking_the_model():
     assert _fix_latex("(inside the step of line 2) [step: rw [h, add_comm]] The claim becomes $b$.") == \
         "The claim becomes $b$."
     assert _fix_latex("[step: `exact this hn`] Done; see [step: never closed") == "Done; see [step: never closed"
+    # A set written as a formula, but not between dollar signs, would show with its backslashes.
+    assert _fix_latex(r"The point is in the convex hull of \{p, q, a_{z} \cdot x\}, as $\{p\} \subseteq \{p, q\}$ and `{a} = s` show.") == \
+        r"The point is in the convex hull of $\{p, q, a_{z} \cdot x\}$, as $\{p\} \subseteq \{p, q\}$ and `{a} = s` show."
 
 
 def test_raw_symbols_inside_maths_are_reported():
@@ -199,21 +214,21 @@ def test_invented_result_of_an_automation_step_is_reported():
     thm = doc.theorems[4]  # length_append': line 3 is `simp` on the nil case, line 4 the cons case
     frame, rest = item("By induction on the list.", 2), item("The other case is treated separately.", 4)
     invented = [frame, item("In the base case the claim simplifies to $|ys| = |ys|$.", 3), rest]
-    assert [(p[0], "automation" in p[1]) for p in problems(doc, thm, "lean_learner", invented)] == [(2, True)]
+    assert [(p[0], "automation" in p[1]) for p in but_for_formulas(problems(doc, thm, "lean_learner", invented))] == [(2, True)]
     honest = [frame, item("The base case $|ys| = 0 + |ys|$ follows by routine simplification.", 3), rest]
-    assert problems(doc, thm, "lean_learner", honest) == []
+    assert but_for_formulas(problems(doc, thm, "lean_learner", honest)) == []
     # A step whose resulting claim Lean does record may be described as a reduction.
     case = thm.nodes()["t4.1.2"]  # line 2: simp only [...], line 3: omega
     recorded = [item("The claim reduces to $a + b + 1 = a + 1 + b$.", 2), item("That is arithmetic.", 3)]
-    assert problems(doc, thm, "lean_learner", recorded, sub=case) == []
+    assert but_for_formulas(problems(doc, thm, "lean_learner", recorded, sub=case)) == []
 
 
 def test_unknown_latex_commands_are_reported():
     doc, thm = and_swap()
     lines = (2, 3, 4, 5)
     fine = [item("Let $x \\in \\mathbb{R}$ with $\\lvert x \\rvert \\le \\frac{a}{b}$ and $g \\circ f$.", *lines)]
-    assert problems(doc, thm, "lean_learner", fine) == []
-    (found,) = problems(doc, thm, "lean_learner", [item("Let $x, y \\rin \\alpha$.", *lines)])
+    assert but_for_formulas(problems(doc, thm, "lean_learner", fine)) == []
+    (found,) = but_for_formulas(problems(doc, thm, "lean_learner", [item("Let $x, y \\rin \\alpha$.", *lines)]))
     assert found[0] == 1 and "\\rin" in found[1] and "\\alpha" not in found[1]
 
 
@@ -221,11 +236,11 @@ def test_lean_notation_inside_maths_is_reported_but_text_labels_are_fine():
     doc, thm = and_swap()
     lines = (2, 3, 4, 5)
     fine = [item("So $\\text{length}(xs) + a = |xs| + a$ and $f(x).$", *lines)]
-    assert problems(doc, thm, "mathematician", fine) == []
-    (found,) = problems(doc, thm, "undergraduate", [item("So $(x :: xs ++ ys).length = n$.", *lines)])
+    assert but_for_formulas(problems(doc, thm, "mathematician", fine)) == []
+    (found,) = but_for_formulas(problems(doc, thm, "undergraduate", [item("So $(x :: xs ++ ys).length = n$.", *lines)]))
     for spelling in ("::", "++", ").length"):
         assert spelling in found[1]
-    assert problems(doc, thm, "lean_learner", [item("So $(x :: xs).length = n$.", *lines)]) == []
+    assert but_for_formulas(problems(doc, thm, "lean_learner", [item("So $(x :: xs).length = n$.", *lines)])) == []
 
 
 class ScriptedModel:
@@ -303,7 +318,7 @@ def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     rewritten = {"text": "It suffices to prove $q$ and $p$; both are parts of the assumption."}
     model = ScriptedModel([bad, good, OK, doubt("vague"), rewritten, OK])
 
-    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    answer, findings = explain_subproof(model, thm, thm.root, "lean_learner", doc.consts)
 
     # The model's own sentence about the goal is not even checked: fixed code says what is to be proved.
     write, repair, review1, review2, rewrite, review3 = model.requests
@@ -317,8 +332,8 @@ def test_each_sentence_is_checked_alone_and_a_doubted_one_gets_one_rewrite():
     assert "It suffices to prove $q$ and $p$" in review3[0]["content"]
     assert findings == []
     # Stored for the page: the steps to highlight and the Exact lines (from 0) each sentence restates.
-    assert answer == {"title": "Swap", "items": [
-        OPENING,
+    assert answer == {"title": "", "items": [  # no title is taken from the model (see test_titles)
+        FOR_A_LEARNER_OF_LEAN,
         {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]},
         {"text": rewritten["text"], "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]},
     ]}
@@ -330,10 +345,10 @@ def test_sentence_that_fails_twice_is_replaced_by_the_exact_lines():
                                        item("Prove each half from it.", 3, 4, 5)]}
     model = ScriptedModel([good, OK, doubt("vague"), {"text": "Both halves hold."}, doubt("still vague")])
 
-    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    answer, findings = explain_subproof(model, thm, thm.root, "lean_learner", doc.consts)
 
     goal, first, *rest = answer["items"]
-    assert goal == OPENING  # the goal of the part, which this writer left out; that is no finding
+    assert goal == FOR_A_LEARNER_OF_LEAN  # the goal of the part, which this writer left out; that is no finding
     assert first == {"text": "Assume $p \\land q$.", "steps": ["t1.1"], "lines": [1]}
     # No sentence in doubt reaches the page: Lean's own lines stand in for it.
     assert [(it["exact"], it["lean"], it["lines"]) for it in rest] == [
@@ -367,8 +382,8 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
             return reply
 
     # No answer at all for the part: every step is shown exactly, and the page says why.
-    answer, findings = explain_subproof(Failing([cut_off]), thm, thm.root, "mathematician", doc.consts)
-    assert answer["items"][0] == OPENING
+    answer, findings = explain_subproof(Failing([cut_off]), thm, thm.root, "lean_learner", doc.consts)
+    assert answer["items"][0] == FOR_A_LEARNER_OF_LEAN
     assert [it.get("exact") for it in answer["items"][1:]] == [True] * 4 and len(findings) == 4
     assert all("no usable answer" in f["problem"] and "cut off" in f["problem"] for f in findings)
 
@@ -376,7 +391,7 @@ def test_unusable_answer_costs_only_the_sentences_that_needed_it():
     good = {"title": "Swap", "items": [item("Assume $p \\land q$.", 2),
                                        item("Prove each half from it.", 3, 4, 5)]}
     answer, findings = explain_subproof(Failing([good, cut_off, cut_off, OK]), thm, thm.root,
-                                        "mathematician", doc.consts)
+                                        "lean_learner", doc.consts)
     assert [it.get("exact", False) for it in answer["items"]] == [False, True, False]  # goal, line 2, the rest
     assert "could not be checked" in findings[0]["problem"] and len(findings) == 1
 
@@ -394,7 +409,7 @@ def test_rule_failure_needs_no_review_and_the_rewrite_is_checked_by_both():
     # sentence 2 fails a rule, so it goes straight to a rewrite, which is then reviewed; 3; 4.
     model = ScriptedModel([told, told, OK, fixed, OK, OK, OK])
 
-    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    answer, findings = explain_subproof(model, thm, thm.root, "lean_learner", doc.consts)
 
     assert "backward step" in model.requests[3][0]["content"]  # the rewrite is told the rule it broke
     assert [it["text"] for it in answer["items"]][2] == fixed["text"] and findings == []
@@ -474,7 +489,8 @@ def test_lean_notation_and_labels_are_kept_from_readers_who_do_not_know_lean():
         return " ".join(p for _, p in problems(doc, thm, reader, [item(text, line)]))
 
     # Lean's way of applying a function, and of taking a part of a fact.
-    for formula in ("$n! < k.succ!$", "$n! < k'.succ!$", "$n.\\text{descFactorial}(k) \\le n^k$", "$h.1$"):
+    for formula in ("$n! < k.succ!$", "$n! < k'.succ!$", "$n.\\text{descFactorial}(k) \\le n^k$", "$h.1$",
+                    "$\\forall \\{n m \\in \\mathbb{N}\\}, n < m$"):
         assert "uses Lean notation" in found(f"We must prove {formula}.")
     assert "uses Lean notation" not in found("We must prove $n! < (k + 1)!$, about $1.5$ times more.")
     # Lean's name for a contradiction.
@@ -1186,6 +1202,11 @@ def test_names_that_look_alike_or_look_like_other_signs():
     assert "It writes a' as if it were a number" in said("Let $a'$ and $b'$ be integers with $a' = 2$ and $b' = a'$.")
     assert "as if it were" in said("Substituting the values of $a'$ and $b'$, it remains to prove $2^2 = 4$.")
     assert "as if it were" not in said("We have $a''' = 2$ by $a'' : a''' = 2$, and $b' = a'''$.")
+    # y' is a number that was given a value: the `=` of `:=` does not make a fact of it
+    sh.shown[0] = "Given `y' : ℚ := f y`, `hy : y' = f y`. To prove: `y' < 2`."
+    assert "as if it were" not in said("In the case $y' = 0$, we have $y' < 2$.")
+    sh.shown[0] = "Given `y' : b ≤ a := h`. To prove: `b < a + 1`."
+    assert "It writes y' as if it were a number" in said("We have $y' = 2$.")
     # f '' s is the image of s, not a second derivative
     sh.text = sh.shown[0] = "To prove: `f '' s ⊆ f '' (t ∩ u)`."
     assert _settled("We show $f''s \\subseteq f''(t \\cap u)$ and $f x \\in f\\text{''}t_1$.", sh, [1], "mathematician") == \
@@ -1239,12 +1260,12 @@ def test_saved_openings_by_the_model_give_way_to_those_of_fixed_code():
             {"text": "Both halves hold.", "steps": ["t1.2", "t1.3", "t1.4"], "lines": [2, 3, 4]}]
     by_model = {"text": "We prove that $p$ implies $q$.", "steps": ["t1"], "lines": [0]}  # which is wrong
     in_lean = {"exact": True, "lean": "", "text": "Given `p q : Prop`. To prove: `p ∧ q → q ∧ p`.", "steps": ["t1"], "lines": [0]}
-    about_it = [{"item": 1, "problem": "vague", "source": "model", "subproof": "t1", "audience": "mathematician"},
-                {"item": 3, "problem": "vague", "source": "model", "subproof": "t1", "audience": "mathematician"}]
+    about_it = [{"item": 1, "problem": "vague", "source": "model", "subproof": "t1", "audience": "lean_learner"},
+                {"item": 3, "problem": "vague", "source": "model", "subproof": "t1", "audience": "lean_learner"}]
     for first in (by_model, in_lean):
-        old = {"subproofs": {"t1": {"title": "Swap", "mathematician": [first, *rest]}}, "findings": about_it}
+        old = {"subproofs": {"t1": {"title": "Swap", "lean_learner": [first, *rest]}}, "findings": about_it}
         new = brought_up_to_date(json.loads(json.dumps(old)), thm, doc.consts)
-        assert new["subproofs"]["t1"]["mathematician"] == [OPENING, *rest]
+        assert new["subproofs"]["t1"]["lean_learner"] == [FOR_A_LEARNER_OF_LEAN, *rest]
         assert [f["item"] for f in new["findings"]] == [3]  # what was said about the old sentence goes with it
         assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new
 
@@ -1253,5 +1274,189 @@ def test_an_opening_joined_to_a_step_is_said_by_fixed_code_all_the_same():
     doc, thm = and_swap()
     joined = {"title": "Swap", "items": [item("Assume $p \\land q$; we show $q \\land p$.", 1, 2),
                                          item("Prove each half from it.", 3, 4, 5)]}
-    answer, _ = explain_subproof(ScriptedModel([joined, OK, OK]), thm, thm.root, "mathematician", doc.consts)
-    assert answer["items"][0] == OPENING and len(answer["items"]) == 3
+    answer, _ = explain_subproof(ScriptedModel([joined, OK, OK]), thm, thm.root, "lean_learner", doc.consts)
+    assert answer["items"][0] == FOR_A_LEARNER_OF_LEAN and len(answer["items"]) == 3
+
+
+def test_a_sentence_about_a_goal_and_a_step_stands_at_the_step():
+    # The part proves the fact `h3 : q → p`: line 1 says so, line 2 says what is to be proved, line 3 is `intro hq`. A sentence for
+    # all three must not stand before "to prove: q → p", since the claim is p by then.
+    import gzip
+    fixtures = ROOT / "tests/fixtures"
+    doc = build_document(json.loads(gzip.decompress((fixtures / "Principles.trace.json.gz").read_bytes())),
+                         (fixtures / "Principles.lean").read_text(encoding="utf-8"))
+    thm = next(t for t in doc.theorems if t.name == "Principles.iff_at_the_end")
+    part = next(s for s in thm.subproofs() if s.id.endswith(".1"))
+    sh = sheet(thm, part, doc.consts)
+    assert [bool(line["lean"]) for line in sh.lines][:3] == [False, False, True] and len(sh.lines) == 5
+    joined, rest = item("Assume $q$; it remains to prove $p$.", 1, 2, 3), item("Suppose $p$ is false; the facts then contradict each other.", 4, 5)
+    answer, _ = explain_subproof(ScriptedModel([{"title": "", "items": [joined, rest]}, OK, OK]), thm, part, "lean_learner", doc.consts)
+    assert [i["lines"] for i in answer["items"]] == [[0], [1], [0, 1, 2], [3, 4]]
+    assert "`q → p`" in answer["items"][1]["text"]
+    # And so in a reading that was saved in the other order.
+    saved = [answer["items"][n] for n in (0, 2, 1, 3)]
+    entry = {"key": "k", "findings": [{"item": 2, "problem": "about the joined one", "source": "model", "subproof": part.id, "audience": "lean_learner"}],
+             "subproofs": {part.id: {"title": "", "lean_learner": saved}}}
+    now = brought_up_to_date(entry, thm, doc.consts)
+    assert now["subproofs"][part.id]["lean_learner"] == answer["items"]
+    assert [f["item"] for f in now["findings"]] == [3]  # what was noted of a sentence goes with it
+
+
+def test_a_formula_that_the_proof_does_not_have_is_reported():
+    doc = load("MathlibBasics")
+    amgm = doc.theorems[0]  # two_mul_le_add_sq': `0 ≤ (a - b) ^ 2`, `(a - b) ^ 2 = a ^ 2 - 2 * a * b + b ^ 2`
+    sh = sheet(amgm, amgm.root, doc.consts)
+    line = next(n for n, shown in enumerate(sh.shown, 1) if "0 ≤ (a - b) ^ 2" in shown)
+    said = lambda text: sentence_problems(sh, "mathematician", {"lines": [line], "text": text})
+    assert said("We have $(a-b)^2 \\ge 0$.") == []
+    (problem,) = said("We have $(a+b)^2 \\ge 0$.")
+    assert "The formula $(a+b)^2 \\ge 0$ does not occur" in problem and "`h : 0 ≤ (a - b) ^ 2`" in problem
+    assert sh.formulas is not None  # read once for the whole part
+
+
+def test_a_formula_with_other_things_under_the_fraction_bar_is_reported():
+    from handmade import _document, goal
+    source = "theorem t (a b c d : ℚ) (h : a / (b + c) = d) : d = a / (b + c) := by\n  exact h.symm\n"
+    start = goal("g0", "d = a / (b + c)", *[(n, "ℚ", False) for n in "abcd"], ("h", "a / (b + c) = d", True))
+    proof = source[source.index("by\n"):].rstrip()
+    (thm,) = _document(source, proof, [(None, "Lean.Parser.Term.byTactic", proof, [start], []),
+                                       (0, "Lean.Parser.Tactic.exact", "exact h.symm", [start], [])]).theorems
+    sh = sheet(thm, thm.root, {})
+    said = lambda text: sentence_problems(sh, "mathematician", {"lines": [2], "text": text})
+    assert said("This is the fact $\\frac{a}{b + c} = d$, read from right to left.") == []
+    (problem,) = said("This is the fact $\\frac{a}{b} + c = d$, read from right to left.")
+    assert "other things stand under a fraction bar" in problem and "`h : a / (b + c) = d`" in problem
+
+
+def test_code_that_the_proof_does_not_have_is_reported():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    said = lambda text: [p for p in sentence_problems(sh, "lean_learner", {"lines": [2], "text": text}) if "nowhere" in p]
+    for text in ("The fact `h : p ∧ q` is assumed.", "From `p ∧ q` we get `q`.", "The goal is `q ∧ p`.", "Here `intro h …` begins."):
+        assert said(text) == [], text
+    (problem,) = said("The fact `h : p \\\\ q` is assumed.")
+    assert "nowhere in this part of the proof" in problem
+
+
+def test_a_saved_sentence_with_a_formula_of_its_own_gives_way():
+    doc = load("MathlibBasics")
+    thm = doc.theorems[0]
+    model = ScriptedModel([])
+    sh = sheet(thm, thm.root, doc.consts)
+    steps = [n for n in range(len(sh.lines)) if sh.lines[n]["lean"]]
+    saved = [{"text": "We have $(a+b)^2 \\ge 0$.", "lines": [steps[0]], "steps": sh.lines[steps[0]]["steps"]},
+             {"text": "The rest is arithmetic.", "lines": steps[1:], "steps": sh.lines[steps[1]]["steps"]}]
+    entry = {"key": model.name, "subproofs": {thm.root.id: {"title": "", "mathematician": saved}}, "findings": []}
+    now = brought_up_to_date(entry, thm, doc.consts)["subproofs"][thm.root.id]["mathematician"]
+    texts = [i["text"] for i in now]
+    assert "The rest is arithmetic." in texts and not any("(a+b)^2" in t for t in texts)
+    gone = next(i for i in now if i.get("exact"))
+    assert gone["lines"] == [steps[0]] and gone["said"]
+    (finding,) = entry["findings"]
+    assert "does not occur in this part of the proof" in finding["problem"] and now[finding["item"] - 1] is gone
+
+
+def test_leans_way_to_write_a_function_is_for_those_who_know_it():
+    # `fin_cases i` leaves `w ((fun i => i) ⟨0, ⋯⟩)`, which is w(0): a sentence for a mathematician that copies the function
+    # is asked for again, and a saved one gives way to what fixed code says of the line.
+    from handmade import _document, goal
+    source = "theorem t (w : Fin 3 → ℝ) (h : ∀ i, 0 ≤ w i) : 0 ≤ w ((fun i => i) ⟨0, by decide⟩) := by\n  exact h 0\n"
+    start = goal("g0", "0 ≤ w ((fun i => i) ⟨0, ⋯⟩)", ("w", "Fin 3 → ℝ", False), ("h", "∀ (i : Fin 3), 0 ≤ w i", True))
+    proof = source[source.index("by\n"):].rstrip()
+    (thm,) = _document(source, proof, [(None, "Lean.Parser.Term.byTactic", proof, [start], []),
+                                       (0, "Lean.Parser.Tactic.exact", "exact h 0", [start], [])]).theorems
+    sh = sheet(thm, thm.root, {})
+    copied = "By the known fact, $0 \\le w((\\text{fun } i \\Rightarrow i) \\langle 0, \\dots \\rangle)$."
+    said = lambda text, reader: [p for p in sentence_problems(sh, reader, {"lines": [2], "text": text}) if "notation for a function" in p]
+    assert said(copied, "mathematician") and said(copied, "undergraduate") and not said(copied, "lean_learner")
+    assert said("Take $\\lambda x. x + 1$.", "mathematician") and said("Take $\\operatorname{fun} x \\mapsto x$.", "undergraduate")
+    for text in ("This is $0 \\le w(0)$.", "Take $x \\mapsto x + 1$.", "We have $\\lambda x \\le y$, with $y = \\lambda x$.", "Here `fun i => i` is meant."):
+        assert not said(text, "mathematician"), text
+    steps = sh.lines[1]["steps"]
+    entry = {"key": "k", "findings": [], "subproofs": {thm.root.id: {
+        "title": "", **{reader: [{"text": copied, "lines": [1], "steps": steps}] for reader in ("mathematician", "lean_learner")}}}}
+    now = brought_up_to_date(entry, thm, {})["subproofs"][thm.root.id]
+    assert next(i for i in now["mathematician"] if i["lines"] == [1])["said"] == (
+        "From $\\forall i \\in \\{0, 1, 2\\},\\ 0 \\le w(i)$, this proves that $0 \\le w(0)$.")
+    assert next(i for i in now["lean_learner"] if i["lines"] == [1])["text"] == copied
+
+
+ASSUMED = {"text": "Suppose that $p \\land q$. We now have to prove that $q \\land p$.", "steps": ["t1.1"], "lines": [1], "fixed": True}
+IN_TWO = {"text": "It now suffices to prove 2 claims, each separately: (1) $q$; (2) $p$.", "steps": ["t1.2"], "lines": [2], "fixed": True}
+
+
+def test_what_a_step_assumes_or_splits_is_said_by_fixed_code():
+    doc, thm = and_swap()
+    told = {"title": "", "items": [item("Assume $p$ and $q$.", 2), item("Split it.", 3), item("Both are parts of the assumption.", 4, 5)]}
+    for audience in ("mathematician", "undergraduate"):
+        model = ScriptedModel([told, OK])  # its sentences for lines 2 and 3 are not even checked
+        answer, findings = explain_subproof(model, thm, thm.root, audience, doc.consts)
+        assert answer["items"] == [OPENING, ASSUMED, IN_TWO, {"text": "Both are parts of the assumption.", "steps": ["t1.3", "t1.4"], "lines": [3, 4]}]
+        assert findings == [] and len(model.requests) == 2 and "THE SENTENCE:\nBoth are" in model.requests[1][0]["content"]
+    # Nothing is asked for twice where the model says only what fixed code says anyway, and nothing is noted against it.
+    model = ScriptedModel([{"title": "", "items": []}, {"title": "", "items": []}])
+    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    assert answer["items"][:3] == [OPENING, ASSUMED, IN_TWO] and [f["item"] for f in findings] == [4, 5]
+
+
+def test_a_sentence_that_also_tells_such_a_step_is_asked_for_again_without_it():
+    doc, thm = and_swap()
+    told = {"title": "", "items": [item("Assume $p \\land q$; the first half is part of it.", 2, 3, 4), item("So is the other.", 5)]}
+    model = ScriptedModel([told, {"text": "The first half is part of the assumption."}, OK, OK])
+    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    asked = model.requests[1][0]["content"]
+    assert "line 4:" in asked and "line 2:" not in asked and "line 3:" not in asked and "told elsewhere on the page" in asked
+    assert [i["lines"] for i in answer["items"]] == [[0], [1], [2], [3], [4]] and findings == []
+    assert answer["items"][3]["text"] == "The first half is part of the assumption."
+    # Where no sentence for the rest of it passes, the reader is told so of that step alone.
+    model = ScriptedModel([told, {"text": "It is so."}, doubt("vague"), OK])
+    answer, findings = explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    assert answer["items"][1:3] == [ASSUMED, IN_TWO] and answer["items"][3]["exact"] and [f["item"] for f in findings] == [4]
+
+
+def test_what_is_left_of_a_sentence_is_asked_for_in_runs_of_lines():
+    doc, thm = and_swap()
+    sh = sheet(thm, thm.root, doc.consts)
+    left = lambda *lines: _left_to_the_model(sh, list(lines), "mathematician")
+    assert left(4, 5) == [[4, 5]] and left(2, 3, 4, 5) == [[4, 5]] and left(2, 4) == [[4]] and left(3, 5) == [[5]]
+    assert left(1, 4) == [[1, 4]]  # a goal it only touches on stays with it
+    sh.words[2], sh.words[3] = "Assume `p ∧ q`.", ""  # fixed code has no words, or not for all of it: the model tells the step
+    assert left(2, 3, 4, 5) == [[2, 3, 4, 5]] and not _said_by_rule(sh, 2, "mathematician") and not _said_by_rule(sh, 3, "undergraduate")
+    sh.words[4] = "This proves that $q$."
+    assert not _said_by_rule(sh, 4, "mathematician")  # a step that makes no new goal is the model's
+    sh.words[2] = "Suppose that $p \\land q$."
+    assert _said_by_rule(sh, 2, "undergraduate") and not _said_by_rule(sh, 2, "lean_learner")
+    assert left(1, 2, 3, 4, 5) == [[3, 4, 5]]
+    doc = load("MathlibBasics")  # and in two runs, where fixed code speaks between them
+    thm = next(t for t in doc.theorems if t.name == "injective_comp'")
+    sh = sheet(thm, thm.root, doc.consts)
+    assert [n for n in sh.step_lines() if _said_by_rule(sh, n, "mathematician")] == [2] and sh.step_lines() == [2, 3, 4, 5]
+    sh.lines[3] = {**sh.lines[3], "text": "Introduces `x : α`; the claim is unchanged."}
+    sh.words[4] = "This brings in $x \\in \\alpha$."
+    assert _left_to_the_model(sh, [3, 4, 5], "mathematician") == [[3], [5]]
+
+
+def test_a_saved_sentence_about_such_a_step_gives_way_when_the_reading_is_opened():
+    doc, thm = and_swap()
+    halves = {"text": "Both are parts of the assumption.", "steps": ["t1.3", "t1.4"], "lines": [3, 4]}
+    first = {"text": "Assume $p$ and $q$.", "steps": ["t1.1"], "lines": [1]}
+    about = lambda n: {"item": n, "problem": "vague", "source": "model", "subproof": "t1", "audience": "mathematician"}
+    def opened(items, findings):
+        old = {"subproofs": {"t1": {"title": "", "mathematician": items}}, "findings": findings}
+        new = brought_up_to_date(json.loads(json.dumps(old)), thm, doc.consts)
+        assert brought_up_to_date(json.loads(json.dumps(new)), thm, doc.consts) == new
+        return new["subproofs"]["t1"]["mathematician"], new["findings"]
+    split = {"text": "Split it.", "steps": ["t1.2"], "lines": [2]}
+    items, findings = opened([OPENING, first, split, halves], [about(2), about(4)])
+    assert items == [OPENING, ASSUMED, IN_TWO, halves] and findings == [about(4)]
+    # A line shown as it stands, since the model's sentence for it had not passed, is said in words now, and no more is noted of it.
+    shown = {"text": "Adds the known fact `h : p ∧ q`; the claim becomes `q ∧ p`.", "lean": "intro h", "steps": ["t1.1"], "lines": [1], "exact": True}
+    items, findings = opened([OPENING, shown, split, halves], [about(2)])
+    assert items == [OPENING, ASSUMED, IN_TWO, halves] and findings == []
+    # A sentence that told such a step and others: no model is asked here, so fixed code speaks for all of its lines.
+    joined = {"text": "Assume $p \\land q$, split, and use it.", "steps": ["t1.1", "t1.2", "t1.3"], "lines": [1, 2, 3]}
+    last = {"text": "So is $p$.", "steps": ["t1.4"], "lines": [4]}
+    items, findings = opened([OPENING, joined, last], [])
+    assert items[:3] == [OPENING, ASSUMED, IN_TWO] and items[4] == last
+    assert items[3]["exact"] and items[3]["said"] == "From $p \\land q$, this proves that $q$."
+    assert [(f["item"], f["source"]) for f in findings] == [(4, "rule")] and "now said by fixed rules" in findings[0]["problem"]

@@ -718,7 +718,7 @@ class Controller:
                 self._careful_pace[1] += event["seconds"]
                 self.job.update(done=told["checked"], left=round(told["left"] * self._careful_seconds()))
             if event["turned_down"]:
-                self._show()  # Lean's exact line is on screen in its place at once
+                self._show()  # what Lean recorded is on screen in its place at once
 
         self._show()
         try:

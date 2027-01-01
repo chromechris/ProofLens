@@ -104,12 +104,13 @@ def _flat(operands: list[str], kind: str) -> list[str]:
     return out
 
 
-def _of_lean(code: str) -> list[tuple[str, list[Counter]]]:
+@lru_cache(maxsize=4096)  # what is known in a part stands beside many of its lines
+def _of_lean(code: str) -> tuple[tuple[str, list[Counter]], ...]:
     """The compositions in Lean's text: which order each is in, and the names in what is composed."""
     found = [(c.kind, [_names(o) for o in _flat(c.operands, c.kind)]) for c in _chains(_tokens(code)) if c.kind]
     for a, how, b in re.findall(r"([\w.'✝]+|\([^()]*\))\.(comp|trans) ([\w.'✝]+|\([^()]*\))", code):
         found.append((AFTER if how == "comp" else THEN, [_names(a), _names(b)]))
-    return found
+    return tuple(found)
 
 
 def _alike(a: Counter, b: Counter) -> float:

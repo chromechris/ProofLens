@@ -118,6 +118,8 @@ def _applied(maths: str, f: str, x: str, after: str, write) -> str:
 
 def _powers_of_values(text: str, record: str) -> str:
     """Lean's `f x ^ n` is the power of a value, (f x)^n. Written f x^n it reads as f of a power."""
+    if "^" not in text:
+        return text  # the record is long, and the same for every sentence of a part
     pairs = {(f, x) for f, x in re.findall(_ALONE + "(" + _NAME + r") (" + _NAME + r") \^", record)
              if f not in _NOT_FUNCTIONS}
     for f, x in pairs:
@@ -131,6 +133,8 @@ def _powers_of_values(text: str, record: str) -> str:
 
 def _power_series(text: str, record: str) -> str:
     """`k⟦X⟧`, the formal power series, told as k⟨X⟩ or k(X), which are other rings."""
+    if "X" not in text or "⟦X⟧" not in record:
+        return text
     for ring in set(re.findall(r"(" + _NAME + r")⟦X⟧", record)):
         said = r"(" + _spelled(ring) + r")\s*"
         others = [r"\\langle\s*X\s*\\rangle(?![A-Za-z])"] if f"{ring}⟨X⟩" not in record else []
@@ -206,6 +210,8 @@ _CLASSES_RE = re.compile(r"\b(\w*[Rr]ing) (" + _NAME + r")")
 
 def _semirings(text: str, record: str) -> str:
     """"Let R be a ring" where Lean only has a semiring."""
+    if "ring" not in text:
+        return text
     kinds: dict[str, set[str]] = {}
     for kind, name in _CLASSES_RE.findall(record):
         kinds.setdefault(name, set()).add(kind)
@@ -253,6 +259,8 @@ def _values(text: str, record: str) -> str:
     """`f' x`, a function applied to x, printed f'x: a product to a reader who does not know Lean."""
     functions = {n for names in re.findall(r"`((?:" + _NAME + r" )+): [^`]*→[^`]*`", record) for n in names.split()
                  if len(n.rstrip("'")) == 1}
+    if not functions:
+        return text
     for f, x in set(re.findall(_ALONE + r"([^\W\d_]'*) ([^\W\d_]'*)(?![\w'✝.])", record)):
         if f not in functions or re.search(r"(?<![\w.'])" + re.escape(f) + " " + re.escape(x) + r" (?:: |[^\W\d_]\b)", record):
             continue
@@ -307,6 +315,8 @@ def _is(said: str, lean: str) -> bool:
 
 def over_the_right_way(text: str, record: str) -> str:
     """"R is an algebra over S" where Lean has `Algebra R S`, S as an algebra over R: turned round."""
+    if " over " not in text:
+        return text
     pairs = [(a, b) for a, b in _OVER_RE.findall(record) if a != b]
     if not pairs:
         return text

@@ -530,7 +530,16 @@ BEHIND = {"Initial": "{0} is an initial functor", "IsBasis": "{1} is a basis of 
 }
 # Kinds of things that always share something, 0 or 1 or the like: two of them are never disjoint as sets.
 SUBSTRUCTURES = ("Submodule", "Subspace", "Subgroup", "AddSubgroup", "Submonoid", "AddSubmonoid", "Ideal", "LieSubmodule", "LieIdeal",
-                 "LieSubalgebra", "Subalgebra", "IntermediateField", "Subring", "Subsemiring", "Subfield", "TwoSidedIdeal", "ClosedSubmodule")
+                 "LieSubalgebra", "Subalgebra", "IntermediateField", "Subring", "Subsemiring", "Subfield", "TwoSidedIdeal", "ClosedSubmodule",
+                 "NonUnitalSubring", "NonUnitalSubsemiring", "NonUnitalSubalgebra", "NonUnitalStarSubalgebra", "HomogeneousIdeal",
+                 "HomogeneousSubmodule", "PointedCone")
+# Of these, what Lean carries over with an arrow to a plain subspace. `↑I` of any other is the set of its elements.
+WITHIN_SUBSPACES = {"LieSubmodule", "LieIdeal", "LieSubalgebra", "ClosedSubmodule", "HomogeneousSubmodule"}
+# Functions whose values are subspaces, and how many things they take where that tells them from others of
+# the name: `MvPolynomial.supported R s` is a subalgebra, `Ideal.span s` is found by its first name.
+SUBSPACES = {"span": 2, "supported": 3, **dict.fromkeys((
+    "eigenspace", "genEigenspace", "maxGenEigenspace", "weightSpace", "genWeightSpace", "genWeightSpaceOf", "rootSpace", "corootSpace",
+    "posFittingComp", "posFittingCompOf"), 0)}
 # What kind of thing an object is. The rest are said by their notation: x \in M, f : A \to B.
 THINGS = {
     "Set": "a subset of {0}", "Finset": "a finite subset of {0}", "Subgroup": "a subgroup of {0}", "AddSubgroup": "an additive subgroup of {0}",
@@ -623,12 +632,16 @@ BY_KIND = {
     **{("Disjoint", kind): f"the intersection of {{0}} and {{1}} is as small as it can be: the least {least}" for kind, least in {
         "Subring": "subring", "Subsemiring": "subsemiring", "Subfield": "subfield", "Subalgebra": "subalgebra", "StarSubalgebra": "star subalgebra",
         "IntermediateField": "intermediate field"}.items()},
+    ("Disjoint", "a part of its own kind"): "the intersection of {0} and {1} is as small as it can be",
+    **{("Disjoint", kind): "{0} and {1} have no edge in common" for kind in ("SimpleGraph", "Digraph")},
 }
 # The same, by what the second thing is: `NormedSpace K E` where E has only a seminorm.
 _SEMI = ("SeminormedAddCommGroup", "SeminormedRing", "SeminormedCommRing", "NonUnitalSeminormedRing")
 BY_SECOND = {(name, kind): words for kind in _SEMI for name, words in {
     "NormedSpace": "{1} is a seminormed space over {0}", "NormedAlgebra": "{1} is a seminormed algebra over {0}",
     "InnerProductSpace": "{1} is a space over {0} with an inner product under which a vector other than 0 may be orthogonal to itself"}.items()}
+BY_SECOND |= {("PairwiseDisjoint", kind): "the members of the family {1} with index in {0} pairwise " + (
+    "intersect only trivially" if BY_KIND["Disjoint", kind] == _TRIVIALLY else "have as small an intersection as they can") for kind in SUBSTRUCTURES}
 _COMMUTATIVE = re.compile(r"(?:.*Comm.*Ring|.*Comm.*Semiring|.*Field|Semifield|EuclideanDomain|RCLike)$")
 _RING = re.compile(r"(?:.*Ring|.*Semiring)$")
 
@@ -640,6 +653,8 @@ def fitted(words: str, name: str, kinds: list[set[str]]) -> str:
     first, second = (kinds + [set(), set()])[:2]
     if any(_RING.match(k) for k in first) and not any(_COMMUTATIVE.match(k) for k in first):
         first = first | {"noncommutative"}
+    if short == "Disjoint":  # what one of them is tells what both are: a subspace beside a set stands for its elements
+        first, second = {"Set"} if "Set" in first | second else first | second, set()
     for table, has in ((BY_KIND, first), (BY_SECOND, second)):
         for kind in sorted(has):
             if other := table.get((short, kind)):

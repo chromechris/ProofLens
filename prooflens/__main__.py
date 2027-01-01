@@ -17,6 +17,7 @@ Explanations are written by a local model through Ollama unless you pass
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import sys
@@ -51,6 +52,21 @@ def _paths(lean_file: Path) -> dict[str, Path]:
         "explanations": BUILD / f"{stem}.explanations.json",
         "html": BUILD / f"{stem}.html",
     }
+
+
+def _meant(doc, name: str | None) -> str | None:
+    """The theorem that `--only NAME` means: by its full name, or by the end of it (`foo` for
+    `Bar.foo`) where only one theorem of the file ends so. A name that fits none is an error:
+    a run that does nothing must not look like one that is done."""
+    names = [t.name for t in doc.theorems] if doc and name else []
+    if not name or not doc or name in names or any(name == t.id for t in doc.theorems):
+        return name
+    ends = sorted({n for n in names if n.endswith("." + name)})
+    if len(ends) == 1:
+        return ends[0]
+    near = ends or difflib.get_close_matches(name, names, 5, 0.5)
+    raise ExplainError((f"several theorems of this file are called {name}: " + ", ".join(ends) + ". Give the full name.") if ends else
+                       f"this file has no theorem called {name}." + (" Did you mean " + " or ".join(near) + "?" if near else ""))
 
 
 def _load_doc(lean_file: Path):
@@ -110,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="the most this run may spend on Claude, all of its uses together; 'none' for "
                              f"no limit. By default ${DEFAULT_SPENDING_LIMIT:.2f} for --summaries, and no limit for "
                              "--backend and --checker. When it is reached the steps are still written")
-    parser.add_argument("--only", metavar="THEOREM", help="explain just this theorem")
+    parser.add_argument("--only", metavar="THEOREM", help="explain just this theorem (its name, or the end of it if no other ends so)")
     parser.add_argument("--as", dest="kind", choices=list(FORMATS), default="pdf",
                         help="with 'export': the format of the document (default: pdf)")
     parser.add_argument("-o", "--output", type=Path, help="with 'export': the file to write")
@@ -164,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Writing explanations...", file=sys.stderr)
             backend = summaries = None
             try:
+                only = _meant(doc, args.only)
                 # One limit given for the run counts all that is paid for in it.
                 given = args.spending_limit
                 if given is None and os.environ.get("PROOFLENS_SPENDING_LIMIT"):
@@ -176,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend = make_backend(args.backend, args.model, think=args.think, checker=args.checker,
                                        budget=shared)
                 explain_document(doc, paths["explanations"], backend,
-                                 force=args.force, only=args.only, audiences=args.reader, summaries=summaries)
+                                 force=args.force, only=only, audiences=args.reader, summaries=summaries)
             except (ExplainError, BackendError) as e:
                 if args.command == "explain":
                     raise

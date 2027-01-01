@@ -109,7 +109,7 @@ def test_sentence_for_too_many_lines_is_asked_for_again_in_pieces(monkeypatch):
     # then for each piece of two lines: the sentence for it, and its review.
     model = ScriptedModel([whole, whole, first, OK, second, OK])
 
-    answer, findings = explain.explain_subproof(model, thm, thm.root, "mathematician", doc.consts)
+    answer, findings = explain.explain_subproof(model, thm, thm.root, "lean_learner", doc.consts)
 
     asked = [turns[0]["content"] for turns in model.requests[2::2]]
     assert all("It restated 4 lines at once" in text for text in asked)
@@ -211,7 +211,8 @@ def test_name_lean_now_shows_differently_is_a_renaming_and_changes_no_fact():
     # earlier ones and has not changed; only `h`, which mentioned `l2`, has.
     assert "the earlier `head✝` is now shown as `head✝¹`, the earlier `tail✝` is now shown as `tail✝¹`" in cons
     assert "`hl`" not in cons
-    assert cons.startswith("changes the known fact `h` from `(head✝ :: tail✝).length = l2.length` to "
+    # What `h` said before is told in the names of now: `head✝` alone is the new one.
+    assert cons.startswith("changes the known fact `h` from `(head✝¹ :: tail✝¹).length = l2.length` to "
                            "`(head✝¹ :: tail✝¹).length = (head✝ :: tail✝).length`")
 
 

@@ -15,8 +15,8 @@ import re
 from dataclasses import dataclass, field, replace
 
 from . import openings
-from .model import (AUTOMATION, PART_KIND, REWRITERS, Node, Theorem, _asks_for_object, _compare, _first_word, _in_conv,
-                    _one_line, _shown)
+from .model import (AUTOMATION, PART_KIND, REWRITERS, Node, Theorem, _as_shown, _asks_for_object, _compare, _first_word, _in_conv,
+                    _one_line, _shown, meant_in)
 
 READERS = ("exact", "mathematician", "lean_learner", "undergraduate")
 _FORMULAS = ("mathematician", "undergraduate")  # these read ordinary notation, the others Lean's
@@ -42,6 +42,7 @@ subst subst_vars swap rotate_left rotate_right pick_goal symm beta_reduce delta 
 qify rify lift simp_arith nontriviality pull norm_cast0 reduce whnf simp_wf clean_wf clean enat_to_nat pnat_to_nat basify
 ring1_nf abel_nf module_nf polynomial_nf ac_nf""".split())
 _INTRODUCES = {"intro", "intros", "rintro"}
+_SUFFICES = {"suffices", "rsuffices"}
 # After these the claim still says the same, by definition.
 _RESTATES = _INTRODUCES | set("""classical show change unfold dsimp beta_reduce set let letI haveI symm subst subst_vars clear rename_i
 rename revert swap reduce whnf""".split())
@@ -102,6 +103,7 @@ _BOTH_PARTS = {"ExistsUnique.intro": {"existence": ("h₁",), "uniqueness": ("h�
 _GOES_THROUGH = re.compile(r"(?:^|\.)(?:inst)?decidable(?:\w*(?:Forall|Ball|BAll|LoHi)\w*)$|decidableDforallFinset", re.I)
 # Principles that a step uses by citing a lemma of Mathlib's: these lemmas are called so in their own descriptions there.
 _LEAST = "the well-ordering principle"
+_INDUCTION_BY_NAME = re.compile(r"(?!_private\.)(?:^|[._])induction(?:_(?:on|of|from)(?:_\w+)?)?'*$")
 _CITED = (
     ("the pigeonhole principle", re.compile(
         r"(?:^|\.)(?:exists_ne_map_eq_of_\w+|exists_(?:lt|le)_(?:card|sum)_fiber_of_\w+|exists_(?:card|sum)_fiber_(?:lt|le)_of_\w+"
@@ -282,6 +284,7 @@ class Reading:
         self.splits: dict[str, tuple[Principle, dict]] = {}  # by the step: what its cases are told by
         self.given: dict[str, bool] = {}  # by the variable: whether the statement gives it, or it is one of any
         self.details: set[str] = set()  # rules of a rewrite, links of a chain, steps in a `conv`: how one step goes
+        self.idle: set[str] = set()  # steps that leave every goal as it is, or only put them in another order
         self.apart: set[str] = set()  # steps whose assumption leads to a contradiction in the steps after them
         self.root = thm.root
         self.known = self.root is not None and any(n.rules is not None for n in self.root.walk())
@@ -310,6 +313,7 @@ class Reading:
                     self.thread.setdefault(g["id"], within)
                 self._walk(c, within, [])
             elif c.no_change:
+                self.idle.add(c.id)
                 thread = self.thread.get(c.goals_before[0]["id"], within)
                 self.block[c.id] = thread.blocks[-1]
                 self._walk(c, thread, [])
@@ -373,6 +377,9 @@ class Reading:
         if _alike(starts[0]) and thread.role is None and all(weight == "set up" for b in thread.blocks for _, _, weight in b.steps):
             thread.role = {"kind": "uniqueness"}  # two objects of which the same is known are shown to be equal
         found = [] if c.kind != "step" else self._principles(c, word, starts, moves)
+        if found and len(threads) > 1 and any(
+                t.origin and t not in threads and any(t.origin is own.origin for own in threads) for t in self.thread.values()):
+            found, thread.unclear = [], True  # `all_goals first | simp | cases h`: only some of the claims are proved so
         self.block[c.id] = thread.blocks[-1]
         weight = "set up" if not found and self._one_case(c, word) else self._weight(c, word, starts[0], moves)
         if found:
@@ -401,7 +408,7 @@ class Reading:
                 t.role = {"kind": kind, "at": i, "of": len(left)}
             now = thread.blocks[-1].principle
             if kind == "case" and now and now.key in ("cases", "exhaustion") and now.step and now.step.id in within:
-                now.data["count"] = len(left)
+                now.data["together"] = len(left)
 
     @staticmethod
     def _one_case(c: Node, word: str) -> bool:
@@ -439,7 +446,7 @@ class Reading:
             thread.role = self._role_by_name(principle, rule, goal, parent)
         elif parent is self.root and self.thm.pieces:
             thread.role = _direction(self.thm.signature, goal, goal["hyps"])
-        elif _first_word(parent.text) in ("suffices", "rsuffices") and parent.goals_before and not parent.no_change:
+        elif _first_word(parent.text) in _SUFFICES and parent.goals_before and not parent.no_change:
             took = parent.focus()[0]
             if len(took) == 1 and _claim(took[0]) == _claim(goal):
                 thread.role = {"kind": "enough"}
@@ -500,9 +507,7 @@ class Reading:
                     principle.key in ("contrapositive", "vacuous", "both sides", "iff", "induction")
                     or principle.key == "contradiction" and not principle.data.get("negation")):
                 principle.data["of"] = _claim(block.steps[since][1] if since < len(block.steps) else goal)
-            began = next((claim for step, claim, _ in block.steps if _first_word(step.text) not in _INTRODUCES), goal)
-            if principle.key == "existence" and self._asserts_existence(goal) and not self._asserts_existence(began):
-                principle.data["of"] = _claim(goal)
+            self._of_which(principle, block.steps, goal)
             return thread
         now = block.principle
         if now and now.key == principle.key and any(goal["id"] == g["id"] for g in now.data.get("left", ())):
@@ -528,11 +533,26 @@ class Reading:
             new = thread.blocks[0]
             new.principle = principle
         new.steps, block.steps = block.steps[since:], block.steps[:since]
-        for node in [step for step, _, _ in new.steps] + [c, *lift]:
+        self._of_which(principle, new.steps, goal)
+        for node in [step for step, _, _ in new.steps] + [c]:
             for n in node.walk():
                 if self.block.get(n.id) is block:
                     self.block[n.id] = new
+        before = {step.id for step, _, weight in block.steps if weight != "set up"}
+        for node in lift:  # `t <;> s` goes with the argument that is made in it, unless another one comes first there
+            if self.block.get(node.id) is block and not before & {n.id for n in node.walk()}:
+                self.block[node.id] = new
         return thread
+
+    def _of_which(self, principle: Principle, steps: list[tuple[Node, dict, str]], goal: dict) -> None:
+        """Where the object given is one for another statement than the one that the heading stands above, the heading says so."""
+        if principle.key != "existence" or not self._asserts_existence(goal):
+            return
+        began = next((claim for step, claim, _ in steps if _first_word(step.text) not in _INTRODUCES), goal)
+        one, other = (re.match(r"∃ \(?([^\s,:)]+)", _conclusion(_claim(g))) for g in (began, goal))
+        there = self._asserts_existence(began)
+        if not there or any(_first_word(step.text) in _SUFFICES for step, _, _ in steps) or one and other and one[1] != other[1]:
+            principle.data |= {"of": _claim(goal), "another": there}
 
     @staticmethod
     def _since(block: Block, principle: Principle) -> int:
@@ -540,19 +560,18 @@ class Reading:
         those that lead to the object given, with assumptions that contradict each other all of them, or
         those from the first assumption on that the proof makes itself, and all of them too where the
         last step only puts together the two halves proved before."""
+        named = next((i for i, (step, _, _) in enumerate(block.steps, 1) if block.principle and step is block.principle.step), 0)
         if principle.key == "tfae" or principle.key in ("iff", "both sides") and not principle.data.get("left"):
-            return 0
+            return named
         at = len(block.steps)
         if principle.key == "vacuous":
             at = next((i for i, (step, _, _) in enumerate(block.steps) if _supposes(step)), at if _supposes(principle.step) else 0)
             while at > 0 and block.steps[at - 1][2] == "set up":
                 at -= 1
-            return at
         if principle.key in _EXISTENCE:
-            while at > 0 and block.steps[at - 1][1].get("sign") in _THERE_IS \
-                    and not (block.principle and block.steps[at - 1][0] is block.principle.step):
+            while at > named and block.steps[at - 1][1].get("sign") in _THERE_IS:
                 at -= 1
-        return at
+        return max(at, named)
 
     def _hand_on(self, c: Node, word: str, thread: Thread | None, took: list[dict], left: list[dict],
                  found: list[Principle]) -> None:
@@ -563,6 +582,8 @@ class Reading:
         principle = found[-1] if found else None
         rule = self._rule(c, took[0]) if len(took) == 1 else {}
         roles = self._roles(principle, rule, took[0], left) if principle else {}
+        if not principle and word in REWRITERS and (asked := {g["id"] for g in c.side_goals()}):
+            roles = {g["id"]: {"kind": "side"} for g in left if g["id"] in asked}  # all that is left, where `rw` closed the goal itself
         if len(left) == 1 and left[0]["id"] not in roles:
             thread = self._now_false(c, thread, rule, took[0], left[0], found)
             self.thread[left[0]["id"]] = thread
@@ -573,8 +594,12 @@ class Reading:
             if rule.get("by") == "And.intro" and now and now.key == "unique" and any(took[0]["id"] == g["id"] for g in now.data["left"]):
                 roles = self._roles(now, rule, took[0], left)  # `use a` for `∃! x, p x`, and then `constructor`
             elif word in REWRITERS:
-                goes_on = left[0]
-                roles = {g["id"]: {"kind": "side"} for g in left[1:]}
+                rest = [g for g in left if g["id"] not in roles]
+                goes_on = rest[0] if rest else None
+                roles |= {g["id"]: {"kind": "side"} for g in rest[1:]}
+            elif word in _SUFFICES and _claim(left[-1]) != _claim(took[0]) and not _new_facts(took[0], left[-1]):
+                goes_on, using = left[-1], left[:-1]  # what is enough comes last: it is what remains to be proved
+                roles = {g["id"]: {"kind": "enough", **({"at": i, "of": len(using)} if len(using) > 1 else {})} for i, g in enumerate(using, 1)}
             else:
                 same = [g for g in left if _claim(g) == _claim(took[0]) and _new_facts(took[0], g)]
                 goes_on = same[0] if len(same) == 1 else None
@@ -690,7 +715,7 @@ class Reading:
             return [said("vacuous", found=word)] if told else []
         if word in ("ext", "ext1") and "|" in c.text and len(left) > 1:
             return [said("cases", count=len(left))]  # `ext (i | i)`
-        if word not in _TOLD or not rule or rule.get("inside") or word in ("have", "replace", "suffices", "rsuffices"):
+        if word not in _TOLD or not rule or rule.get("inside") or word in {"have", "replace"} | _SUFFICES:
             return []  # `inside`: the rule is one that a `by` block written in the step uses, which is read for itself
         if word in _TERMS and not self._written(by, c):
             return []
@@ -718,6 +743,8 @@ class Reading:
             now_false = True
         if hypotheses:
             out.append(self._induction(c, goal, rule))
+        elif left and not rule.get("cases") and _INDUCTION_BY_NAME.search(by):
+            out.append(said("induction", kind="principle", by=by, named=True))  # it is about one kind of claim, or about more than `P n`
         elif rule.get("refutes"):
             if not now_false and self._denied(goal, rule, left):
                 out.append(said("contradiction", assumes=_assumed(goal, rule, left)))
@@ -742,7 +769,8 @@ class Reading:
         elif by in _BOTH_PARTS:
             out.append(said("unique"))
         elif by in ("Exists.intro", "Nonempty.intro") and rule.get("object") is not False and self._asserts_existence(goal):
-            witness = [w and "__" not in w and not w.startswith("let ") and _one_line(w) or None for w in rule.get("witness") or []]
+            witness = [w and "__" not in w and not w.startswith("let ") and _one_line(w) or None for w in rule.get("witness") or []
+                       if not (w or "").startswith("inferInstance")]  # what Lean finds itself is no object that the proof gives
             key = "unique" if sign == "ExistsUnique" or "∃!" in _conclusion(_claim(goal))[:2] else \
                 "counterexample" if self._began_as(goal, "¬∀") else "existence"
             out.append(said(key, witness=witness, constructed=self._constructed(witness, goal, left)))
@@ -820,7 +848,7 @@ class Reading:
         if goal.get("sign") in ("Not", "Ne") or goal.get("sign") not in ("∀", "→"):
             whole = assumed[0] if assumed else None
         else:  # `∀ x ∈ s, x ∉ t`: the last thing assumed, if the step names whole statements and no parts of them
-            whole = assumed[-1] if assumed and (word != "rintro" and word in _INTRODUCES or len(assumed) == 1) else None
+            whole = assumed[-1] if assumed and (word in ("intro", "intros") and "⟨" not in c.text or len(assumed) == 1) else None
         if whole is None:
             return None
         whole = _one_line(whole)
@@ -968,7 +996,7 @@ class Reading:
             return []
         nodes = self.thm.nodes()
         # What the details of a step are a step of is said where the step itself stands.
-        at = [self.block.get(line["steps"][0]) if line["steps"] and line["steps"][0] not in self.details | {part.id} else None
+        at = [self.block.get(line["steps"][0]) if line["steps"] and line["steps"][0] not in self.details | self.idle | {part.id} else None
               for line in lines]
         shown = [i for i, block in enumerate(at) if block is not None]
         # Each tactic block in a definition, or in a proof that is a term, proves something of its own.
@@ -993,10 +1021,10 @@ class Reading:
         if not shown:
             return out
         passed: list[tuple[int, Thread, dict]] = []  # headings that are needed only if one beside them is shown
-        length: dict[int, int] = {}  # by the thread: how many lines of this part are steps of it
+        length: dict[int, int] = {}  # by the thread: how many lines of this part are steps of it, or for what they leave
         for i in shown:
-            if lines[i]["lean"]:
-                length[id(at[i].of)] = length.get(id(at[i].of), 0) + 1
+            for thread in self._line_up(at[i].of) if lines[i]["lean"] else ():
+                length[id(thread)] = length.get(id(thread), 0) + 1
         told: list[Block] = []
         current: Block | None = None
         if part is self.root and self.recursion is not None:
@@ -1027,11 +1055,14 @@ class Reading:
                 continue
             role = thread.role
             name = None if elsewhere else _in_its_part(self._principle(block), part)
+            if name and name.data.get("together") and _set_out_in(name.step, lines[i:]) != name.step.id:
+                name = replace(name, data={**name.data, "count": name.data["together"], "in all": True})
             if whole and name and not name.data.get("times") and block.steps and (of := _claim(block.steps[0][1])) != _claim(thread.goal):
                 name = replace(name, data={"of": of, **name.data})
             level = sum(1 for t in self._line_up(thread)[1:] if any(b.of is t for b in told))
             level += bool(self.recursion is not None and part is self.root) + chain
-            first = not any(b.of is thread for b in told)
+            last = max((j for j, b in enumerate(told) if b.of is thread), default=None)
+            first = last is None or not weak and any(thread not in self._line_up(b.of) for b in told[last + 1:])
             again |= self._began_before(block, part)
             heading = self._heading(i, level, role if first else None, name, thread, again, self._cited(block))
             if weak and name is None or weak and alone and block.principle is None and not again \
@@ -1046,6 +1077,15 @@ class Reading:
         for place, thread, heading in reversed(passed):
             if self._beside(thread, [b.of for b in told]):
                 out.insert(place, heading)
+        if pieces:
+            # A direction said above one block of a term reads as if it held for the blocks after it too. Where one
+            # of those has no heading, it is said only where the steps of the block are set out.
+            above, begins = {h["line"] for h in out}, {}
+            for i in shown:
+                if at[i].of.origin is self.root:
+                    begins.setdefault(id(at[i].of), i)
+            bare = max((i for i in begins.values() if i not in above), default=-1)
+            out = [h for h in out if h["line"] > bare or h["key"] not in ("forward", "backward")]
         return out
 
     @staticmethod
@@ -1062,7 +1102,8 @@ class Reading:
 
     def _principle(self, block: Block) -> Principle | None:
         """The principle a block is named after: the one a step of it uses, or else a direct proof."""
-        trivial = any(_first_word(step.text) == "nontriviality" for step, _, _ in block.steps)  # settled for a ring with one element
+        trivial = [_one_line(step.text) for step, _, _ in block.steps if _first_word(step.text) == "nontriviality"]
+        trivial = re.sub(r"^nontriviality\s*|\s+using\b.*", "", trivial[0]) or True if trivial else False  # settled for a ring with one element
         extensional = self._extensional(block)
         if block.principle:
             named = block.principle.step
@@ -1097,7 +1138,10 @@ class Reading:
                     n.lemmas or n.children and n.children[0].lean_kind != PART_KIND for n in o.walk()) for o in others)
                 if not extensional and (kind == "calculation" or not rewritten and (
                         kind != "automatic" or not any(o.lemmas for o in others))):
-                    return Principle(kind, step, {"tactic": _first_word(step.text), "rewritten": rewritten, "trivial": trivial})
+                    # `simp; lia`: the search finds a proof of what the steps before it leave.
+                    after = any(_order(o) < _order(step) and _first_word(o.text) not in ("intro", "intros", "classical")
+                                and all(n is not step for n in o.walk()) for o in others)
+                    return Principle(kind, step, {"tactic": _first_word(step.text), "rewritten": rewritten, "trivial": trivial, "after": after})
                 data |= {"rest": _first_word(step.text), "rewritten": rewritten}
         if real:
             data |= {"chain": _links(real[-1][0]), "chain after": len(real) > 1 or block.before}
@@ -1158,15 +1202,17 @@ class Reading:
         goals += [thread.goal] if thread and thread.goal else []
         texts = {}
         for reader in READERS:
-            say = _sayer(goals, reader)
+            say = _sayer(goals, reader, self.root.traps)
             put = _role(role, say, reader not in _FORMULAS) if role else ""
             name, detail = _words(principle, reader, say, role) if principle else ("", "")
             if name and principle.data.get("after extensionality"):
                 detail = "after extensionality" + (f": {detail}" if detail else "")
             if name and principle.data.get("trivial"):
                 settled = f"settled by {'an automatic tactic' if reader in _FORMULAS else '`nontriviality`'}"
-                detail += f", except in the trivial case, which is {settled}" if principle.key == "vacuous" else \
-                    f"{'; ' if detail else ''}the trivial case is {settled}"
+                of = principle.data["trivial"]
+                small = f"the case that {say(of)} has at most one element" if isinstance(of, str) and say(of) else "the trivial case, with at most one element,"
+                detail += f", except in {small.rstrip(',')}, which is {settled}" if principle.key == "vacuous" else \
+                    f"{'; ' if detail else ''}{small} is {settled}"
             if name and cited:
                 detail += f"{'; ' if detail else ''}it uses {_list(cited)}"
             if role and role["kind"] in ("existence", "uniqueness") and name:
@@ -1177,11 +1223,18 @@ class Reading:
             head = " · ".join(filter(None, [put, name]))
             if again and head:
                 head, detail = f"{head}, continued", ""
+            head, detail = _noted_once(head, detail)
             texts[reader] = {"name": head, "detail": detail}
         if not texts["exact"]["name"]:
             return None
         return {"line": line, "level": level, "key": principle.key if principle else role["kind"], "text": texts,
                 "about": _about(principle, role)}
+
+
+def _noted_once(*texts: str) -> list[str]:
+    """A note on the notation (`openings.as_meant`) stands once in a heading, however many formulas it is about."""
+    seen: set[str] = set()
+    return [openings.MEANT.sub(lambda m: "" if m[0] in seen or seen.add(m[0]) else m[0], text) for text in texts]
 
 
 _LONGEST = 120  # of a formula in a heading, as Lean writes it
@@ -1196,6 +1249,25 @@ def reading(thm: Theorem) -> Reading | None:
         return None
     found = Reading(thm)
     return found if found.known else None
+
+
+def roles(thm: Theorem) -> dict[str, str]:
+    """In what sense the claims of its parts are proved there, by the id of the part: "case" (one of several), "base", "step",
+    "assumed", "reduced" or "enough" (it is shown why another claim is enough). Not there: outright, or not known."""
+    found: dict[str, str] = {}
+    try:
+        followed = reading(thm)
+        for part in thm.subproofs() if followed else ():
+            goal = part.opening_goal() if part is not thm.root else None
+            thread = followed.thread.get(goal["id"]) if goal else None
+            while thread is not None and thread.role is None:
+                thread = thread.outer  # an argument within an argument about the same claim
+            kind = thread.role["kind"] if thread else ""
+            if kind in ("case", "base", "step", "assumed") or kind in ("reduced", "enough") and _claim(goal) == _claim(thread.goal):
+                found[part.id] = kind
+    except Exception:  # (as with the headings: a proof is never lost over them)
+        pass
+    return found
 
 
 def headings(thm: Theorem):
@@ -1282,6 +1354,11 @@ def _said_before(holds, rule: dict, took: dict, goal: dict):
     if not old or not new or old == new:
         return holds
     return {"fact": holds, "name": fact[1], "now": f"{fact[1]} + {fact[3]}" if fact[2] == "≥" else None}
+
+
+def _set_out_in(step: Node, lines: list[dict]) -> str | None:
+    """The step in whose line a step is told: itself, or the combination that it is a part of."""
+    return next((line["steps"][0] for line in lines if line["steps"] and (step.id + ".").startswith(line["steps"][0] + ".")), None)
 
 
 def _defined(rule: str) -> str | None:
@@ -1426,9 +1503,10 @@ def _inside(nodes: list[Node]) -> list[tuple[str, Node]]:
 
 # --- the words --------------------------------------------------------------------------------------
 
-def _sayer(goals: list[dict], reader: str):
+def _sayer(goals: list[dict], reader: str, traps: dict[str, set[str]] = {}):
     """How a formula of Lean's is written for a reader: as it is, or in ordinary notation; None where that is
-    not known, and for one that is too long to stand in a heading."""
+    not known, and for one that is too long to stand in a heading. `traps`: what the formulas of the proof do not
+    show by themselves (see `model._trap_table`)."""
     if reader not in _FORMULAS:
         return lambda code: f"`{_one_line(code)}`" if code and len(_one_line(code)) <= _LONGEST else None
     facts, things, kinds, over = set(), set(), set(), {}
@@ -1447,12 +1525,18 @@ def _sayer(goals: list[dict], reader: str):
                     over.setdefault(name, set()).add(_one_line(kind))
     over = {name: next(iter(found)) for name, found in over.items() if len(found) == 1 and not re.search(r"_\d+$|✝", name)}
     names = things | {f.partition(" : ")[0] for f in facts}
+    elsewhere = {trap for g in goals for holder in (g, *g["hyps"]) for trap in holder.get("traps") or () if trap.startswith("hidden\t")}
 
     def say(code: str | None) -> str | None:
         if not code or "✝" in code or "⋯" in code or len(_one_line(code)) > _LONGEST:
             return None
-        said = openings._Speaker(facts, names, things, kinds, over).short(_one_line(code))
-        return None if "`" in said or "\\cdots" in said else said
+        code = _one_line(code)
+        said = openings._Speaker(facts, names, things, kinds, over).short(code)
+        if "`" in said or "\\cdots" in said:
+            return None
+        if code not in traps:  # a part of a formula: whether `d = 1` in it is about numbers is not on record
+            return None if any(_as_shown(trap, f"`{code}`") for trap in elsewhere) else said
+        return openings.as_meant(said, code, (facts, names, things, kinds, over), *meant_in(code, traps)) or None
 
     return say
 
@@ -1484,7 +1568,8 @@ def _role(role: dict, say, lean: bool) -> str:
             "uniqueness": "Uniqueness proof", "assumed": "The case assumed", "reduced": "Why that case is enough",
             "part": f"Part{counted}" + (f", {role['claim']}" if role.get("claim") else ""), "side": "Side condition", "sides": "Side conditions",
             "fact": "Proof of the fact stated",
-            "enough": "Why that is enough", "ends": "Why the recursion comes to an end"}[kind] + (f", part{counted}" if counted and kind in ("forward", "backward") else "")
+            "enough": "Why that is enough", "ends": "Why the recursion comes to an end"}[kind] + (
+                f", part{counted}" if counted and kind in ("forward", "backward", "enough") else "")
 
 
 _INDUCTIONS = {"plain": "Proof by induction", "strong": "Proof by strong induction", "structural": "Proof by structural induction",
@@ -1540,6 +1625,8 @@ def _words(principle: Principle, reader: str, say, role: dict | None) -> tuple[s
     if key == "exhaustion":
         if data.get("decided"):
             return "Proof by exhaustion", "`decide` goes through every value" if lean else "every value is checked by computation"
+        if data.get("in all"):  # `fin_cases a <;> fin_cases b`
+            return "Proof by exhaustion", f"{data['count']} cases in all, each checked"
         on = say(data.get("on"))
         return "Proof by exhaustion", f"{data['count']} possible values{f' of {on}' if on else ''}{each_time}, each checked"
     if key in _EXISTENCE:
@@ -1555,7 +1642,7 @@ def _words(principle: Principle, reader: str, say, role: dict | None) -> tuple[s
             return "Existence proof", "from what is already known"
         if data.get("of"):
             of = say(data["of"]) if len(data["of"]) <= 80 else None
-            given = (f"the claim comes down to {of}" if of else "the claim is restated as one of existence") + (f": {given}" if given else "")
+            given = f"the claim comes down to {of or ('another' if data.get('another') else 'a') + ' statement of existence'}" + (f": {given}" if given else "")
         return "Existence proof" + (", by construction" if data.get("constructed") else ""), given
     if key == "iff":
         return "Proof in two directions", comes
@@ -1582,7 +1669,9 @@ def _words(principle: Principle, reader: str, say, role: dict | None) -> tuple[s
                                 f"done by {'rewriting, and by ' if data.get('rewritten') else ''}an automatic tactic"),
                 "simplification": ("Proof by simplification", f"by {by}" if by else "done by an automatic tactic"),
                 "computation": ("Proof by computation", f"by {by}" if by else ""),
-                "automatic": ("Automatic proof", f"found by {by}; Lean records no intermediate steps" if by else
+                "automatic": ("Automatic proof", (f"{by} proves what the other steps leave; Lean records no intermediate steps for it" if by else
+                                                  "an automatic tactic proves what the other steps leave; no intermediate steps are recorded for it")
+                              if data.get("after") else f"found by {by}; Lean records no intermediate steps" if by else
                               "found by an automatic tactic; no intermediate steps are recorded")}[key]
     if key == "to false":
         return "Derivation of a contradiction", "; ".join(filter(None, [_chain(data), _not_direct(data, lean)]))
@@ -1689,6 +1778,8 @@ def _about(principle: Principle | None, role: dict | None) -> str:
     """The principle in one sentence, for a reader who does not know its name."""
     if principle is None:
         return ""
+    if principle.key == "induction" and principle.data.get("named"):
+        return "The theorem used here has an induction built into it: to prove the claim for one case, it may be assumed for the cases before it."
     if principle.key == "induction":
         return _ABOUT_INDUCTION[principle.data.get("kind", "principle")]
     if principle.key == "both sides":
@@ -1698,6 +1789,8 @@ def _about(principle: Principle | None, role: dict | None) -> str:
                "(Logicians call this the proof of a negation, and keep “by contradiction” for the assumption that a claim is false.)"
     if principle.key == "contrapositive" and principle.data.get("both ways"):
         return "“P if and only if Q” says the same as “P is false if and only if Q is false”. The second is proved here."
+    if principle.key == "automatic" and principle.data.get("after"):
+        return "The other steps prepare the claim. A search by an automatic tactic then finds the rest, and how that goes is not recorded."
     if principle.key == "direct" and principle.data.get("comes to") is not None:
         return "The claim is replaced by another one from which it follows. That one is what remains to be proved."
     if principle.key == "direct" and principle.data.get("extensional") is True:

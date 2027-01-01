@@ -17,6 +17,15 @@ def test_imports_are_read_from_the_header():
     assert imports_of("theorem t : True := trivial  -- import nothing\n") == []
 
 
+def test_words_of_a_comment_are_no_import():
+    """Mathlib's file on bases of vector spaces could not be opened: it "imports cycle."."""
+    top = "/-\nCopyright /- import Nobody -/\nimport Nothing\n-/\nmodule -- import None\n\npublic meta import Mathlib.Algebra.Group.Basic\n"
+    text = "\n/-!\nWe state these results in a separate file to avoid an\nimport cycle.\n-/\n\ntheorem t : True := trivial\nimport Late\n"
+    assert imports_of(top + text) == ["Mathlib.Algebra.Group.Basic"]
+    assert imports_of(text) == [] and imports_of("/- never closed\nimport A\n") == []
+    assert imports_of("\ufeffprelude\nimport «My file».B import C\n") == ["«My file».B", "C"]
+
+
 def test_loose_file_with_core_imports_needs_nothing(tmp_path):
     for header in ("", "import Std\nimport Lean.Elab\n"):
         env = resolve_env(write(tmp_path / "A.lean", header + "theorem t : True := trivial\n"))

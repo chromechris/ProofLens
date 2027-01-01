@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from . import words
 from .compose import _GREEK
@@ -18,6 +19,7 @@ _LETTER["ο"] = "o"
 SETS = {"ℕ": r"\mathbb{N}", "ℤ": r"\mathbb{Z}", "ℚ": r"\mathbb{Q}", "ℝ": r"\mathbb{R}", "ℂ": r"\mathbb{C}",
         "Nat": r"\mathbb{N}", "Int": r"\mathbb{Z}", "Real": r"\mathbb{R}", "ℝ≥0": r"\mathbb{R}_{\ge 0}",
         "ℝ≥0∞": r"[0, \infty]", "ENNReal": r"[0, \infty]", "NNReal": r"\mathbb{R}_{\ge 0}", "ℕ∞": r"\mathbb{N} \cup \{\infty\}",
+        "ℕ∞ω": r"\mathbb{N} \cup \{\infty, \omega\}",
         "EReal": r"[-\infty, \infty]", "ℕ+": r"\mathbb{N}_{>0}", "ℚ≥0": r"\mathbb{Q}_{\ge 0}", "NNRat": r"\mathbb{Q}_{\ge 0}",
         "ℵ₀": r"\aleph_0"}
 _LOW = str.maketrans("₀₁₂₃₄₅₆₇₈₉ᵢⱼₐₑₒₓₕₖₗₘₙₚₛₜᵣᵤᵥ", "0123456789ijaeoxhklmnpstruv")
@@ -32,15 +34,18 @@ class Unread(Exception):
 
 _FIRST = r"(?:[A-Za-z_\u0370-\u03A2\u03A4-\u03BA\u03BC-\u03FF\u2102\u210D\u2113\u2115\u2119\u211A\u211D\u2124]|[\U0001D400-\U0001D7CB]|[\u210B-\u2112\u211B-\u2131\u2133\u2134\u212C\u212D\u210C\u2128])"
 _REST = r"(?:" + _FIRST + r"|[0-9'!?" + _LOWS + r"])"
-_IDENT = re.compile(_FIRST + r"(?:" + _REST.replace("!?", "") + r")*(?:\.(?:" + _FIRST + r"(?:" + _REST.replace("!?", "") + r")*|\d+))*")
+_WORD = _FIRST + r"(?:" + _REST.replace("!?", "") + r")*(?:[!?](?!\[))?"  # `xs.head!` is one name; a factorial is `n !` or `(n + 1)!`
+_IDENT = re.compile(_WORD + r"(?:\.(?:" + _WORD + r"|\d+))*")
+_STRUCTURE = re.compile(r"inst✝[⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:\." + _WORD + r")*(?![\w'✝])")  # one that was given no name, `IsOpen[inst✝²] s`
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _SIGNS = sorted("""
-!= ( ) { } ⦃ ⦄ ⟨ ⟩ ⟪ ⟫ ⁅ ⁆ ‖ ⌊ ⌋ ⌈ ⌉ ⟦ ⟧ [ ] , : | // => ↦ := ∀ ∃ ∃! ∀ᵐ ∀ᶠ ∃ᶠ ∑ ∏ ⋃ ⋂ ⨆ ⨅ ∫ ∫⁻ ∂ ¬ √ # ↑ ⇑ ↥ ∅ ⊤ ⊥ ∞ ⋯
+!= ( ) { } ⦃ ⦄ ⟨ ⟩ ⟪ ⟫ ⁅ ⁆ ‖ ⌊ ⌋ ⌈ ⌉ ⟦ ⟧ [ ] , : | // => ↦ := ∀ ∃ ∃! ∀ᵐ ∀ᶠ ∃ᶠ ∑ ∏ ⋃ ⋂ ⨆ ⨅ ∫ ∫⁻ ⨍ ⨍⁻ ∂ ¬ √ # ↑ ⇑ ↥ ∅ ⊤ ⊥ ∞ ⋯
 ↔ → ∨ ∧ × ⊕ ≃ ≃* ≃+ ≃+* ≃ₜ ≃ₗ ≃ₐ ≃o ≃ᵢ ↪ ↪o ↪g →* →+ →+* →ₗ →L →ₐ →ₚ →o →₀ →*₀ ≃*₀ ⊣ ⟶ ⥤ ≅
-= ≠ < ≤ > ≥ ∈ ∉ ⊆ ⊂ ∣ ≪ ≈ ≡ =ᶠ =ᵐ ≤ᶠ ≤ᵐ ∪ ∩ \\ + - * / % • ^ ∘ ∘ₗ ∘L ⊔ ⊓ ⊗ ⊗ₜ ×ˢ '' ⁻¹' ≫ ≪≫ +ᵥ -ᵥ ⋙ ⧸ ∆ ⬝ᵥ *ᵥ ᵥ* ∙ :: ⁻¹ ᶜ ˣ ᵒᵖ ᵐᵒᵖ ᵀ ᴴ ᗮ ! ₊ ₑ ^[ 𝟙 𝟭 .
-![ !![ ; ∑' ∏' ⋃₀ ⋂₀ ⅟ ⁺ ⁻ ᵒᵈ ⟮ ⟯ 𝟙_ →ₛₗ →SL ≃L ≃SL ≃ₗᵢ →ₗᵢ ≃ₛₗ →ᵃ ≃ᵃ →A →ᴬ →ₗ⁅ →ᵇ →g ≃g ≃ᵐ ≃*o →*o →+*o →ₙ* →ₙ+* →ₙₐ →⋆ₐ
+= ≠ < ≤ > ≥ ∈ ∉ ⊆ ⊂ ⊇ ⊃ ∣ ≪ ≈ ≡ =ᶠ =ᵐ ≤ᶠ ≤ᵐ ∪ ∩ \\ + - * / % • ^ ∘ ∘ₗ ∘L ⊔ ⊓ ⊗ ⊗ₜ ×ˢ '' ⁻¹' ≫ ≪≫ +ᵥ -ᵥ ⋙ ⧸ ∆ ⬝ᵥ *ᵥ ᵥ* ∙ :: ⁻¹ ᶜ ˣ ᵒᵖ ᵐᵒᵖ ᵀ ᴴ ᗮ ! ₊ ₑ ^[ 𝟙 𝟭 .
+![ !![ ; ∑' ∏' ⋃₀ ⋂₀ ⅟ ⁺ ⁻ ᵒᵈ ⟮ ⟯ 𝟙_ ⦋ ⦌ _⦋ ^⦋ →ₛₗ →SL ≃L ≃SL ≃ₗᵢ →ₗᵢ ≃ₛₗ →ᵃ ≃ᵃ →A →ᴬ →ₗ⁅ →ᵇ →g ≃g ≃ᵐ ≃*o →*o →+*o →ₙ* →ₙ+* →ₙₐ →⋆ₐ
 ≃⋆ₐ ≌ ⋖ ~ =O =o =Θ ++ ▷ ◁ ⊗ₘ ⊗ₖ ∘ₘ ∘ₖ ∘ₛₗ ∘SL ≪≫ₗ /ₘ %ₘ ⟂ₘ ⊞ ⇨ ⁻¹ᵁ
 """.split(), key=len, reverse=True)
+_SIGN = re.compile("|".join(map(re.escape, _SIGNS)))  # the longest that fits
 _WORDS = {"fun", "if", "then", "else", "in", "with", "on"}
 _REFUSED = {"match", "let", "have", "do", "show", "by", "from", "λ", "Π", "Σ", "end", "suffices", "return"}
 
@@ -53,7 +58,7 @@ def _tokens(text: str) -> list[tuple[str, str, bool]]:
         if text[at] == " ":
             at, space = at + 1, True
             continue
-        special = next((s for s in ("ℝ≥0∞", "ℝ≥0", "ℚ≥0", "ℕ∞", "ℕ+", "ℵ₀", "λ_") if text.startswith(s, at)
+        special = next((s for s in ("ℝ≥0∞", "ℝ≥0", "ℚ≥0", "ℕ∞ω", "ℕ∞", "ℕ+", "ℵ₀", "λ_") if text.startswith(s, at)
                         and not re.match(r"[\w']", text[at + len(s):at + len(s) + 1])), "")
         if special == "ℕ+" and re.match(r"\s*[\w(]", text[at + 2:]):
             special = ""
@@ -62,7 +67,13 @@ def _tokens(text: str) -> list[tuple[str, str, bool]]:
             out.append(("name", special, space))
             at, space = at + len(special), False
             continue
-        if text[at] not in "𝟙𝟭" and (m := _IDENT.match(text, at)):
+        if text.startswith("_⦋", at):  # X _⦋n⦌, the n-simplices of X
+            out.append(("sign", "_⦋", space))
+            at, space = at + 2, False
+            continue
+        if m := _STRUCTURE.match(text, at):
+            out.append(("name", m[0], space))
+        elif text[at] not in "𝟙𝟭" and (m := _IDENT.match(text, at)):
             word = m[0]
             if word in _REFUSED:
                 raise Unread(word)
@@ -70,12 +81,10 @@ def _tokens(text: str) -> list[tuple[str, str, bool]]:
         elif m := _NUMBER.match(text, at):
             out.append(("number", m[0], space))
         else:
-            sign = next((s for s in _SIGNS if text.startswith(s, at)), "")
-            if not sign:
+            m = _SIGN.match(text, at)
+            if not m:
                 raise Unread(text[at])
-            out.append(("sign", sign, space))
-            at, space = at + len(sign), False
-            continue
+            out.append(("sign", m[0], space))
         at, space = m.end(), False
     return out
 
@@ -94,7 +103,7 @@ INFIX = {
     **{s: _N(25) for s in ("≃", "≃*", "≃+", "≃+*", "≃ₜ", "≃o", "≃ᵢ", "↪", "↪o")},
     **{s: _R(25) for s in ("→*", "→+", "→+*", "→ₗ", "→L", "→ₐ", "→ₚ", "→o", "→₀", "→*₀")},
     "≃*₀": _N(25), "⊣": _N(15), "⟶": _R(10), "⥤": _R(26), "≅": _N(10),
-    **{s: _N(50) for s in ("=", "≠", "<", "≤", ">", "≥", "∈", "∉", "⊆", "⊂", "∣", "≪", "≈", "≡", "=ᶠ", "=ᵐ", "≤ᶠ", "≤ᵐ")},
+    **{s: _N(50) for s in ("=", "≠", "<", "≤", ">", "≥", "∈", "∉", "⊆", "⊂", "⊇", "⊃", "∣", "≪", "≈", "≡", "=ᶠ", "=ᵐ", "≤ᶠ", "≤ᵐ")},
     "∪": _L(65), "+": _L(65), "-": _L(65), "⊔": _L(68), "⊓": _L(69), "∩": _L(70), "\\": _N(70),
     "*": _L(70), "/": _L(70), "%": _L(70), "•": _R(73), "^": _R(80), "∘": _R(90), "∘ₗ": _R(80), "∘L": _R(80),
     "≫": _R(80), "≪≫": _R(80), "⋙": _R(80), "+ᵥ": _R(65), "-ᵥ": _L(65), "''": _R(80), "⁻¹'": _R(80), "×ˢ": _R(82), "⊗": _L(100), "⊗ₜ": _L(100),
@@ -116,6 +125,7 @@ _PARAMETER = {"⊗", "⊗ₜ", "→ₗ", "→L", "→ₐ", "→ₚ", "≃ₗ", "
 _OF_CATEGORIES = {"≫", "≪≫", "⋙", "⟶", "≅", "▷", "◁", "𝟙_", "𝟙", "α_", "β_", "λ_", "ρ_"}
 _STATES = RELATIONS | {"=O", "=o", "=Θ", "⟂ₘ"}  # signs that make a statement of two things
 _BIG = {"∑": 67, "∏": 67, "∑'": 67, "∏'": 67, "⋃": 60, "⋂": 60, "⨆": 60, "⨅": 60}
+_FOR_A_TOPOLOGY = {"IsOpen", "IsClosed", "IsClopen", "Continuous", "closure", "interior", "frontier"}
 _POSTFIX = {"⁻¹", "ᶜ", "ˣ", "ᵒᵖ", "ᵐᵒᵖ", "ᵀ", "ᴴ", "ᗮ", "!", "⁺", "⁻", "ᵒᵈ"}
 _GLUED = {"C", "𝓢", "SL", "GL", "PSL", "PGL", "s", "Gal"}  # written with their bracket: SL(2, ℤ)
 _ATOM, _TOP = 1024, 2000
@@ -288,7 +298,7 @@ class _Reader:
             condition = self.formula() if self.has("with") else None
             self.take(",")
             return ("big", sign, binders, condition, self.formula(_BIG[sign])), _BIG[sign]
-        if sign in ("∫", "∫⁻"):
+        if sign in ("∫", "∫⁻", "⨍", "⨍⁻"):
             return self.integral(), 60
         if sign == "if":
             self.at += 1
@@ -316,7 +326,7 @@ class _Reader:
         return self.applied()
 
     def integral(self) -> tuple:
-        lower = self.next() == "∫⁻"
+        sign = self.next()
         binders = self.binders()
         place = None
         if self.has("in"):
@@ -329,7 +339,7 @@ class _Reader:
         self.take(",")
         body = self.formula(60)
         measure = self.formula(70) if self.has("∂") else None
-        return ("int", lower, binders, place, body, measure)
+        return ("int", sign, binders, place, body, measure)
 
     def binders(self, until: tuple = (",", "∂", "in", "with")) -> list[tuple]:
         """The variables after ∀, ∃, fun, ∑: (names, ":" or a relation, set or None)."""
@@ -388,7 +398,7 @@ class _Reader:
 
     # --- applications and atoms
 
-    _STARTS = {"(", "{", "⟨", "⟪", "⁅", "‖", "⌊", "⌈", "⟦", "↑", "⇑", "↥", "∅", "⊤", "⊥", "∞", "⋯", "#", "𝟙", "𝟭", "𝟙_", "![", "!![", "⅟"}
+    _STARTS = {"(", "{", "⟨", "⟪", "⁅", "‖", "⌊", "⌈", "⟦", "↑", "⇑", "↥", "∅", "⊤", "⊥", "∞", "⋯", "#", "𝟙", "𝟭", "𝟙_", "![", "!![", "⅟", "⦋"}
 
     def opens(self) -> bool:
         """Whether the `|` here opens |x|: Lean prints a space before that one and none after it."""
@@ -412,6 +422,13 @@ class _Reader:
                 return ("app", head, args), _TOP
             else:
                 break
+        if self.peek() == "_⦋":
+            self.at += 1
+            of = self.formula()
+            self.take("⦌")
+            if self.kind() in ("name", "number") or self.peek() in self._STARTS or self.opens() or self.peek() == "_⦋":
+                raise Unread("_⦋ ⦌")
+            return ("simplices", ("app", head, args) if args else head, of), 1000
         if not args:
             return head, _ATOM
         if head[0] == "name" and head[1][0] in "ΠΣ":
@@ -444,6 +461,17 @@ class _Reader:
                 inside = self.formula()
                 self.take("]")
                 x = ("index", x, inside)
+            elif sign == "[" and not self.spaced() and x[0] in ("index", "round", "adjoined") and self.kind(1) == "name" and self.peek(2) == "]" \
+                    and self.tokens[self.at + 1][1] in ("X", "Y"):
+                x = ("index", x, ("name", self.tokens[self.at + 1][1]))  # R[X][X], (R ⧸ I)[X], K⟮a⟯[X]: polynomials over such a ring
+                self.at += 3
+            elif sign == "[" and not self.spaced() and x[0] == "name" and x[1] in _FOR_A_TOPOLOGY:
+                self.at += 1  # IsOpen[t] s: s is open for the topology t
+                inside = [self.formula()]
+                while self.has(","):
+                    inside.append(self.formula())
+                self.take("]")
+                x = ("for", x[1], inside)
             elif sign == "(" and not self.spaced() and x[0] == "name" and x[1] in _GLUED:
                 self.at += 1  # C(X, Y), the continuous maps from X to Y; SL(2, ℤ); Gal(L/K)
                 between = "/" if x[1] == "Gal" else ","
@@ -480,7 +508,9 @@ class _Reader:
         if kind == "number":
             return ("number", self.next())
         if kind == "name":
-            return ("name", self.next())
+            name = self.next()
+            whole = re.fullmatch(r"((?:Set\.|Finset\.)?univ)\.([^\W\d][\w'!?]*)", name)  # `Finset.univ.card`, as `s.card`
+            return ("dot", ("name", whole[1]), whole[2]) if whole else ("name", name)
         if not kind:
             raise Unread("the end")
         self.at += 1
@@ -496,6 +526,10 @@ class _Reader:
             return ("sign", sign)
         if sign == "⅟":
             return ("post", "⁻¹", self.atom())
+        if sign == "⦋":
+            of = self.formula()
+            self.take("⦌")
+            return ("simplex", of)
         if sign in ("![", "!!["):
             rows = [[self.formula()]]
             while self.peek() in (",", ";") if sign == "!![" else self.peek() == ",":
@@ -602,9 +636,43 @@ class _Reader:
         return None
 
 
+def defined(text: str) -> tuple[str, str]:
+    """`T := v` taken apart, at the sign that stands in no bracket: `{ left := X, right := Y } ⟶ Z` has none."""
+    deep = 0
+    for m in re.finditer(r"([(\[{⟨⟦⟪⟮])|([)\]}⟩⟧⟫⟯])| := ", text):
+        deep += 1 if m[1] else -1 if m[2] else 0
+        if m[0] == " := " and deep <= 0:
+            return text[:m.start()], text[m.end():]
+    return text, ""
+
+
 def read(text: str) -> tuple:
     """The tree of a formula of Lean's. Raises Unread where any of it is not understood."""
-    reader = _Reader(text)
+    tree, why = _read_once(text)
+    if tree is None:
+        raise Unread(why)
+    return tree
+
+
+@lru_cache(maxsize=4096)  # what is known in a part of a proof is looked at anew for each of its lines
+def _read_once(text: str) -> tuple[tuple | None, str]:
+    try:
+        return _read(text), ""
+    except Unread as e:
+        return None, str(e)
+
+
+def _without_root(text: str) -> str:
+    """`_root_.IsNilpotent x` is what Lean writes where the open namespace has an `IsNilpotent` of its own. The
+    prefix stays where one formula speaks of both."""
+    names = set(re.findall(r"(?<![\w.'])_root_\.([^\W\d][\w'₀-₉]*(?:\.[^\W\d][\w'₀-₉]*)*)", text))
+    if any(re.search(rf"(?<![\w.']){re.escape(n)}(?![\w'])", text) for n in names):
+        return text
+    return re.sub(r"(?<![\w.'])_root_\.(?=[^\W\d])", "", text)
+
+
+def _read(text: str) -> tuple:
+    reader = _Reader(_without_root(text) if "_root_." in text else text)
     tree = reader.formula()
     if reader.at != len(reader.tokens):
         raise Unread("something is left over: " + reader.tokens[reader.at][1])
@@ -614,7 +682,7 @@ def read(text: str) -> tuple:
     signs = _signs(tree, False, set())
     if any((sign, True) in signs and (sign, False) in signs for sign in "-/%"):
         raise Unread("a sign inside a cast and outside one")
-    if "∫⁻" in text and re.search(r"∫(?!⁻)", text):
+    if re.search("[∫⨍]⁻", text) and re.search("[∫⨍](?!⁻)", text):
         raise Unread("two kinds of integral")  # (∫ x, f x ∂μ) = (∫⁻ x, f x ∂μ).toReal
     return tree
 
@@ -649,9 +717,10 @@ def _symbol(name: str) -> str:
             else:
                 raise Unread(stem)
         return said + (f"_{{{low}}}" if low else "") + primes
-    if not re.fullmatch(r"[A-Za-z0-9_]+", stem):
+    if not all(c in _LETTER or c == "_" or c.isascii() and c.isalnum() for c in stem):
         raise Unread(stem)
-    return r"\mathit{" + stem.replace("_", r"\_") + "}" + (f"_{{{low}}}" if low else "") + primes
+    said = "".join(r"\_" if c == "_" else _LETTER[c] + " " if len(_LETTER.get(c, "")) > 1 else c for c in stem)  # mΩ
+    return r"\mathit{" + said + "}" + (f"_{{{low}}}" if low else "") + primes
 
 
 def _constant(name: str) -> str:
@@ -660,7 +729,7 @@ def _constant(name: str) -> str:
     if stem and stem != name and stem[-1] not in "._":  # mapₐ is map with an a below it, not "mapa"
         return f"{_constant(stem)}_{{{name[len(stem):].translate(_LOW)}}}"
     bare = "".join(_LETTER[c] + " " if c in _LETTER else c for c in name.translate(_LOW))
-    if not re.fullmatch(r"(?:[A-Za-z0-9_.']|\\[A-Za-z]+ )+", bare):
+    if not re.fullmatch(r"(?:[A-Za-z0-9_.'!?]|\\[A-Za-z]+ )+", bare):
         raise Unread(name)
     return r"\operatorname{" + bare.replace("_", r"\_") + "}"
 
@@ -676,11 +745,17 @@ _BEYOND = {"Ioi": ">", "Ici": r"\ge", "Iio": "<", "Iic": r"\le"}
 _HALF_LINES = {"Ioi": r"({0}, \infty)", "Ici": r"[{0}, \infty)", "Iio": r"(-\infty, {0})", "Iic": r"(-\infty, {0}]"}
 _ENDS = {"Icc": (r"\le", r"\le"), "Ico": (r"\le", "<"), "Ioc": ("<", r"\le"), "Ioo": ("<", "<")}
 _CLOSED = {"Icc": "[]", "Ico": "[)", "Ioc": "(]"}
+_INTERVALS = {*_ENDS, *_BEYOND}
+_WHOLE = {"ℕ": r"\mathbb{N}", "Nat": r"\mathbb{N}", "ℤ": r"\mathbb{Z}", "Int": r"\mathbb{Z}", "ℕ+": r"\mathbb{N}_{>0}"}
+# What gives a natural number, whatever it is said of.
+_COUNTS = {"card", "ncard", "length", "natDegree", "natAbs", "toNat"}
+_NAT = {"Nat.succ", "Nat.pred", "Nat.choose", "Nat.card", "Fintype.card", "Nat.gcd", "Nat.lcm", "Nat.sqrt", "Nat.log", "Nat.find",
+        "Finset.card", "Set.ncard", "Nat.totient", "Nat.factorial", "Int.natAbs", "Int.toNat"}
 
 _LATEX = {
     "↔": r"\leftrightarrow", "→": r"\to", "∨": r"\lor", "∧": r"\land", "×": r"\times", "⊕": r"\amalg",
     "↪": r"\hookrightarrow", "⟶": r"\longrightarrow", "≅": r"\cong", "=": "=", "≠": r"\ne", "<": "<",
-    "≤": r"\le", ">": ">", "≥": r"\ge", "∈": r"\in", "∉": r"\notin", "⊆": r"\subseteq", "⊂": r"\subsetneq", "∣": r"\mid",
+    "≤": r"\le", ">": ">", "≥": r"\ge", "∈": r"\in", "∉": r"\notin", "⊆": r"\subseteq", "⊂": r"\subsetneq", "⊇": r"\supseteq", "⊃": r"\supsetneq", "∣": r"\mid",
     "≪": r"\ll", "≈": r"\approx", "∪": r"\cup", "∩": r"\cap", "\\": r"\setminus", "+": "+", "-": "-", "*": r"\cdot",
     "%": r"\bmod", "•": r"\cdot", "∘": r"\circ", "∘ₗ": r"\circ", "∘L": r"\circ", "⊔": r"\sqcup", "⊓": r"\sqcap",
     "×ˢ": r"\times", "⧸": "/", "∆": r"\mathbin{\triangle}", "⬝ᵥ": r"\cdot", "*ᵥ": r"\cdot", "ᵥ*": r"\cdot",
@@ -710,6 +785,12 @@ _KINDS = {"≃": (r"\simeq", r"\text{bij.}"), "⥤": (r"\longrightarrow", r"\tex
 _ARROWS = {*_KINDS, "→", "↪", "⟶", "≅", "≌"}
 # Signs between which there is no agreed order: s ∪ t ∩ u. Where two of them meet, there is a bracket.
 _OF_SETS = {"∪", "∩", "\\", "∆", "×ˢ", "×", "⊕", "⊔", "⊓"}
+# Parts of a thing that Lean writes behind its name. No definition of Mathlib is called `something.symm` with a small s, but for these few:
+# asked of Lean for all of them (64,000 names whose last piece but one begins with a small letter).
+_OF_A_CONSTANT = {"symm", "trans", "trans'", "obj", "comp", "real", "restrict", "oangle", "prodMap", "mapCone", "mapCocone", "toSet", "toIso", "toHom",
+                  "toEquiv", "toEmbedding", "toRingHom", "toMonoidHom", "toAddMonoidHom", "toAlgHom"}
+_ONE_NAME = {"unitInterval.symm", "ofCocone.obj", "extendToSucc.obj", "locallyFinsuppWithin.restrict", "hallMatchingsOn.restrict",
+             "sSupHom.comp", "sInfHom.comp", "leftAdjointSquare.comp", "rightAdjointSquare.comp"}
 _ISOMORPHISMS = {"α_": r"\alpha", "β_": r"\beta", "λ_": r"\lambda", "ρ_": r"\rho"}  # of a monoidal category, with their objects
 _OF_A_PROOF = {"1", "2", "mp", "mpr"}  # what is a proof again behind the name of a proof
 _EVERY = 0  # what a place asks for that takes anything
@@ -726,6 +807,9 @@ def _is_function(kind: str) -> bool:
     return False
 
 
+LEFT_OUT = r"[\ldots]"  # in a title, as in a quotation: Lean says more here, and so does the sentence below the title
+
+
 class Writer:
     """Writes trees in LaTeX. `local`: the names of the variables and facts around the formula;
     any other name is one of a library. No two names may come out alike. `facts`: those of the
@@ -737,8 +821,17 @@ class Writer:
         self.types: dict[str, str] = {}  # what Lean says the variables are, "ℝ", "α → ℕ"
         self.lossy = False  # whether two whole numbers can become equal when they are carried over, as in ZMod n
         self.among: set[str] = set()  # the kind of number whose membership is told: x in x ∈ Ioi 0
+        self.beside = ""  # the set of whole numbers it lies in, if it does
         self.convolves = False  # whether `*` may be the convolution of arithmetic functions
         self.properties: dict[str, int] = {}  # variables like `p : α → Prop`: of how many things they say something
+        self.stated: dict[str, str] = {}  # what the facts of these names say, in Lean's words
+        self.proved: dict[str, tuple] = {}  # the same, read, where it can be read
+        self.hidden: dict[str, set[tuple]] = {}  # what was written with dots for a fact: the facts it was written for
+        self.apart: frozenset[str] = frozenset()  # of these the facts are to be told: they were written for several
+        # For the title of a part, which may leave something out (`openings._outline`):
+        self.seen: list[tuple[tuple, str]] | None = None  # every part of the formula, as it was written
+        self.keeps: list[tuple] | None = None  # what the statement hangs on; any other part that cannot be written is left out
+        self.leaves: list[tuple] = []  # what is left out because there is no room for it
 
     # --- names
 
@@ -777,6 +870,35 @@ class Writer:
             return self.sorts(x[3]) | (self.sorts(x[4]) if x[1] != "^" else set())
         return {"?"}
 
+    def whole(self, x) -> str:
+        """The set of whole numbers that the value of an expression lies in, where that is certain, or ""."""
+        while x[0] == "round":
+            x = x[-1]
+        if x[0] == "name":
+            for names in reversed(self.bound):
+                if x[1] in names:
+                    return _WHOLE.get(names[x[1]][1], "")
+            if self.known(x[1]):
+                return _WHOLE.get(self.types.get(x[1], ""), "")
+            first, rest = self.split(x[1])  # n.succ
+            return self.whole(("dot", ("name", first), rest[0])) if first and len(rest) == 1 else ""
+        if x[0] == "dot":
+            return self.whole(x[1]) if x[2] in ("succ", "pred") else _WHOLE["ℕ"] if x[2] in _COUNTS else ""
+        if x[0] == "app" and x[1][0] == "name":
+            if not self.known(x[1][1]):
+                return _WHOLE["ℕ"] if x[1][1] in _NAT else ""
+            *of, value = self.types.get(x[1][1], "").split(" → ")
+            simple = len(of) == len(x[2]) and not re.search(r"[(){}\[\]]", "".join(of))
+            return _WHOLE.get(value, "") if simple and not any(x[1][1] in names for names in self.bound) else ""
+        if x[0] == "in" and x[1] in ("+", "-", "*", "/", "%"):
+            found = {self.whole(y) for y in (x[3], x[4]) if self._bare(y)[0] != "number"}
+            return found.pop() if len(found) == 1 else ""
+        if x[0] == "in" and x[1] == "^":
+            return self.whole(x[3])
+        if x[0] in ("floor", "ceil"):
+            return _WHOLE["ℕ" if x[2] else "ℤ"]
+        return self.whole(x[1]) if x[0] == "neg" else _WHOLE["ℕ"] if x[0] == "size" or x[:2] == ("post", "!") else ""
+
     def only_carried(self, x) -> bool:
         """Whether nothing but whole numbers carried over into another kind stands here, `↑p + 1`."""
         x = self._bare(x) if x[0] == "round" else x
@@ -805,11 +927,18 @@ class Writer:
         raise Unread("no letter left")
 
     def split(self, name: str) -> tuple[str, list[str]]:
-        """A dotted name: the variable it begins with, if it does, and the rest."""
+        """A dotted name: the variable it begins with, if it does, and the rest. What a name of a library begins with is a thing
+        too where a part of it is asked for, the inverse of `Homeomorph.ulift` in `Homeomorph.ulift.symm`."""
         first, *rest = name.split(".")
-        return (first, rest) if rest and self.known(first) else ("", [name])
+        if rest and self.known(first):
+            return first, rest
+        thing, _, part = name.rpartition(".")
+        own = thing.rpartition(".")[2]
+        return (thing, [part]) if part in _OF_A_CONSTANT and own[:1].islower() and f"{own}.{part}" not in _ONE_NAME else ("", [name])
 
     def name(self, name: str) -> str:
+        if name.startswith("inst✝"):
+            raise Unread("a structure that is spoken of")
         first, rest = self.split(name)
         if self.proves(first or name) and set(rest if first else []) <= _OF_A_PROOF:
             return r"\cdots"
@@ -846,14 +975,83 @@ class Writer:
         first, rest = self.split(tree[1])
         return self.proves(first or tree[1]) and set(rest if first else []) <= _OF_A_PROOF
 
+    def fact_is(self, name: str) -> tuple:
+        """What the fact of this name says, if that can be read; the names that a formula around it
+        has brought in up to there; and those brought in later, which may stand for something else."""
+        for i in reversed(range(len(self.bound))):
+            if name in self.bound[i]:
+                return self.bound[i][name][2], {n for names in self.bound[:i + 1] for n in names}, {n for names in self.bound[i + 1:] for n in names}
+        return self.proved.get(name), None, {n for names in self.bound for n in names}
+
+    def spoken(self, x, beside: list, tell: bool = False) -> tuple:
+        """A fact that a function is given, as the reader needs it: the dots say nothing, and in
+        `xn h k` with h : 1 < a nothing else tells which a is meant. Then the fact itself is written,
+        if it is short. `tell`: it has to be told, or the formula is left to Lean."""
+        fact = self._bare(x)
+        if fact[0] != "name" or not self.proof(fact):
+            return x
+        says, own, later = self.fact_is(fact[1])
+        try:
+            if says is None or _names(says) & later:
+                raise Unread("a fact that cannot be told from another one")
+            said = self.write(says)
+        except Unread:
+            if tell:
+                raise
+            return x
+        brings = _brought_in(says)
+        # A fact that the formula itself brings in, `∀ i, i < n → ...`, is said there. It is told
+        # again where the dots would hide the i.
+        about = {n for n in _names(says) if n not in brings and (self.known(n) if own is None else n in own) and not self.proves(n)}
+        if not tell and (all(any(mentions(other, n) for other in beside) for n in about)
+                         or len(re.sub(r"\\[a-zA-Z]+|[{}_^]", "x", said)) > _SHORT):
+            return x
+        return ("said", says, len(beside) > 1)
+
+    def _said(self, tree, beside):
+        said = self.write(tree)
+        return f"({said})" if beside and (_comma_outside(said) or self._open(tree, 0)) else said, _ONE
+
+    def _told_by_dots(self, args) -> tuple:
+        """What the facts among the arguments say that are written as dots."""
+        facts = [x[1] for x in map(self._bare, args) if x[0] == "name" and self.proof(x)]
+        return tuple(repr(self.fact_is(x)[0] or self.stated.get(x, x)) for x in facts)
+
     # --- the whole
 
     def write(self, tree: tuple, needs: int = _EVERY) -> str:
         """`needs`: how closely the place binds that this is written in."""
-        said, binds = getattr(self, "_" + tree[0])(*tree[1:])
+        before, self.among, self.beside = (self.among, self.beside), *((self.among, self.beside) if self._of_places(tree) else (set(), ""))
+        said, binds = getattr(self, "_" + tree[0])(*tree[1:]) if self.keeps is None else self._or_left_out(tree)
+        self.among, self.beside = before
+        if self.seen is not None:
+            part = self._bare(tree)
+            if part in self.leaves:
+                said, binds = LEFT_OUT, _ONE
+            self.seen.append((part, said))
         return said if binds >= needs else rf"({said})"
 
+    def _or_left_out(self, tree) -> tuple[str, int]:
+        bound = list(self.bound)
+        try:
+            return getattr(self, "_" + tree[0])(*tree[1:])
+        except Unread:
+            if self._bare(tree) in self.keeps:
+                raise
+            self.bound = bound
+            return LEFT_OUT, _ONE
+
+    def _of_places(self, tree) -> bool:
+        """Whether the elements of this set are of the kind of what is said to lie in it: an interval, or sets put
+        together, and not `f '' Ioi 0`."""
+        tree = self._bare(tree)
+        if tree[0] == "app" and tree[1][0] == "name":
+            return tree[1][1].split(".")[-1] in _INTERVALS or tree[1][1] in ("interior", "closure", "frontier")
+        return tree[0] == "in" and tree[1] in ("∪", "∩", "\\") or tree[:2] == ("post", "ᶜ")
+
     def _name(self, name):
+        if name.endswith(".succ") and self.split(name)[0]:  # n.succ
+            return self._dot(("name", name[:-len(".succ")]), "succ")
         said = self.name(name)
         return said, 1023 if "." in name and self.split(name)[0] else 90 if r" \cup " in said else _ONE
 
@@ -868,7 +1066,17 @@ class Writer:
         said, binds = getattr(self, "_" + x[0])(*x[1:])
         return said, binds
 
+    def _simplex(self, n):  # the ordered set 0 < … < n, as an object of the simplex category
+        return f"[{self.write(n)}]", _ONE
+
+    def _simplices(self, x, n):
+        return rf"{self.write(x, 1023)}_{{{self.write(n)}}}", 1023
+
+    def _for(self, name, topologies):
+        raise Unread("a topology that is named")  # `openings` knows whether it is the only one there is
+
     def _cast(self, sign, x):
+        x = self.finite(x)  # ↑(range n), a finite set as a set
         return getattr(self, "_" + x[0])(*x[1:])
 
     def _sign(self, sign):
@@ -880,16 +1088,30 @@ class Writer:
         return x
 
     def _app(self, f, args):
-        head = self._bare(f)
-        if self.proof(head):
+        if self._bare(f) in (("name", "Type"), ("name", "Sort")):
+            raise Unread("a universe")
+        if self.proof(self._bare(f)):
             return r"\cdots", _ONE  # a proof used on something is a proof
+        for tell in (False, True):
+            given = [self.spoken(x, [f, *args[:i], *args[i + 1:]], tell) for i, x in enumerate(args)]
+            said = self._applied(f, given)
+            if not (dots := self._told_by_dots(given)) or said[0] not in self.apart:
+                break
+        if dots:
+            self.hidden.setdefault(said[0], set()).add(dots)
+        return said
+
+    def _applied(self, f, args):
+        head = self._bare(f)
         if head[0] == "struct":  # { toFun := f, … } x is f x
-            name, part = self._shown_part(head[1])
-            if name not in ("toFun", "measureOf"):
+            part = next((x for name, x in head[1] if name in ("toFun", "measureOf")), None)
+            if part is None:
                 raise Unread("applied")
             return self._app(part, args)
-        if head == ("number", "1"):
-            raise Unread("1 as a function")  # the unit of a convolution, the identity, or 1 everywhere
+        if head[0] == "lambda" and len(args) == 2 and (sign := self.relation(*head[1:])):
+            return self._in(sign, None, *args)  # (fun x1 x2 => x1 ≤ x2) a b
+        if head[0] == "number" and head[1] != "0":
+            raise Unread("a number as a function")  # 1: the unit of a convolution, the identity, or 1 everywhere
         if head[0] == "post" and head[1] == "⁻¹" or head[:2] == ("in", "^"):
             of = head[2] if head[0] == "post" else head[3]
             kind = self.types.get(of[1], "") if of[0] == "name" else ""
@@ -902,22 +1124,25 @@ class Writer:
         if head[0] == "name" and not self.known(head[1]):
             short = head[1].split(".")[-1]
             space = head[1].rpartition(".")[0] in ("", "Set", "Finset")
+            # Whole numbers are said to be such: no one is to take [1, n] for real numbers.
+            whole = next(filter(None, map(self.whole, args)), "") or self.beside if space and short in _INTERVALS else ""
+            t = self.fresh(*args) if space and short in _INTERVALS else ""
+            element = rf"{t} \in {whole}" if whole else t
             if space and short in _HALF_LINES and len(args) == 1:
                 kinds = self.sorts(args[0]) | self.among
                 if kinds and kinds <= {"ℝ", "ℚ"}:
                     return _HALF_LINES[short].format(self.write(args[0])), _ONE
-                t = self.fresh(args[0])  # in ℝ≥0∞, what is beyond a has ∞ in it; in ℕ there is no -∞
-                return rf"\{{{t} \mid {t} {_BEYOND[short]} {self.write(args[0], 51)}\}}", _ONE
-            if space and short in _CLOSED and len(args) == 2:
-                if head[1].startswith("Finset.") or self.whole_numbers(args):
-                    t = self.fresh(*args)
+                # In ℝ≥0∞, what is beyond a has ∞ in it; in ℕ there is no -∞.
+                return rf"\{{{element} \mid {t} {_BEYOND[short]} {self.write(args[0], 51)}\}}", _ONE
+            if space and short in _ENDS and len(args) == 2:
+                if whole or short == "Ioo" or head[1].startswith("Finset.") or self.whole_numbers(args):
                     left, right = _ENDS[short]
-                    return rf"\{{{t} \mid {self.write(args[0], 51)} {left} {t} {right} {self.write(args[1], 51)}\}}", _ONE
+                    return rf"\{{{element} \mid {self.write(args[0], 51)} {left} {t} {right} {self.write(args[1], 51)}\}}", _ONE
                 left, right = _CLOSED[short]
                 return f"{left}{self.write(args[0])}, {self.write(args[1])}{right}", _ONE
-            if space and short == "Ioo" and len(args) == 2:
-                t = self.fresh(*args)
-                return rf"\{{{t} \mid {self.write(args[0], 51)} < {t} < {self.write(args[1], 51)}\}}", _ONE
+            if head[1] == "Finset.range" and len(args) == 1:
+                return self._first(args[0], r"\emptyset", rf"\{{{self.fresh(*args)} \in {_WHOLE['ℕ']} \mid {self.fresh(*args)} < {{0}}\}}".replace(
+                    "{", "{{").replace("}", "}}").replace("{{0}}", "{0}")), _ONE
             if head[1] == "Fin" and len(args) == 1:
                 return self._first(args[0]), _ONE
             if head[1] in ("Fintype.card", "Nat.card") and len(args) == 1:
@@ -947,6 +1172,9 @@ class Writer:
         if head in (("sign", "𝟙"), ("sign", "𝟭")):
             rest = f"({', '.join(self.write(x) for x in args[1:])})" if args[1:] else ""
             return rf"\mathrm{{id}}_{{{self.write(args[0])}}}{rest}", 1023 if rest else _ONE
+        part = head[2] if head[0] == "dot" else head[1].split(".")[-1] if head[0] == "name" and self.split(head[1])[0] else ""
+        if part and self.known(part):  # D.p i beside another p: with its dot the part of D is not taken for that one
+            return self._plain(f, args), 1023
         if head[0] == "name" and self.split(head[1])[0] and not head[1].split(".")[-1].isdigit():
             # `s.f a b`, f of s, a and b: Lean writes the first of what f is applied to in front.
             first, rest = self.split(head[1])
@@ -964,32 +1192,56 @@ class Writer:
     def _plain(self, f, args):
         return f"{self.write(f, 1023)}({', '.join(self.write(x) for x in args)})"
 
-    def _first(self, n):
+    def _first(self, n, none=r"\operatorname{Fin}(0)", else_=r"\operatorname{{Fin}}({0})"):
+        """The numbers below n: Lean's type `Fin n`, or the set `Finset.range n`."""
         n = self._bare(n)
         if n[0] == "number":
             count = int(n[1])
             if not 1 <= count <= 4:
-                return rf"\{{0, \ldots, {count - 1}\}}" if count else r"\operatorname{Fin}(0)"
+                return rf"\{{0, \ldots, {count - 1}\}}" if count else none
             return r"\{" + ", ".join(map(str, range(count))) + r"\}"
-        if n[0] == "name":
-            return rf"\{{0, \ldots, {self.write(n)} - 1\}}"
         if n[:3] == ("in", "+", None) and n[4] == ("number", "1"):
             return rf"\{{0, \ldots, {self.write(n[3], 65)}\}}"
-        return rf"\operatorname{{Fin}}({self.write(n)})"
+        if n[0] == "name" and n[1].endswith(".succ") and self.split(n[1])[0]:
+            return rf"\{{0, \ldots, {self.write(('name', n[1][:-5]))}\}}"
+        if n[0] == "name":
+            return rf"\{{0, \ldots, {self.write(n)} - 1\}}"
+        return else_.format(self.write(n))
+
+    def finite(self, x):
+        """`range n` where it can only be a set, n a natural number: Mathlib's set of the numbers below n."""
+        if x[0] == "round":
+            return ("round", self.finite(x[1]))
+        if x[0] == "app" and x[1] == ("name", "range") and len(x[2]) == 1 and not self.known("range") and self.natural(x[2][0]):
+            return ("app", ("name", "Finset.range"), x[2])
+        return x
+
+    def natural(self, x) -> bool:
+        """Whether this is a natural number, if it is a number at all: `2 ^ n`."""
+        while x[0] == "round":
+            x = x[-1]
+        return x[0] == "number" or self.whole(x) == _WHOLE["ℕ"] or \
+            x[0] == "in" and x[1] in ("+", "-", "*", "/", "%", "^") and self.natural(x[3]) and self.natural(x[4])
 
     def _dot(self, x, field):
+        if field == "succ" and self.whole(x) == _WHOLE["ℕ"]:
+            return f"{self.write(x, 65)} + 1", 65
         if field.isdigit():
             if self._bare(x)[0] == "tuple" and len(self._bare(x)[1]) > 2:
                 raise Unread("a part of a longer list")  # (a, b, c).2 is (b, c)
             return f"{self.write(x, 1023)}.{field}", 1023
-        if self.known(field):
-            raise Unread("a part with the name of a variable")  # (sq i i).p beside a morphism p
+        if self.known(field):  # R.n₀ ≤ n₀: with its dot the part of R is not taken for the variable
+            if self.proof(x):
+                raise Unread("a part of a fact with the name of a variable")
+            return f"{self.write(x, 1023)}.{_constant(field)}", 1023
         return f"{_constant(field)}({self.write(x)})", 1023
 
     # --- signs between two things
 
     def _in(self, sign, parameter, a, b):
         own, left, right = INFIX[sign]
+        if sign in ("∈", "∉", "⊆", "⊂", "×ˢ", *_OF_SETS):
+            a, b = self.finite(a), self.finite(b)
         if sign in ("⊗", "⊗ₘ") and not parameter:
             own, left, right = 70, 101, 70 if b[:3] == ("in", sign, None) else 101
         # What follows an open end, `(∑ x, f x) + 1` or `(∀ x, p) → q`, keeps its bracket: their
@@ -1071,7 +1323,8 @@ class Writer:
         if sign == "∙":
             return rf"\operatorname{{span}}_{{{one}}}(\{{{self.write(b)}\}})", _ONE
         if sign in ("∈", "∉"):
-            two = self._between(b) or self.region(b, self.sorts(a), right)
+            beside = self.whole(a)
+            two = not beside and self._between(b) or self.region(b, self.sorts(a), right, beside)
         if sign in ("⊗", "⊗ₜ"):
             return rf"{one} \otimes" + (f"_{{{self.write(parameter)}}}" if parameter else "") + f" {two}", own
         if sign in ("=ᶠ", "=ᵐ", "≤ᶠ", "≤ᵐ"):
@@ -1083,18 +1336,18 @@ class Writer:
             return rf"{one} \overset{{{over}}}{{{arrow}}} {two}", own
         return f"{one} {_LATEX[sign]} {two}", own
 
-    def region(self, place, kinds: set[str], needs: int = _EVERY) -> str:
+    def region(self, place, kinds: set[str], needs: int = _EVERY, beside: str = "") -> str:
         """A set of numbers of a kind that is known from what stands beside it."""
-        before, self.among = self.among, kinds
+        before, self.among, self.beside = (self.among, self.beside), kinds, beside
         try:
             return self.write(place, needs)
         finally:
-            self.among = before
+            self.among, self.beside = before
 
     def _between(self, b):
         b = self._bare(b)
         if b[0] == "app" and b[1][0] == "name" and b[1][1] in ("Ioo", "Set.Ioo", "Finset.Ioo") and len(b[2]) == 2 \
-                and not self.known(b[1][1]) and not b[1][1].startswith("Finset.") and not self.whole_numbers(b[2]):
+                and not self.known(b[1][1]) and not b[1][1].startswith("Finset.") and not self.whole_numbers(b[2]) and not any(map(self.whole, b[2])):
             return f"({self.write(b[2][0])}, {self.write(b[2][1])})"
         return ""
 
@@ -1134,7 +1387,7 @@ class Writer:
     def enter(self, binders, proofs: bool | None = None) -> None:
         """Brings names in, and of each whether it stands for a proof."""
         self.bound.append({n: (how in (":", "[]") and self.states(kind) if proofs is None else proofs,
-                               kind[1] if how == ":" and kind[0] == "name" else "")
+                               kind[1] if how == ":" and kind[0] == "name" else "", kind if how in (":", "[]") else None)
                            for ns, how, kind in binders for n in ns if n != "_"})
 
     def _leave(self):
@@ -1145,6 +1398,7 @@ class Writer:
         said = ", ".join(self.symbol(n) for n in names)
         if kind is None:
             return said
+        kind = self.finite(kind) if how in ("∈", "∉") else kind
         bare = self._bare(kind)
         if how == ":":
             if self.states(bare):
@@ -1234,7 +1488,15 @@ class Writer:
         self._leave()
         return rf"\text{{{words[0]} }}{said}{self_over},\ {text}", 1
 
+    def relation(self, binders, body) -> str:
+        """The sign of `fun x1 x2 => x1 ≤ x2`, which is how Lean shows the relation ≤ itself, or ""."""
+        names, body = [n for b in binders for n in b[0]], self._bare(body)
+        return body[1] if len(names) == 2 and names[0] != names[1] and body[0] == "in" and body[1] in RELATIONS and body[1] in _LATEX \
+            and body[2] is None and body[3:] == (("name", names[0]), ("name", names[1])) and "_" not in names else ""
+
     def _lambda(self, binders, body):
+        if sign := self.relation(binders, body):
+            return f"{{{_LATEX[sign]}}}", 1
         self._enter(binders)
         # What Lean calls `fun x y => e` takes x and y one after the other.
         said = [self.symbol(n) if n != "_" else r"\_" for b in binders for n in b[0]]
@@ -1290,7 +1552,12 @@ class Writer:
         if self.states(binders[0][2]) or self.states(body):
             raise Unread("a family over the proofs of a fact")
         self._enter(binders)
-        text = rf"\prod_{{{self.member(*binders[0])}}} {self.write(body, 70)}"
+        # `(a : α) → a ∈ s → β` gives an element of β for each a in s only: that is the product over these a.
+        where = [self.member(*binders[0])]
+        while (then := self._bare(body))[:3] == ("in", "→", None) and self.states(then[3]) and not self.states(then[4]):
+            where.append(self.write(then[3], 26))
+            body = then[4]
+        text = rf"\prod_{{{(',' + chr(92) + ' ').join(where)}}} {self.write(body, 70)}"
         self._leave()
         return text, 67
 
@@ -1302,7 +1569,7 @@ class Writer:
         self._leave()
         return text, 67
 
-    def _int(self, lower, binders, place, body, measure):
+    def _int(self, sign, binders, place, body, measure):
         around = ""
         if place and place[0] == "from":
             around = f"_{{{self.write(place[1])}}}^{{{self.write(place[2])}}}"
@@ -1320,7 +1587,10 @@ class Writer:
         self._enter(binders)
         x, inner = self.symbol(names[0]), self.write(body, 70)
         self._leave()
-        return rf"\int{around} {inner} \, " + (rf"d{over}({x})" if over else f"d{x}"), 60
+        name = r"\fint" if sign[0] == "⨍" else r"\int"  # an average, for which the page has a sign of its own
+        if over and names[0].startswith("_") and not mentions(body, names[0]):  # ∫ _x, c ∂μ
+            return rf"{name}{around} {inner} \, d{over}", 60
+        return rf"{name}{around} {inner} \, " + (rf"d{over}({x})" if over else f"d{x}"), 60
 
     def _such(self, binder, body):
         names, how, kind = binder
@@ -1358,8 +1628,17 @@ class Writer:
 
     def _struct(self, fields):
         """A structure of which Lean shows one part, the others being proofs, is that part: the
-        homomorphism with this function, the subgroup with these elements."""
-        part = self._shown_part(fields)[1]
+        homomorphism with this function, the subgroup with these elements. Any other is told by
+        its parts, each with its name: (left = X, right = Y, hom = f)."""
+        try:
+            part = self._shown_part(fields)[1]
+        except Unread:
+            parts = [(name, x) for name, x in fields if not self.proof(x)]
+            if len(parts) < 2:
+                raise
+            if all(x == ("name", name) for name, x in parts):
+                return f"({self._several([x for _, x in parts])})", _ONE  # Lean's own { X, p } for { X := X, p := p }
+            return "(" + r",\ ".join(rf"{_constant(name)} \colon {self.write(x, 1)}" for name, x in parts) + ")", _ONE
         return getattr(self, "_" + part[0])(*part[1:])
 
     def _shown_part(self, fields) -> tuple:
@@ -1392,7 +1671,8 @@ class Writer:
         said = self.write(x)
         return (rf"\bigl| {said} \bigr|" if said.startswith("|") or said.endswith("|") else f"|{said}|"), _ONE  # not a norm
 
-    _size = _abs
+    def _size(self, x):
+        return self._abs(self.finite(x))
 
     def _floor(self, x, low):
         return rf"\lfloor {self.write(x)} \rfloor" + ("_{+}" if low else ""), _ONE
@@ -1427,9 +1707,9 @@ class Writer:
     def _index(self, x, inside):
         if x == ("name", "𝓝") and not self.known("𝓝"):  # the neighbourhoods within a set
             return rf"\mathcal{{N}}_{{{self.write(inside)}}}", _ONE
-        if inside == ("name", "X") and self.known("X"):
+        if (inside == ("name", "X") or x[0] != "name") and self.known(inside[1]):
             raise Unread("R[X] beside an X of the proof's own")  # Lean means polynomials, whatever X is
-        return f"{self.write(x)}[{self.write(inside)}]", _ONE
+        return f"{self.write(x, _ONE)}[{self.write(inside)}]", _ONE
 
     def _side(self, sign):
         return rf"\mathcal{{N}}_{{{_LATEX[sign]}}}", _ONE
@@ -1458,10 +1738,12 @@ class Writer:
 
     def _if(self, condition, first, second, name=""):
         when = self.write(condition)
-        self.bound.append({name: (True, "")} if name else {})
-        said = rf"\begin{{cases}} {self.write(first)} & \text{{if }} {when} \\ {self.write(second)} & \text{{otherwise}} \end{{cases}}"
-        self._leave()
-        return said, _ONE
+        cases = []
+        for part, holds in ((first, condition), (second, ("not", condition))):
+            self.bound.append({name: (True, "", holds)} if name else {})
+            cases.append(self.write(part))
+            self._leave()
+        return rf"\begin{{cases}} {cases[0]} & \text{{if }} {when} \\ {cases[1]} & \text{{otherwise}} \end{{cases}}", _ONE
 
 
 for _sign, _said in (("∀ᵐ", ("for almost every", "with respect to")), ("∀ᶠ", ("eventually for", "along")),
@@ -1493,6 +1775,259 @@ def _has_cast(tree) -> bool:
 
 def _depth(tree) -> int:
     return 1 + max(map(_depth, tree), default=0) if isinstance(tree, (tuple, list)) else 0
+
+
+_SHORT = 50  # a longer fact is not written out where a function is given it
+
+
+def _comma_outside(said: str) -> bool:
+    """Whether a formula has a comma outside its brackets."""
+    depth = 0
+    for sign in re.findall(r"\\[a-zA-Z]+|\\.|.", said):
+        depth += (sign in ("(", "[", "{", r"\{", r"\langle")) - (sign in (")", "]", "}", r"\}", r"\rangle"))
+        if sign == "," and depth <= 0:
+            return True
+    return False
+
+
+def _names(tree) -> set[str]:
+    """The names in a formula, of `s.f` only the first."""
+    if isinstance(tree, tuple) and tree[:1] == ("name",):
+        return {tree[1].split(".")[0]}
+    return set().union(*map(_names, tree)) if isinstance(tree, (tuple, list)) else set()
+
+
+def _brought_in(tree) -> set[str]:
+    """The names that a formula itself brings in, after ∀, ∃, ∑ or fun."""
+    if not isinstance(tree, (tuple, list)):
+        return set()
+    own = set().union(*map(_brought_in, tree))
+    if isinstance(tree, tuple) and len(tree) >= 3 and isinstance(tree[0], list) and all(isinstance(n, str) for n in tree[0]):
+        own |= set(tree[0])
+    return own
+
+
+# --- a letter for each variable
+
+# Where a formula of each kind has the variables it brings in, and where they are meant. Everywhere else in it
+# the same letter stands for something outside: in `∑ i ∈ range i, f i` the range ends at another i.
+_BINDS = {**dict.fromkeys(("lambda", "all", "some", "only", "∀ᵐ", "∀ᶠ", "∃ᶠ", "pi", "sigma", "such"), (1, (2,))),
+          "big": (2, (3, 4)), "int": (2, (4,))}
+_ROWS = ("ijklmn", "xyztuvw", "abc", "pqrs", "fgh", "UVW", "ST", "ABC")
+
+
+def _binds(tree) -> bool:
+    return isinstance(tree, tuple) and len(tree) > 2 and isinstance(tree[0], str) and tree[0] in _BINDS
+
+
+def _binders_of(tree) -> list[tuple]:
+    found = tree[_BINDS[tree[0]][0]]
+    return found if isinstance(found, list) else [found]
+
+
+def outer(tree) -> set[str]:
+    """The names in a formula that stand for things outside of it, of `s.f` only the first."""
+    if isinstance(tree, tuple) and tree[:1] == ("name",):
+        return {tree[1].split(".")[0]}
+    if not _binds(tree):
+        return set().union(*map(outer, tree)) if isinstance(tree, (tuple, list)) else set()
+    (at, inside), own, found = _BINDS[tree[0]], set(), set()
+    for names, _, kind, *_ in _binders_of(tree):
+        found |= outer(kind) - own
+        own |= set(names)
+    for i, part in enumerate(tree):
+        if i != at:
+            found |= outer(part) - (own if i in inside else set())
+    return found
+
+
+def called(tree, old: str, new: str):
+    """The formula with a thing outside of it under another letter, one that the formula does not have yet."""
+    if isinstance(tree, tuple) and tree[:1] == ("name",):
+        first, dot, rest = tree[1].partition(".")
+        return ("name", new + dot + rest) if first == old else tree
+    if not _binds(tree):
+        return type(tree)(called(part, old, new) for part in tree) if isinstance(tree, (tuple, list)) else tree
+    (at, inside), hidden, binders = _BINDS[tree[0]], False, []
+    for names, how, kind, *rest in _binders_of(tree):
+        binders.append((names, how, kind if hidden else called(kind, old, new), *rest))
+        hidden = hidden or old in names
+    return tuple((binders if isinstance(part, list) else binders[0]) if i == at else part if hidden and i in inside
+                 else called(part, old, new) for i, part in enumerate(tree))
+
+
+def own_letters(tree, taken: set[str]):
+    """The formula with a letter of its own for each variable it brings in, where Lean gives one the name of something
+    that its range or another part of the formula speaks of. `taken`: the names around the formula."""
+    tree = _own_letters(tree, taken | _names(tree) | _brought_in(tree))
+    return _told_from(outer(tree), tree, taken | _names(tree) | _brought_in(tree))
+
+
+def _told_from(free: set[str], tree, taken: set[str]):
+    """x ∈ {x | x < 1} with another letter in the brackets, where nobody expects the x from outside."""
+    if not isinstance(tree, (tuple, list)):
+        return tree
+    if _binds(tree):
+        at, inside = _BINDS[tree[0]]
+        for k, (names, *_) in enumerate(_binders_of(tree)):
+            for name in [n for n in dict.fromkeys(names) if n in free and n != "_"]:  # in their order, the same in every run
+                try:
+                    new = _another(name, taken | free | _names(tree) | _brought_in(tree))
+                except Unread:
+                    continue
+                tree = _with_letter(tree, k, name, new, at, inside)
+        free = free.union(*(b[0] for b in _binders_of(tree)))  # nor a second one in the reach of the first
+    return type(tree)(_told_from(free, part, taken) for part in tree)
+
+
+def _own_letters(tree, taken: set[str]):
+    if not isinstance(tree, (tuple, list)):
+        return tree
+    tree = type(tree)(_own_letters(part, taken) for part in tree)
+    if not _binds(tree) or tree[0] == "lambda":  # x ↦ f(x) does not say where x is from
+        return tree
+    at, inside = _BINDS[tree[0]]
+    for k, (names, *_) in enumerate(_binders_of(tree)):
+        for name in names:
+            binders = _binders_of(tree)
+            around = [b[2] for b in binders[:k + 1]] + [part for i, part in enumerate(tree) if i != at and i not in inside]
+            if name == "_" or name not in outer(around):
+                continue
+            tree = _with_letter(tree, k, name, _another(name, taken | _names(tree) | _brought_in(tree)), at, inside)
+    return tree
+
+
+def _with_letter(tree, k: int, name: str, new: str, at: int, inside: tuple[int, ...]):
+    """The formula with another letter for a variable that its binder number `k` brings in."""
+    binders, later = [], True  # whether what follows still means this variable by its name
+    for i, (names, how, kind, *rest) in enumerate(_binders_of(tree)):
+        binders.append(([new if n == name else n for n in names] if i == k else names, how, called(kind, name, new) if i > k and later else kind, *rest))
+        later = later and not (i > k and name in names)
+    return tuple((binders if isinstance(part, list) else binders[0]) if i == at else called(part, name, new) if i in inside and later
+                 else part for i, part in enumerate(tree))
+
+
+# --- a function that stands written out before what it is given
+
+def evaluated(tree, taken: frozenset[str] = frozenset()):
+    """The formula with (x ↦ x + 1)(a) as a + 1, and (a, b).1 as a: Lean has such forms between two steps, and takes the
+    two for the same, as every reader does. `taken`: the names around the formula."""
+    if not isinstance(tree, (tuple, list)):
+        return tree
+    given, tree = tree, type(tree)(evaluated(part, taken) for part in tree)
+    if len(tree) == 3 and tree[0] == "dot":
+        return _part_of(tree[1], tree[2])
+    if len(tree) == 5 and tree[0] == "in" and (tree[1] in RELATIONS or tree[1] == "↔") and _plain(tree[3]) == _plain(tree[4]) \
+            and _plain(given[3]) != _plain(given[4]):
+        return given  # (x ↦ x + 1)(a) = a + 1 says more than a + 1 = a + 1
+    return _value(tree[1], tree[2], taken) if len(tree) == 3 and tree[0] == "app" and isinstance(tree[2], list) else tree
+
+
+def _plain(tree):
+    """The formula without Lean's brackets and arrows."""
+    if not isinstance(tree, (tuple, list)):
+        return tree
+    return _plain(tree[-1]) if tree[:1] in (("round",), ("cast",)) else type(tree)(_plain(part) for part in tree)
+
+
+def _unwrapped(tree):
+    while tree[0] == "round":
+        tree = tree[1]
+    return tree
+
+
+def _wrapped(tree):
+    return tree if tree[0] in ("name", "number", "round", "dots", "tuple", "angle", "struct") else ("round", tree)
+
+
+def _part_of(x, field: str):
+    """x.field, or that part itself where x is written out."""
+    of = _unwrapped(x)
+    if of[0] in ("tuple", "angle") and len(of[1]) > 1:
+        first, *rest = of[1]
+        if field in ("1", "fst") or field == "val" and of[0] == "angle" and len(rest) == 1:
+            return first
+        if field in ("2", "snd") and (of[0] == "tuple" or len(rest) == 1):
+            return rest[0] if len(rest) == 1 else ("tuple", rest)
+    if of[0] == "struct":
+        return next((_wrapped(value) for name, value in of[1] if name == field), ("dot", x, field))
+    return ("name", f"{of[1]}.{field}") if of[0] == "name" and not of[1].endswith("univ") else ("dot", x, field)
+
+
+def _value(f, args: list, taken: frozenset[str]):
+    """f(args), worked out as far as f is written out."""
+    head, worked = _unwrapped(f), False
+    if head[0] == "struct" and args:  # the function of a homomorphism that is given by its parts
+        head = _unwrapped(next((x for name, x in head[1] if name == "toFun"), f))
+    while args and head[0] == "lambda":
+        (names, how, kind, *more), *others = head[1]
+        others = [(names[1:], how, kind, *more), *others] if len(names) > 1 else others
+        body = ("lambda", others, head[2]) if others else head[2]
+        if (_times(body, names[0]) - 1) * _size(args[0]) > 40:
+            break  # it would be long
+        head, args = _unwrapped(_put(body, names[0], args[0], taken)), args[1:]
+        f, worked = head, True
+    if args and worked and head[0] == "app":  # (x ↦ g x)(a) b is g a b
+        return ("app", head[1], [*head[2], *args])
+    return ("app", _wrapped(f), args) if args else _wrapped(f)
+
+
+def _size(tree) -> int:
+    return sum(map(_size, tree)) if isinstance(tree, (tuple, list)) and tree[:1] not in (("name",), ("number",)) else 1
+
+
+def _times(tree, name: str) -> int:
+    """How often a formula speaks of a thing outside of it."""
+    if isinstance(tree, tuple) and tree[:1] == ("name",):
+        return tree[1].split(".")[0] == name
+    if not isinstance(tree, (tuple, list)) or name not in outer(tree):
+        return 0
+    return sum(_times(part, name) for part in tree)
+
+
+def _put(tree, name: str, x, taken: frozenset[str]):
+    """The formula with x for a thing outside of it."""
+    if isinstance(tree, tuple) and tree[:1] == ("name",):
+        first, _, rest = tree[1].partition(".")
+        if first != name:
+            return tree
+        found = _wrapped(x)
+        for field in rest.split(".") if rest else []:
+            found = _part_of(found, field)
+        return found
+    if not isinstance(tree, (tuple, list)):
+        return tree
+    if _binds(tree):
+        if name not in outer(tree):
+            return tree
+        (at, inside), speaks_of = _BINDS[tree[0]], outer(x)
+        for k, (names, *_) in enumerate(_binders_of(tree)):  # y ↦ x + y, with y for x, is z ↦ y + z
+            for own in [n for n in dict.fromkeys(names) if n in speaks_of and n != "_"]:
+                here = speaks_of | {name} | _names(tree) | _brought_in(tree)
+                try:
+                    new = _another(own, here | taken)
+                except Unread:
+                    new = _another(own, here)
+                tree = _with_letter(tree, k, own, new, at, inside)
+        binders, hidden = [], False
+        for names, how, kind, *rest in _binders_of(tree):
+            binders.append((names, how, kind if hidden else _put(kind, name, x, taken), *rest))
+            hidden = hidden or name in names
+        return tuple((binders if isinstance(part, list) else binders[0]) if i == at else part if hidden and i in inside
+                     else _put(part, name, x, taken) for i, part in enumerate(tree))
+    parts = type(tree)(_put(part, name, x, taken) for part in tree)
+    if len(parts) == 3 and parts[0] == "dot":
+        return _part_of(parts[1], parts[2])
+    return _value(parts[1], parts[2], taken) if len(parts) == 3 and parts[0] == "app" and isinstance(parts[2], list) else parts
+
+
+def _another(name: str, taken: set[str]) -> str:
+    row = next((row for row in _ROWS if name in row), "")
+    after = row.find(name) + 1
+    for letter in [*row[after:], *row[:after], name + "'", name + "''"]:
+        if letter not in taken:
+            return letter
+    raise Unread("a letter with two meanings")
 
 
 def mentions(tree, name: str) -> bool:

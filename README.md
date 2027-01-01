@@ -7,9 +7,11 @@ Turns a Lean 4 proof into explanations a person can read, for three readers:
 - **Undergraduate**: small steps, techniques explained.
 
 The sentence that says what is given and what is to be proved is put in words
-by fixed code from Lean's own record. The other sentences are the model's and
-can be wrong: on proofs ProofLens had not been tuned on, about one in thirteen
-was, and about one in nineteen after the slow "careful check" (see
+by fixed code from Lean's own record, and so is the title of each part. For the Mathematician and the
+Undergraduate, so is each step that brings in something new, makes an assumption or splits the proof. The other
+sentences are the model's and can be wrong: on proofs ProofLens had not been tuned on, about one in thirteen
+was, and about one in nineteen after the slow "careful check". On long proofs, read
+with the checks that version 1.8.0 adds, it was about one in 26 (see
 [How often a sentence is wrong](#how-often-a-sentence-is-wrong)).
 
 A fourth reading, **Exact**, involves no model at all: it reads the proof out
@@ -149,21 +151,54 @@ ProofLens therefore never explains the source text directly. Instead:
    formula then stays in the sentence as Lean wrote it. The reader learning
    Lean gets the same sentence in Lean's notation throughout.
 
+   Nor, for the Mathematician and the Undergraduate, is a step that brings in
+   something new, makes an assumption or splits the proof, since version 1.8.0:
+   "Let $x \in M$, and suppose that $i \le n$", "This leaves 2 parts, each to be
+   proved separately". What follows is read by such a step, and it is where the
+   model went wrong most often: in 79 of the 527 sentences in which it told one
+   (15%), against 170 of 1,813 others (9%), over the checks described below.
+   Fixed code says it (`prooflens/steps.py`), whatever the model answers. Only
+   where a piece of the step cannot be made into a formula is it left to the model,
+   as before. The reader learning Lean still gets the model's
+   sentence, with the step quoted: of those, 11 of 340 were wrong (3%).
+
+   Nor is the title of a part the model's, since version 1.8.0. Fixed code
+   writes it from what the part proves: "Proof that $0 < t$". Where the claim is
+   too long for a title, or a piece of it cannot be made into a formula, "[…]"
+   stands for what is left out, as in a quotation; the sentence below has it in
+   full. Where next to nothing would be left, the title names the kind of
+   statement ("Proof of an equation"). What the formula does not show stands
+   beside it: "Proof that $d = 1$ in $\operatorname{ZMod}(p)$". More than a quarter
+   of the model's titles had been wrong (see [Long proofs](#long-proofs)).
+
+   Every formula of a sentence has to be one of the proof. Fixed code brings
+   the sentence's formulas and Lean's to one form (`prooflens/matching.py`),
+   in which `a \cdot b`, `ab` and `a * b` are the same and `a / (b + c)` and
+   `a / b + c` are not, and looks each of them up among the lines, the goals
+   and the known facts of that part. One that is not there is reported, with
+   the nearest one that is. In a sentence for the Mathematician or the
+   Undergraduate a formula may not hold Lean's `fun x => e` either: of 19 such
+   sentences in the checks below, 15 were called imprecise and 4 wrong. Two slips
+   in words are looked for as well: an average (Lean's `⨍`) told as an integral,
+   without the division, and a rewriting between a quotient and a product with an
+   inverse told the wrong way round.
+
    A sentence that fails gets one rewrite. If that fails too, the sentence is
-   dropped and the exact line is shown in its place, as is any line the model
-   left out. The same happens when the model gives no usable
-   answer at all (cut off, or not in the form asked for): the lines that
-   answer was needed for are shown exactly, and the rest of the proof keeps
-   its sentences.
+   dropped and the step is told by fixed code in its place, as is any line the
+   model left out: in words for the Mathematician and the Undergraduate
+   (`prooflens/steps.py`), and as the exact line for the reader learning Lean.
+   The same happens when the model gives no usable answer at all (cut off, or
+   not in the form asked for): the lines that answer was needed for are told by
+   fixed code, and the rest of the proof keeps its sentences.
 
    What fixed code learns to do later also reaches explanations saved
    earlier, without asking a model again: when a saved explanation is
    reused, a formula such as `\cos x^2` for Lean's `cos x ^ 2` is put right
    from the lines, a composition is turned the right way round, and any line
-   no saved sentence covers is added as it stands. A saved sentence that the
+   no saved sentence covers is told by fixed code. A saved sentence that the
    comparison with Lean's formulas now shows to be wrong gives way to the
-   exact lines, and a sentence a model once wrote about what is given or to
-   be proved gives way to that of the fixed code.
+   same words of fixed code, and a sentence a model once wrote about what is
+   given or to be proved gives way to that of the fixed code.
 
    Each part of a proof is restated and checked for one reader at a time,
    and saved as soon as it is done. A proof can so have one reading and not
@@ -401,11 +436,13 @@ with several proofs by tactics, and every heading was read against its proof:
 What was wrong or misleading in one round was put right before the next, so each
 row is about the rules as they stood then. The first round also found 26 places
 where a heading was right but loose, and 14 that ought to have had one; most of
-those are mended too. What the last round found is put right as well, but the
-rules have not been tried on new files since. In the last two rounds the rules
+those are mended too. In the last two of these rounds the rules
 and the judgement came from the same AI model, which may have the same blind spot
-in both. **No mathematician has gone over the headings yet.** Where one looks
-wrong to you, go by the steps under it.
+in both. So the headings of long proofs were read by separate AI reviewers, who knew
+neither the rules nor what was being tested: 2 of 569 named a wrong principle, and
+after repairs 1 of 110 on other proofs (see [Long proofs](#long-proofs)). They are of
+the same make, so a blind spot can remain. **No mathematician has gone over the
+headings yet.** Where one looks wrong to you, go by the steps under it.
 
 ### How often a sentence is wrong
 
@@ -414,7 +451,9 @@ was wrong (6.3%), and about one in 21 after the careful check (4.7%).** That is
 version 1.3.0 as a whole. Of the sentences the *model* writes, about one in
 thirteen was wrong (171 of 2,274 in three checks, 7.5%, range 6–9%), and about
 one in nineteen after the careful check (113 of 2,105, 5.4%, 4–7%). Those are the
-figures to go by when you read such a sentence in a proof of your own.
+figures to go by when you read such a sentence in a proof of your own. On long proofs,
+with the checks that version 1.8.0 adds, it was about one in 26 (22 of 574, 3.8%, 2–6%),
+before any careful check (see [Long proofs](#long-proofs)).
 
 The 36 proofs were drawn in December 2026 by a fixed random rule from Mathlib
 files that no earlier round had used, after the program had been frozen
@@ -595,6 +634,131 @@ ordinary numbers", and says "$\exists \theta \in \mathbb{R}$" instead of "$\exis
 ordered sets, conditional expectations, and the order on topologies and on complex numbers, each proved in Lean.
 On 90 files read again, 148 of 2,551 lines changed. The different kinds of change were read, and the two faults
 found that way put right. That is not a measurement: the figure above is for 1.5.0.
+
+**Version 1.8.0 corrects a wording that was false in some sentences.** Lean's `Disjoint` means two things. Two sets are disjoint
+when they have no element in common; two subspaces (or subgroups, ideals, …) when they share nothing but 0 (or 1), since both always contain that.
+Versions 1.5.0 to 1.7.0 mixed the two up in some sentences. Of an ideal and a multiplicative set, both taken as sets, they said
+"intersect only trivially", where Lean says that nothing at all lies in both; and of a supremum of subspaces and another subspace, the other way
+round, "are disjoint". Now the kind of thing that Lean compares decides.
+
+#### Long proofs
+
+The proofs in the checks above have 6 to 30 steps. On December 30 and 31, 2026, ProofLens was tried on long ones. Mathlib, its
+Archive and its Counterexamples hold 1,467 proofs by tactics of 30 lines or more in files that no earlier check had used. The files
+were put in a random order, and one such proof was taken from each. The first 24 served to find faults. Those were repaired, the
+program was frozen, and the next 24 were judged, together with 16 chosen by hand: well-known theorems, several of them from
+theoretical computer science (Ackermann's function, Rice's theorem, the sensitivity conjecture). What that test found was repaired
+too, the program was frozen again, and the 24 after those were judged. The drawn ones have 17 to 106 steps, half of them 38 or more.
+
+| Wrong, as written | First test, 24 + 16 proofs | After the repairs, 23 other proofs |
+|---|---|---|
+| **The model's own sentences** | 63 of 787 (8.0%, range 6–11%) | 22 of 574 (3.8%, 2–6%) |
+| Mathematician | 23 of 195 (11.8%) | 5 of 125 (4.0%) |
+| Undergraduate | 24 of 255 (9.4%) | 15 of 185 (8.1%) |
+| Learning Lean | 16 of 337 (4.7%) | 2 of 264 (0.8%) |
+| **Fixed code**: what is given and to be proved | 22 of 505 (4.4%) | 0 of 320 |
+| Steps | 1 of 236 | 0 of 271 |
+| Principle headings | 2 of 569 | 1 of 110 |
+| Notes on Lean's conventions | 3 of 53 | 1 of 19 |
+
+The model's sentences come from two parts of each of the 24 (then 23) drawn proofs, in all three readings, before any careful check.
+"Steps" means lines of the Exact reading in the first test, and in the second the words that stand in for the model.
+
+- *Long proofs are not harder for the model than short ones*: before the repairs it got 8.0% wrong, on short proofs 7.5%.
+- *Afterwards about half as many of its sentences were wrong*: 4.2 points fewer (range 1.0 to 7.6). Two things are new. Every formula
+  of a sentence is compared with those of the proof, and where the model fails, fixed code says in words what the step does. That was
+  so for 38% of the lines about steps. Before, 32% of them had to be shown as Lean's exact line.
+- *The Undergraduate's reading hardly gained.* 13 of its 15 wrong sentences are wrong in their words and not in a formula ("the kernel
+  of the quotient map" for the kernel of that map after another one), and the comparison sees only formulas.
+- *That fixed code did better on goals can be luck*: its 22 wrong sentences in the first test came from only 4 of the 40 proofs.
+- *Imprecise*, in the second test: 7.7% of the model's sentences, 84 of the 320 about goals and 42 of the 271 about steps, mostly because
+  something stayed in Lean's notation.
+- *The Exact reading*: a program that believes only what the Exact lines say, step after step, was compared with Lean's goals. In the
+  last 23 files (483 theorems, 6,990 lines) it found 30 places where version 1.7.0 left something out or told it otherwise, and none after
+  the repairs.
+- *One of the last 24 files could not be read at all*, because a line of a comment in it began with the word "import". That is repaired.
+  The proof was then read as a whole: of 89 sentences, headings and notes none was wrong and 8 were imprecise.
+
+Everything was read by AI reviewers who did not know what was being tested, with 90 errors planted among the sentences. They found
+all 90. What one of them called wrong went to a second who was not told so, and to a third where the two differed. **No mathematician has
+read any of it.**
+
+**What the second test found is repaired as well, and those repairs were read only in samples.** Of 127 sentences that they
+changed, 5 were wrong, two of them because of a repair. The causes were put right, and of 51 more changed sentences 1 was wrong. It
+came from a recording that an older version of ProofLens had made; recorded anew, as the app does by itself, it is right. The last
+changes were compared by program only, old sentence with new.
+
+The careful check was tried on 123 of the model's sentences from the first of these tests: it turned down 24 of 62 that were wrong
+and 3 of 54 that were right. It took 55 seconds a sentence, against 29 on short proofs.
+
+**The titles above the parts had never been tested, and more than a quarter of them were wrong.** The model wrote them in every version
+up to 1.7.0. They were left out of all the checks on this page, these included, until it was noticed. Then the titles of the same 94 parts
+were read in the same way, together with those that fixed code gives them (all 20 planted errors found):
+
+| Titles of 94 parts of long proofs | Wrong | Imprecise |
+|---|---|---|
+| **The model**, all three readings | 81 of 282 (29%, range 21–37%) | 74 |
+| Mathematician | 31 of 94 | 20 |
+| Learning Lean | 25 of 94 | 27 |
+| Undergraduate | 25 of 94 | 27 |
+| **Fixed code** | 0 of 94 | 20 |
+
+A wrong title named a theorem or a notion that the part does not treat, said the opposite, or claimed for one case what only the whole proof
+shows. In 45 of the 94 parts at least one of the three was wrong. **Since version 1.8.0 fixed code writes the titles**, also above readings that were saved earlier.
+Its 20 imprecise titles only said too little: "Proof of an equation", "Part of the proof", mostly where the claim was too long or could not be
+made into a formula. Such a title now shows the claim with "[…]" for what is left out, if enough of it remains.
+
+- *Titles that this changed, read by two other reviewers*: 52, most of them drawn at random. None was wrong. 12 were imprecise, mostly
+  because the point of the claim was in what is left out. All 10 planted errors were found.
+- *What was repaired after that*, and has been compared by program and read by the AI that wrote it, but by no other reviewer: Lean prints
+  `↑d = 1` for "d is 1 modulo p", and the title was "Proof that $d = 1$", which is false. The sentence below it had a note on that. The title now says
+  "$d = 1$ in $\operatorname{ZMod}(p)$" (13 of the 8,375 titles in the recorded proofs), and has a word beside it where division rounds down
+  or subtraction stops at 0.
+
+**The steps at which the model failed most often are now said by fixed code, and that was tested on 24 further proofs.** Over the
+checks on this page the model told 527 times, for the Mathematician or the Undergraduate, a step that brings in something new, makes an
+assumption or splits the proof; 79 of those sentences were wrong (15%), against 170 of its 1,813 others (9%). On the long proofs alone it
+was 26 of 203 (13%) against 40 of 557 (7%). The 24 proofs are the next ones of the same random order, 19 to 114 steps long, and were
+read by nobody before the program was frozen. Up to eight such steps of each went to three reviewers, as above (all 18 planted errors found):
+
+| A step that brings in something new, makes an assumption or splits the proof | Wrong | Imprecise |
+|---|---|---|
+| The model, in all checks together | 79 of 527 (15%) | |
+| **Fixed code**, on 24 new long proofs | 0 of 145 | 4 |
+
+None in 145 does not mean never: two or three in a hundred would still fit that result. Without the sentences that fixed code has taken
+over, the model's count in the test after the repairs would be 14 wrong of 488 (2.9%) and not 22 of 574: Mathematician 2 of 90,
+Undergraduate 10 of 134, Learning Lean 2 of 264. That is the old test counted again, not a new one.
+
+- *Two of the four imprecise ones are repaired*: `homEquivRight.trans e` was shown as a function called "homEquivRight.trans", and a new
+  structure was given a name that came up nowhere else. In the same go a relation is shown by its sign, where Lean prints
+  `fun x1 x2 => x1 ≤ x2` for ≤ itself. This changed 1,009 of 86,068 recorded sentences about steps and 548 of 27,573 about goals. They were
+  compared by program, old with new, and 60 of the changed ones went to two more reviewers: none was wrong, 17 were imprecise, and all 8
+  planted errors were found.
+- *Of those 17*, five have Lean's text in them, three do not say what a letter ranges over because Lean does not print it, three show what a
+  proof says where a function is given the proof. Four read "any two different things are related by $i \mapsto (j \mapsto A(i, j) < 0)$".
+  That now reads "$A(i, j) < 0$ for all $i \ne j$": 84 sentences, compared by program and read by the AI that wrote them only.
+- *The other two of the four stay*: a known fact and the claim that Lean prints alike, though they differ in something it does not print; and a point of
+  a smaller space, told as if it were one of the whole space.
+- *In the same 24 files* (515 theorems, 8,353 Exact lines) the program that believes only the Exact lines found 39 places where version
+  1.7.0 left something out or told it otherwise, and none now. Every page and document of them could be made, and each of their
+  5,879 formulas could be typeset.
+- *The price is a stiffer text.* A sentence of the model that also tells such a step is asked for again without it, and does not always
+  come back. In one proof of 67 steps, the descent behind question 6 of the International Mathematical Olympiad of 1988, the model has 17
+  sentences in the Mathematician's reading, and fixed code speaks for 55 lines about steps.
+
+**Other faults of earlier versions that came to light:**
+
+- For a link of a calculation with a comment between `:= by` and its steps, the Exact reading said that the steps prove "not the link itself",
+  though they do. It was so for 2 of the 549 links in the recorded proofs.
+- The blue headings had the same gap: "Case 1 of 4: $n! = 0$", said of $n!$ in a field. It was so for 5 of about 5,000 formulas in the
+  headings of the recorded proofs. They too say now where it holds.
+- Where Lean prints both sides of a claim alike (`𝓝 0 ≤ 𝓝 0`, for two topologies on one space), nothing told the reader that they differ
+  in something Lean does not print. A remark says so now.
+- The LaTeX export printed some 200 signs of Mathlib's as code numbers, and used a few commands that only the page knows and LaTeX does not.
+- A step that uses a definition with the same last name as the theorem was said to use "the theorem being proved itself". It was so in 4 of
+  the recorded theorems.
+- `explain --only NAME` wrote nothing, and did not say so, unless the name was given in full.
 
 #### What a reading costs, and what was counted
 
@@ -1461,6 +1625,14 @@ on **Show exact lines** (or click a sentence) to see the lines it stands
 for, and rely on the Exact reading (and the goals under each step) for what
 the proof actually does.
 
+**Since version 1.8.0 fixed code says such a step in words** for the Mathematician and
+the Undergraduate (`prooflens/steps.py`): "With $a \le b$ at hand, it now suffices to
+prove that …" where Lean's line stood. The reader learning Lean still gets the exact
+line. What the parser cannot read stays in the sentence as Lean's text. On 23 long
+proofs AI reviewers read 271 of these sentences: none was wrong, 42 were imprecise,
+and 20 had some of Lean's text in them. Of 145 more, on 24 other proofs, none was
+wrong either and 4 were imprecise (see [Long proofs](#long-proofs)).
+
 ### The proof in short
 
 A reading that goes step by step does not say how the proof as a whole
@@ -1655,12 +1827,13 @@ papers describe them (looked up in December 2026; none of them was run here):
 | LeanExplain (VS Code, 2026) | the proof state in the editor | a hosted model | not checked | none |
 | Herald, FormL4, TheoremLlama (2024, 2025) | Mathlib proofs, to make training data | a model | FormL4: 60 samples checked by hand, 72% right | as stated |
 | Informath (2026) | Lean, Agda and Rocq through Dedukti | grammars, no model | by construction | statements and definitions; proofs not yet |
-| **ProofLens** | every tactic with all goals before and after, the lemmas used, and what Lean elaborated where the notation hides it | fixed rules for the Exact reading; a local model restates it for three readers | every sentence against the exact lines it cites, by fixed rules and by a second model pass; a sentence that fails twice is replaced by the exact line | on 54 new proofs, 7% of the sentences the model still writes were wrong, 5% after the careful check; on 30 others, 6% of those fixed code writes about the goals (see "How often a sentence is wrong") |
+| **ProofLens** | every tactic with all goals before and after, the lemmas used, and what Lean elaborated where the notation hides it | fixed rules for the Exact reading; a local model restates it for three readers | every sentence against the exact lines it cites, by fixed rules and by a second model pass; a sentence that fails twice gives way to what fixed code says of the step | on 54 new proofs, 7% of the sentences the model still writes were wrong, 5% after the careful check; on 23 long ones, with the checks of version 1.8.0, 4%; of those fixed code writes about the goals, 1 of 92 on 30 new proofs and 0 of 320 on the long ones (see "How often a sentence is wrong") |
 
 What ProofLens does that none of these describes: it keeps a complete
 reading that no model wrote, has the model restate that reading rather than
 explain the proof, checks each sentence against the very lines it claims to
-restate, and puts the exact line in place of a sentence that does not pass.
+restate, and puts what fixed code says of the step in place of a sentence that
+does not pass.
 The nearest is `lean-explain`, which checks that each step cites source
 lines and repairs leaked identifiers. None of the others says it runs on
 Windows; ProofLens is a Windows program with an installer, and by default
@@ -1936,7 +2109,7 @@ page as it stands: what you have open stays open.
   [The proof in short](#the-proof-in-short)).
 - **Careful check…** on a proof has the model reason at length about every
   sentence it wrote in the reading in view, one at a time, against what Lean recorded.
-  A sentence it finds wrong gives way to Lean's exact line. It is off until
+  A sentence it finds wrong gives way to what Lean recorded. It is off until
   you ask for it, and it says first how long it will take: about half a
   minute a sentence. **Cancel** keeps what has been checked, and asking again
   goes on from there. On new proofs it took the wrong ones among these sentences
@@ -2046,7 +2219,7 @@ commands:
 | `run FILE --no-explain` | Lean's trace and the page with the Exact reading only, no model |
 | `extract FILE` | only run Lean and save the trace |
 | `show FILE` | print each sub-proof exactly as the model is shown it |
-| `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem) |
+| `explain FILE` | only write explanations (`--force` to redo unchanged proofs, `--only NAME` for one theorem; the end of its name is enough where no other ends so) |
 | `render FILE` | only rebuild the page |
 | `export FILE --as pdf` | save one reading as a document: `pdf`, `html`, `tex` or `md`. `--reader` picks the reading (`exact` needs no model), `-o` the file |
 
@@ -2119,13 +2292,15 @@ result is under "Tried on real proofs". Its tests use a stand-in for the API.
 
 They run without Lean or a model: the tree builder is checked against saved
 real traces (the two sample files, one proof from Mathlib's Archive, and
-`tests/fixtures/Patterns.lean`, twenty-five small proofs with the steps that
-were read wrongly or loosely on the later sets of proofs, and
-`tests/fixtures/Principles.lean`, 268 small proofs with the headings each is to
+`tests/fixtures/Patterns.lean`, forty small proofs with the steps that
+were read wrongly or loosely on the later sets of proofs,
+`tests/fixtures/Names.lean`, fifteen more about names, and
+`tests/fixtures/Principles.lean`, 290 small proofs with the headings each is to
 get, among them many that look like a principle and are not one) and
 a few small proofs written out by hand (`tests/handmade.py`), and
-the fixed words for what is given and to be proved and the parser for Lean's
-formulas (`tests/test_openings.py`, `tests/test_formula.py`), the audit rules, the overview, the app's job runner and its local server
+the fixed words for what is given and to be proved, those for the steps and the titles, the parser for Lean's
+formulas and the comparison of a sentence's formulas with them (`tests/test_openings.py`, `tests/test_steps.py`,
+`tests/test_titles.py`, `tests/test_formula.py`, `tests/test_matching.py`), the audit rules, the overview, the app's job runner and its local server
 against scripted stand-ins, the careful check with its Cancel among them; the exported documents, the model download
 (against a stand-in for Ollama) and the installer (into temporary folders,
 with a made-up program, in `tests/test_setup.py`) are checked as well, and so are
@@ -2146,12 +2321,13 @@ in `build/fresh/`.
 ## Limits
 
 - About one model-written sentence in thirteen was wrong on proofs ProofLens had
-  not been tuned on, about one in nineteen after the careful check. Of the
-  sentences that fixed code writes about what is given and to be proved, 8 of
-  440 were (all from one fault, in one proof), and for a mathematician or an
-  undergraduate more than half have something left in Lean's notation (see [How often a sentence is
-  wrong](#how-often-a-sentence-is-wrong)). The page and every exported
-  document say so.
+  not been tuned on, about one in nineteen after the careful check; on long
+  proofs, with the checks of version 1.8.0, about one in 26. Of the
+  sentences that fixed code writes about what is given and to be proved, 22 of 505
+  were wrong on long proofs, and after repairs 0 of 320 on others; 59 of those 320
+  still had some of Lean's text in them for a mathematician or an undergraduate
+  (see [How often a sentence is wrong](#how-often-a-sentence-is-wrong)). The page
+  and every exported document say that a sentence can be wrong.
 - A loose file is checked with Lean's default options. Only a file inside a
   Lake project gets that project's options; a loose file that imports Mathlib
   does not get the options Mathlib sets for its own files.
@@ -2165,6 +2341,11 @@ in `build/fresh/`.
   with its own goal, and marked as not being the whole argument: Lean records
   no goals for the term that combines the blocks. About a quarter of the real
   Mathlib proofs tried are of this kind.
+- Lean prints less than it knows. Where both sides of a claim are printed alike, a remark
+  says that they differ in something hidden; where a known fact and the claim are,
+  nothing says so. Nor can ProofLens tell that an order is reversed: `⊥`, the least
+  element, is then what one would call the greatest (as in Mathlib's correspondence
+  between the fields of a Galois extension and the subgroups).
 - In a `calc` chain, only the links justified by tactics (`:= by …`) have goals
   recorded. For those the Exact reading states the relation the link proves
   (a link written `_ ↔ t = 0` does not say what stands on its left); a link
@@ -2203,9 +2384,11 @@ in `build/fresh/`.
   not on a computer that had no Lean. **Start Ollama** was tried on this
   computer; **Get Ollama** only opens a web page.
 - The exported LaTeX has not been compiled: no TeX is installed where
-  ProofLens was developed. The LaTeX of all 49 proofs, in two readings, was
+  ProofLens was developed. That of 702 recorded files (the Exact reading, the
+  titles, and what is given and to be proved) was
   checked for what can be checked by reading it (braces and environments
-  balance, every `$` has its partner, no symbol of Lean's is left outside
+  balance, every `$` has its partner, every command is one of LaTeX's or of the
+  packages that the document loads, no symbol of Lean's is left outside
   the table that typesets it). A symbol the table does not know is printed
   as its code point in angle brackets, never dropped.
 - The model writes in English only.

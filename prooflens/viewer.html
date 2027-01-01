@@ -42,6 +42,7 @@ header.top .meta { color: var(--muted); font-size: 13px; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
 @media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { color: #10131a; } }
+@media (max-width: 420px) { .seg button { padding: 6px 7px; font-size: 13px; } } /* all four fit on a phone */
 
 .trust { padding: 10px 20px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .over .gap { color: var(--muted); font-size: 13px; }
@@ -89,6 +90,7 @@ body[data-aud="lean_learner"] .prose.lean_learner,
 body[data-aud="undergraduate"] .prose.undergraduate { display: block; }
 body[data-aud="exact"] .prose.exact { display: block; }
 .prose code { background: var(--code-bg); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+.katex .base.wide { max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; }
 /* The Exact reading: one line per step, built from Lean's goals with no model. */
 .prose.exact { font: 14.5px/1.55 var(--sans); }
 .xl { margin: 0 0 7px; }
@@ -121,6 +123,8 @@ body[data-aud="exact"] .sub > h3 .t-exact { display: inline; }
 .sent:hover, .sent.pin { background: var(--accent-soft); }
 .sent.goalsaid { display: block; margin: 0 0 6px; }
 .sent.goalsaid:not(:first-child) { margin-top: 6px; }
+/* A step put into words by fixed rules, where no sentence of the model passed. */
+.sent.stepsaid { display: block; margin: 5px 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); border-radius: 0; }
 .sent.flag { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
 .flagnote { font: 13px/1.45 var(--sans); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
 .none { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
@@ -248,6 +252,8 @@ const FROM_LEAN = '<b>From Lean:</b> the statements, every step, and the goals b
 const named = DATA.theorems.some(t => t.root && (function any(n) { return (n.headings || []).length > 0 || n.children.some(any); })(t.root));
 const NAMED = named ? '<b>The headings</b>, such as <i>Proof by cases</i>, name the principle by which each set of steps argues. ' +
   'Fixed rules read it from the proof Lean built, with no model; where Lean\'s record does not settle it, there is no heading. ' : '';
+// As in a quotation, "[…]" in a title stands for what was left out of a long claim.
+const shortened = Object.values(DATA.explanations).some(e => Object.values(e.subproofs || {}).some(p => /\[(?:\\ldots|…)\]/.test(p.title || '')));
 function trustHtml(aud) {
   if (!DATA.theorems.length) {
     return '<b>There is no proof in this file.</b> Lean checked it and found no theorem, lemma or example, so there is nothing to explain.';
@@ -265,9 +271,12 @@ function trustHtml(aud) {
   return FROM_LEAN + NAMED + (hasAny()
     ? '<b>Written by an AI model (' + esc(DATA.model || 'unknown') + '):</b> what is said of the steps, which restates the <b>Exact</b> reading ' +
       '(built from those goals by fixed rules, with no model) for each kind of reader. ' +
-      'What is given and what is to be proved is put into words by fixed rules too. ' +
+      'What is given and what is to be proved is put into words by fixed rules too' +
+      (aud === 'lean_learner' ? '' : ', also where a step brings in something new, makes an assumption or splits the proof') + ', and so are the titles of the parts' +
+      (shortened ? ', where […] stands for what a title leaves out. ' : '. ') +
       'Each of the model\'s sentences was then checked against the lines it restates, by fixed rules and by a second model pass. ' +
-      'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. ' +
+      (aud === 'lean_learner' ? 'Where a sentence did not pass, the line of the Exact reading is shown in its place, in a grey box. '
+        : 'Where a sentence did not pass, the step is put into words by fixed rules, from Lean\'s record: such a line has a thin rule beside it. ') +
       summaryNote(aud) +
       '<b>A sentence that passed can still be wrong.</b> ' + esc((DATA.caution || {})[aud] || '') +
       'Click a sentence to see the Lean steps and the exact lines it restates; where it matters, go by those.'
@@ -473,7 +482,7 @@ function readingText(t, a) {
     else if (sp && Array.isArray(sp[a])) {
       const at = headingsAt(node, sp[a]);
       out.push(sp[a].map((x, i) => (at[i] || []).map(h => '\n\n' + heading(h) + '\n\n').join('') +
-        (x.exact ? '[Exact line: ' + code(x) + x.text + '] ' : x.fixed ? x.text + '\n\n' : x.text + ' ')).join('')
+        (x.said ? '\n\n' + x.said + '\n\n' : x.exact ? '[Exact line: ' + code(x) + x.text + '] ' : x.fixed ? x.text + '\n\n' : x.text + ' ')).join('')
         .replace(/ *\n{2,}/g, '\n\n').trim());
     } else out.push('(Not written.)');
     out.push('');
@@ -603,7 +612,7 @@ function stateRow(t, a) {
         row.classList.add('busy');
         text = 'The careful check is going through this reading.';
       } else if (c.passed + c.none + c.gone) {
-        text = 'Careful check: ' + c.passed + ' passed' + (c.gone ? ', ' + c.gone + ' replaced by Lean\'s exact lines' : '') +
+        text = 'Careful check: ' + c.passed + ' passed' + (c.gone ? ', ' + c.gone + ' replaced by what Lean\'s record says' : '') +
           (c.none ? ', ' + c.none + ' without an answer' : '') + (c.left ? ', ' + c.left + ' not checked' : '') + '.';
       }
       if (IN_APP && c.left && !checkingNow(t, a)) {
@@ -637,7 +646,7 @@ function subproofEl(node, expl, isRoot, t) {
   const wrap = el('div', 'sub');
   wrap.dataset.sub = node.id;
   const sp = expl && expl.subproofs[node.id];
-  // The model's title is hidden in the Exact reading, which shows nothing a model wrote.
+  // The readings say in the title what the part proves; the Exact reading keeps to Lean's label of the goal.
   const plain = isRoot ? (node.acted.length ? 'Proof' : 'Tactic blocks inside the proof')
     : (node.label || 'Part of the proof');
   const h = el('h3');
@@ -683,7 +692,9 @@ function subproofEl(node, expl, isRoot, t) {
       const steps = s.steps.length ? s.steps : [node.id];
       const findings = (expl.findings || []).filter(
         f => f.subproof === node.id && f.audience === aud && f.item === i + 1);
-      if (s.exact) {
+      const instead = 'because the model\'s sentence for this step was missing or did not pass a check' +
+        (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
+      if (s.exact && !s.said) {
         // The model's sentence for this step did not pass a check, or was missing:
         // the line of the Exact reading is shown instead. It needs no flag.
         const box = el('span', 'sent xin nomath');
@@ -692,19 +703,20 @@ function subproofEl(node, expl, isRoot, t) {
         const text = el('span');
         text.innerHTML = proseHtml(s.text);
         box.appendChild(text);
-        box.title = 'Shown from the Exact reading, because the model\'s sentence for this line ' +
-          'was missing or did not pass a check' + (findings.length ? ':\n' + findings.map(f => f.problem).join('\n') : '.');
+        box.title = 'Shown from the Exact reading, ' + instead;
         box.addEventListener('mouseenter', () => highlight(steps, false));
         box.addEventListener('mouseleave', () => restore());
         box.addEventListener('click', () => pin(box, steps));
         p.appendChild(box);
         return;
       }
-      const span = el('span', s.fixed ? 'sent goalsaid' : 'sent');
-      span.innerHTML = proseHtml(s.text);
+      const span = el('span', s.said ? 'sent stepsaid' : s.fixed ? 'sent goalsaid' : 'sent');
+      span.innerHTML = proseHtml(s.said || s.text);
       span.dataset.steps = steps.join(',');
-      if (s.fixed) span.title = 'What is given and what is to be proved: put into words from Lean\'s record by fixed rules, not by the model.';
-      if (findings.length) {
+      if (s.fixed) span.title = ((s.lines || []).some(i => (node.exact[i] || {}).lean) ? 'A step that brings in something new, makes an assumption or splits the proof'
+        : 'What is given and what is to be proved') + ': put into words from Lean\'s record by fixed rules, not by the model.';
+      if (s.said) span.title = 'Put into words from Lean\'s record by fixed rules, ' + instead;
+      else if (findings.length) {
         span.classList.add('flag');
         span.title = findings.map(checkLabel).join('\n');
       }
@@ -714,7 +726,7 @@ function subproofEl(node, expl, isRoot, t) {
       p.appendChild(span);
       p.appendChild(document.createTextNode(' '));
       if (s.lines && s.lines.length) p.appendChild(lineRows(el('div', 'xcmp nomath'), s.lines, node.exact));
-      findings.forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
+      if (!s.said) findings.forEach(f => p.appendChild(el('div', 'flagnote', checkLabel(f))));
     });
     (expl.findings || [])
       .filter(f => f.subproof === node.id && f.audience === aud && f.item === 0)
@@ -865,8 +877,26 @@ function drawToc() {
 function typeset(root) {
   if (!window.renderMathInElement) return;
   root.querySelectorAll('.prose:not(.exact), .sub > h3 .t-model, .conv li').forEach(p => renderMathInElement(p, {
-    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, ignoredClasses: ['nomath']}));
+    delimiters: [{left: '$', right: '$', display: false}], throwOnError: false, ignoredClasses: ['nomath'],
+    macros: {'\\lcm': '\\operatorname{lcm}', '\\fint': '{-}\\mkern-17mu\\int', '\\C': '\\mathbb{C}', '\\Q': '\\mathbb{Q}'}, // KaTeX has \R, \Z, \N and \gcd only
+    preProcess: tex => (DATA.breaks || {})[tex] || tex}));
+  fitFormulas(root);
+  document.fonts.ready.then(() => fitFormulas(root));  // the fonts of the formulas have widths of their own
 }
+// A piece of a formula that cannot be broken and is wider than its paragraph scrolls by itself, not the page.
+function fitFormulas(root) {
+  const found = [];  // all is measured before anything is changed: a change makes the browser lay the page out anew
+  root.querySelectorAll('.prose:not(.exact), .sub > h3, .conv li').forEach(p => {
+    const room = p.clientWidth;  // 0 for a reading that is not in view: that is seen to when it is
+    if (room) p.querySelectorAll('.base').forEach(b => {
+      const wide = b.scrollWidth > room + 1;
+      if (wide !== b.classList.contains('wide')) found.push(b);
+    });
+  });
+  found.forEach(b => b.classList.toggle('wide'));
+}
+let resized = 0;
+window.addEventListener('resize', () => { clearTimeout(resized); resized = setTimeout(() => fitFormulas(document), 150); });
 // Everything a proof's card is drawn from: a card is redrawn only when this changes, so a
 // proof being read is left alone while another is being written.
 const signature = t => JSON.stringify([
@@ -943,6 +973,7 @@ function setAud(next) {
     b => b.setAttribute('aria-pressed', String(b.dataset.aud === aud)));
   document.getElementById('trust').innerHTML = trustHtml(aud);
   drawToc();
+  fitFormulas(document);
   // The app writes the reading in view first.
   if (aud !== 'exact') tell({type: 'reader', reader: aud});
 }

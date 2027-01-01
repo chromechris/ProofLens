@@ -8,6 +8,8 @@ Lean changes, regenerate it:
 import json
 from pathlib import Path
 
+import pytest
+
 from prooflens.explain import sheet
 from prooflens.model import Node, build_document
 
@@ -326,7 +328,7 @@ def test_reused_name_is_told_apart_by_leans_own_identity():
     _as_lean_shows(after)
     assert [h["name"] for h in after["hyps"]] == ["t✝", "b", "t", "h"]
     assert step([before], [after]).effect() == (
-        "changes the known fact `h` from `Q t` to `Q (cons b t)`; introduces `b : I`, `t : Finset I`; "
+        "changes the known fact `h` from `Q t✝` to `Q (cons b t)`; introduces `b : I`, `t : Finset I`; "
         "the earlier `t` is now shown as `t✝`; the claim becomes `P (cons b t)`")
 
 
@@ -383,6 +385,32 @@ def test_induction_on_a_known_fact_is_not_left_to_be_read_as_induction_on_a_vari
     # An induction on a variable needs no such note.
     (plain,) = induction_doc(on="n").theorems
     assert reading(plain.root)[1][2] == "This block as a whole proves `n ! < m !`. The steps inside it:"
+
+
+def test_an_induction_by_a_rule_of_its_own_does_not_go_over_the_cases_of_a_definition():
+    from handmade import induction_doc
+
+    # The cases of `using` are those of the theorem named: `h : n < m` is not said to hold in the ways its definition lets it.
+    (thm,) = induction_doc(on="h using Nat.lt_induction").theorems
+    line = reading(thm.root)[1]
+    assert line[1] == "induction h using Nat.lt_induction with …"
+    assert line[2] == ("This block as a whole proves `n ! < m !`; the induction is over the known fact `h : n < m` itself "
+                       "(by the cases of the rule `Nat.lt_induction`), not over a variable. The steps inside it:")
+
+
+@pytest.mark.parametrize("does, end", [
+    ("xxxxx", "by `q 3 b`; the other run is not listed here"),
+    ("xxxx-", "; the other run changes nothing"),  # `repeat` tries once more, in vain: no fifth goal is changed
+    ("xxxx--", "; the other 2 runs change nothing"),
+    ("xxxxxx-", "; the other 3 runs, 1 of which changes nothing, are not listed here"),
+    ("xxxx-x-", "; the other 3 runs, 2 of which change nothing, are not listed here"),
+])
+def test_a_run_that_changes_nothing_is_not_told_as_one_more_goal_that_is_changed(does, end):
+    from handmade import runs_doc
+
+    (thm,) = runs_doc(does).theorems
+    step = next(n for n in thm.root.walk() if n.text == "rw [h]")
+    assert step.effect().startswith(f"is run {len(does)} times, on different goals: run 1: ") and step.effect().endswith(end)
 
 
 def test_limit_formulas_come_with_what_they_mean():

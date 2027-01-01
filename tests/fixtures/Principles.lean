@@ -111,7 +111,7 @@ theorem have_without_proof (a b : ℕ) (h : a < b) : a ≤ b + 1 := by
 theorem suffices_first (a b : ℕ) (h : a < b) : 2 * a < 2 * b := by
   -- # Direct proof
   suffices h2 : a < b by
-    -- # Why that is enough · Automatic proof [found by `omega`; Lean records no intermediate steps]
+    -- # Why that is enough · Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
     have h3 := h2
     omega
   have h4 := h
@@ -208,7 +208,7 @@ theorem links_with_steps (a b c : ℕ) (h : a = b) (k : b ≤ c) : a + a ≤ 2 *
     -- # Direct proof
     _ = 2 * b := by rw [h]
     _ ≤ 2 * c := by
-      -- # Automatic proof [found by `omega`; Lean records no intermediate steps]
+      -- # Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
       have := k
       omega
 
@@ -235,7 +235,7 @@ theorem automatic (a b : ℕ) (h : a < b) : 2 * a < 2 * b := by
   omega
 
 theorem omega_shown (a b : ℕ) (h : a < b) : a ≤ b := by
-  -- # Automatic proof [found by `omega`; Lean records no intermediate steps]
+  -- # Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
   have h2 := h
   exact show a ≤ b by omega
 
@@ -244,7 +244,7 @@ theorem headed_by_block (P : ℕ → Prop) (h : ∀ n, 5 < n → P n) (hn : ¬ P
   exact fun n hn => by omega
 
 theorem not_trivial {R : Type*} [CommRing R] (x y : R) : (x + y) ^ 2 = x ^ 2 + 2 * x * y + y ^ 2 := by
-  -- # Proof by calculation [by `ring`; the trivial case is settled by `nontriviality`]
+  -- # Proof by calculation [by `ring`; the case that `R` has at most one element is settled by `nontriviality`]
   nontriviality R
   ring
 
@@ -554,7 +554,7 @@ theorem induction_prime (n : ℕ) : 0 ≤ n * n := by
   -- ## Base case · Proof by simplification [by `simp`]
   · simp
   -- ## Inductive step
-  -- # Inductive step · Automatic proof [found by `positivity`; Lean records no intermediate steps]
+  -- # Inductive step · Automatic proof [`positivity` proves what the other steps leave; Lean records no intermediate steps for it]
   · have := ih
     positivity
 
@@ -723,7 +723,7 @@ theorem not_an_induction (n : ℕ) : n = 0 ∨ 0 < n := by
   | succ k _ => exact Or.inr (Nat.succ_pos k)
 
 theorem quotient_is_no_induction (s : Setoid ℕ) (q : Quotient s) : ∃ n, Quotient.mk s n = q := by
-  -- # Existence proof [the witness is `n`]
+  -- # Existence proof [the claim comes down to `∃ n_1, ⟦n_1⟧ = ⟦n⟧`: the witness is `n`]
   induction q using Quotient.inductionOn with
   | _ n => exact ⟨n, rfl⟩
 
@@ -760,6 +760,26 @@ theorem induction_twice {p q : ℕ → Prop} (hp : p 0) (hq : q 0) (sp : ∀ n, 
   · exact hq
   -- ## Inductive step · Direct proof
   · exact sq
+
+-- a theorem about one kind of claim, and not about any claim whatever
+theorem bound_induction {f : ℕ → ℤ} (h0 : 0 ≤ f 0) (hs : ∀ n, 0 ≤ f n → 0 ≤ f (n + 1)) (n : ℕ) : 0 ≤ f n := by
+  -- # Proof by induction on `n`
+  induction n with
+  -- ## Base case · Direct proof
+  | zero => exact h0
+  -- ## Inductive step · Direct proof
+  | succ n ih => exact hs n ih
+
+theorem induction_built_into_a_theorem (f : ℕ → ℤ) (h : ∀ n, f (n + 1) = f n + 1) (h0 : f 0 = 3) (n : ℕ) : 0 ≤ f n := by
+  -- # Proof by induction [by the principle `Principles.bound_induction`]
+  apply bound_induction
+  -- # Part 1 of 2 · Proof by calculation [by `norm_num`]
+  · rw [h0]
+    norm_num
+  -- # Part 2 of 2 · Automatic proof [`linarith` proves what the other steps leave; Lean records no intermediate steps for it]
+  · intro k hk
+    rw [h k]
+    linarith
 
 -- Mathlib calls it an induction, and it says that a set is compact
 theorem compactness {X : Type*} [TopologicalSpace X] {K : Set X} (hK : IsCompact K) (p : Set X → Prop) (h0 : p ∅)
@@ -804,7 +824,7 @@ theorem along_the_definition (n : ℕ) : double n = 2 * n := by
   -- ## Base case · Direct proof
   | case1 => rfl
   -- ## Inductive step
-  -- # Inductive step · Automatic proof [found by `omega`; Lean records no intermediate steps]
+  -- # Inductive step · Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
   | case2 n ih => rw [ih]; omega
 
 /-! ### By cases -/
@@ -977,7 +997,7 @@ theorem rel_split {a b : ℕ} (h : a ≤ b) : a = b ∨ a < b := by
 
 theorem four {p q : Prop} (h : p ∨ q) (k : p ∨ q) : p ∨ q := by
   -- # Proof by cases [4 cases]
-  -- # Proof by cases [4 cases]
+  -- # Proof by cases [`p`, or `q`]
   -- ## Proof by cases [2 cases each time]
   rcases h with h | h <;> rcases k with k | k
   -- ## Case 1 of 4 · Direct proof
@@ -1264,7 +1284,7 @@ theorem one_link_by_cases (a b : ℕ) (h : a = b ∨ a + 1 = b) : a + 0 ≤ b :=
 
 theorem splits_in_a_row (a b : ℤ) (ha : a = 1 ∨ a = -1) (hb : b = 1 ∨ b = -1) : a * b = 1 ∨ a * b = -1 := by
   -- # Proof by cases [4 cases]
-  -- # Proof by cases [4 cases]
+  -- # Proof by cases [`a = 1`, or `a = -1`]
   -- ## Proof by cases [2 cases each time]
   rcases ha with ha | ha <;> rcases hb with hb | hb <;> simp [ha, hb]
 
@@ -1272,14 +1292,14 @@ theorem splits_then_all (a b : ℤ) (ha : a = 1 ∨ a = -1) (hb : b = 1 ∨ b = 
   -- # Direct proof, in preparation
   have h : a * b = a * b := rfl
   -- # Proof by cases [4 cases]
-  -- # Proof by cases [4 cases]
+  -- # Proof by cases [`a = 1`, or `a = -1`]
   -- ## Proof by cases [2 cases each time]
   rcases ha with ha | ha <;> rcases hb with hb | hb
   all_goals simp [ha, hb]
 
 theorem splits_then_some (a b : ℤ) (ha : a = 1 ∨ a = -1) (hb : b = 1 ∨ b = -1) : a * b = 1 ∨ a * b = -1 := by
   -- # Proof by cases [4 cases]
-  -- # Proof by cases [4 cases]
+  -- # Proof by cases [`a = 1`, or `a = -1`]
   -- ## Proof by cases [2 cases each time]
   rcases ha with ha | ha <;> rcases hb with hb | hb
   -- ## Case 1 of 4 · Direct proof
@@ -1420,7 +1440,7 @@ theorem absurd_of_lt (a b : ℕ) (h : a < b) (h' : b ≤ a) : a = 5 ∧ b = 7 :=
 
 -- the trivial ring in passing
 theorem trivial_ring {R : Type*} [Ring R] (x : R) (h : (1 : R) = 0) : x = 0 := by
-  -- # Vacuous proof [what is assumed contradicts itself, except in the trivial case, which is settled by `nontriviality`]
+  -- # Vacuous proof [what is assumed contradicts itself, except in the case that `R` has at most one element, which is settled by `nontriviality`]
   nontriviality R
   exact absurd h one_ne_zero
 
@@ -1439,6 +1459,17 @@ theorem empty_in_a_case (s t : Set ℕ) (x : ℕ) (h : x ∈ s ∨ x ∈ t) (hs 
   · exact absurd h hs
   -- ## Case 2 of 2: `x ∈ t` · Direct proof
   · exact h
+
+-- a step may prove some of the cases by a contradiction and leave the others to the next: then no principle is that of all of them
+theorem some_of_the_cases_cannot_arise (x y z : Bool) (hy : x ≠ y) (hz : x ≠ z) : (y = true → z = true) ∧ (y = false → z = false) := by
+  -- # Proof by cases [8 cases]
+  -- # Proof by cases [8 cases]
+  -- ## Proof by cases [2 cases each time]
+  -- # Proof by cases [`x = false`, or `x = true`]
+  -- ## Proof by cases [2 cases each time]
+  cases x <;> cases y <;> cases z
+  -- # Proof by cases, continued
+  all_goals solve | simp | simpa using hy | simpa using hz
 
 /-! ### By exhaustion -/
 
@@ -1567,6 +1598,7 @@ theorem only_a_proof (n : ℕ) (h : 3 < n) : ∃ (_ : 3 < n), 2 < n := by
 -- the claim becomes one of existence, or a denial, only on the way
 theorem becomes_existence (n : ℕ) : 5 ≤ n + 5 ∧ (∃ m, m = n) := by
   -- # Direct proof, by reduction [it comes down to `∃ m, m = n`]
+  -- ## Why that is enough · Direct proof
   suffices h : ∃ m, m = n by exact ⟨by omega, h⟩
   -- # Existence proof, by construction [the witness is `n`]
   use n
@@ -1726,7 +1758,7 @@ theorem subsingleton (s : Set ℕ) (h : ∀ x ∈ s, x = 0) : s.Subsingleton := 
 
 -- not a uniqueness proof: something is known of both together
 theorem injectivity : Function.Injective (fun n : ℕ => 2 * n) := by
-  -- # Automatic proof [found by `omega`; Lean records no intermediate steps]
+  -- # Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
   intro x y hxy
   have h2 : 2 * x = 2 * y := hxy
   omega
@@ -1734,7 +1766,7 @@ theorem injectivity : Function.Injective (fun n : ℕ => 2 * n) := by
 theorem bijective (a : ℤ) : Function.Bijective (fun x : ℤ => x + a) := by
   -- # Direct proof
   constructor
-  -- # Part 1 of 2, injectivity · Automatic proof [found by `omega`; Lean records no intermediate steps]
+  -- # Part 1 of 2, injectivity · Automatic proof [`omega` proves what the other steps leave; Lean records no intermediate steps for it]
   · intro x y hxy
     have : x + a = y + a := hxy
     omega
@@ -2022,6 +2054,182 @@ theorem blocks_that_reduce (p : ℕ → Prop) (h : p 2) : (∃ n, p n) ∧ (True
     refine ⟨trivial, ?_⟩
     -- # Existence proof, by construction [the witness is `1`]
     exact ⟨1, h⟩⟩
+
+/-! ### Side conditions, other orders, and what is enough -/
+
+-- what a rule of a rewrite asks for is set apart from the claim that the rewrite leaves
+theorem conditions_of_a_rewrite (a b c : ℝ) (hc : 0 < c) (h : a ≤ b * c) : a / c ≤ b := by
+  -- # Direct proof
+  rw [div_le_iff₀]
+  -- # Direct proof, continued
+  · have k : a ≤ b * c := h
+    exact k
+  -- # Side condition · Direct proof
+  · have k : 0 < c := hc
+    exact k
+
+-- where the rewrite itself closes the claim, all that is left are conditions
+theorem only_a_condition (a c : ℝ) (hc : 0 < c) : a * c / c = a := by
+  -- # Direct proof
+  rw [mul_div_cancel_right₀]
+  -- ## Side condition · Direct proof
+  have k : 0 < c := hc
+  exact k.ne'
+
+theorem only_conditions (a b c : ℝ) (hc : 0 < c) (hb : 0 < b) : a * c / c = a * b / b := by
+  -- # Direct proof
+  rw [mul_div_cancel_right₀, mul_div_cancel_right₀]
+  -- # Side condition · Direct proof
+  · have k : 0 < b := hb
+    exact k.ne'
+  -- # Side condition · Direct proof
+  · have k : 0 < c := hc
+    exact k.ne'
+
+-- a step that only puts the goals in another order is no part of either argument
+theorem arranged (a b : ℕ) (h : a ≤ b) : a ≤ b + 1 ∧ 0 < b + 1 := by
+  -- # Direct proof
+  constructor
+  swap
+  -- # Part 2 of 2 · Direct proof
+  · have k : 0 < b + 1 := Nat.succ_pos b
+    exact k
+  -- # Part 1 of 2 · Direct proof
+  · have k : a ≤ b + 1 := Nat.le_succ_of_le h
+    exact k
+
+theorem arranged_first (a b : ℕ) (h : a ≤ b) : a ≤ b + 1 ∧ 0 < b + 1 := by
+  -- # Direct proof
+  apply And.intro
+  swap
+  -- ## Part 2 of 2 · Direct proof
+  exact Nat.succ_pos b
+  -- ## Part 1 of 2 · Direct proof
+  have k : a ≤ b + 1 := Nat.le_succ_of_le h
+  exact k
+
+theorem classical_first (p : Prop) (h : ¬¬p) : p := by
+  -- # Proof by contradiction [assume `k : ¬p`, and derive a contradiction]
+  classical
+  by_contra k
+  exact h k
+
+-- why the new claim is enough comes first, and the proof goes on with the new claim
+theorem enough_first (a b : ℕ) (h : a < b) : a ≤ b + 1 := by
+  -- # Direct proof
+  suffices k : a ≤ b by
+    -- # Why that is enough · Direct proof
+    have k' : a ≤ b + 1 := Nat.le_succ_of_le k
+    exact k'
+  have k : a ≤ b := h.le
+  exact k
+
+theorem enough_by_contradiction (a b : ℕ) (h : a < b) : a ≤ b + 1 := by
+  -- # Direct proof
+  suffices k : a ≤ b by
+    -- # Why that is enough · Proof by contradiction [assume `k' : ¬a ≤ b + 1`, and derive a contradiction]
+    by_contra k'
+    omega
+  exact h.le
+
+-- two distinctions in one step: the cases in all, and further down what each of them goes through
+theorem cases_in_all (a b : Fin 2) : a + b = b + a := by
+  -- # Proof by exhaustion [4 cases in all, each checked]
+  -- # Proof by exhaustion [2 possible values of `a`, each checked]
+  -- ## Proof by exhaustion [2 possible values each time, each checked]
+  fin_cases a <;> fin_cases b <;> rfl
+
+theorem cases_in_all_set_out (a b : Fin 2) : (a + b).val = (b + a).val := by
+  -- # Proof by exhaustion [4 cases in all, each checked]
+  -- # Proof by exhaustion [2 possible values of `a`, each checked]
+  -- ## Proof by exhaustion [2 possible values each time, each checked]
+  fin_cases a <;> fin_cases b
+  -- ## Case 1 of 4 · Direct proof
+  · rfl
+  -- ## Case 2 of 4 · Direct proof
+  · rfl
+  -- ## Case 3 of 4 · Direct proof
+  · rfl
+  -- ## Case 4 of 4 · Direct proof
+  · rfl
+
+-- what Lean finds itself is no witness that the proof gives
+theorem found_by_lean : ∃ n : ℕ, ∃ _ : Decidable (n = 0), n = 0 := by
+  -- # Existence proof, by construction [the witness is `0`]
+  have h : 0 = 0 := rfl
+  exact ⟨0, inferInstance, h⟩
+
+-- what is denied is taken apart at once: no single fact is the one assumed
+theorem denial_of_a_pair (s : Set ℕ) (h : ∀ x ∈ s, x < 3) : ∀ x, ¬(x ∈ s ∧ 3 ≤ x) := by
+  -- # Proof by contradiction [assume what the claim denies, and derive a contradiction]
+  intro x ⟨h1, h2⟩
+  have k : x < 3 := h x h1
+  exact absurd k (not_lt.mpr h2)
+
+theorem denial_with_facts (s : Set ℕ) (h : ∀ x ∈ s, x < 3) : ∀ x ∈ s, x ≠ 3 := by
+  -- # Proof by contradiction [the claim denies `hx' : x = 3`: assume it, and derive a contradiction]
+  intro x hx hx'
+  have k : x < 3 := h x hx
+  omega
+
+-- the first part is taken up again after the second
+theorem in_turns (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
+  -- # Direct proof
+  constructor
+  -- ## Part 1 of 2 · Direct proof
+  have h1 : p ∧ p := ⟨hp, hp⟩
+  swap
+  -- ## Part 2 of 2 · Direct proof
+  have h2 : q ∧ q := ⟨hq, hq⟩
+  exact h2.1
+  -- ## Direct proof, continued
+  exact h1.1
+
+-- the object is given for another statement than the claim
+theorem from_another_existence (p : ℕ → Prop) (h : ∃ n, p (n + 1)) : ∃ m, p m := by
+  -- # Existence proof [the claim comes down to `∃ n, p (n + 1)`: the witness is `n`]
+  suffices k : ∃ n, p (n + 1) by
+    -- # Why that is enough · Existence proof [the witness is `n + 1`]
+    obtain ⟨n, hn⟩ := k
+    exact ⟨n + 1, hn⟩
+  obtain ⟨n, hn⟩ := h
+  exact ⟨n, hn⟩
+
+theorem another_order (p : ℕ → ℕ → Prop) (h : p 1 2) : ∃ m n, p m n := by
+  -- # Existence proof, by construction [the claim comes down to `∃ b a, p a b`: the witnesses are `2` and `1`]
+  rw [exists_comm]
+  exact ⟨2, 1, h⟩
+
+-- what is enough comes in two cases, and they have goals of their own
+theorem enough_in_either_case (p : ℕ → Prop) (h : ∃ n, p n ∨ p (n + 1)) : ∃ n, p n := by
+  -- # Existence proof [the claim comes down to `∃ n, p n ∨ p (n + 1)`: the witness is `n`]
+  rsuffices ⟨n, hn | hn⟩ : ∃ n, p n ∨ p (n + 1)
+  -- ## Why that is enough, part 1 of 2 · Existence proof [the witness is `n`]
+  · exact ⟨n, hn⟩
+  -- ## Why that is enough, part 2 of 2 · Existence proof [the witness is `n + 1`]
+  · exact ⟨n + 1, hn⟩
+  -- # Existence proof, continued
+  obtain ⟨n, hn⟩ := h
+  exact ⟨n, hn⟩
+
+-- the start and the assumption are written as one step
+theorem an_argument_after_a_start (p q : ℕ → Prop) (h : ∀ n, ¬q n → ¬p n) (h0 : ∀ n, p n) : ∀ n, q n := by
+  -- # Direct proof, in preparation
+  have k1 : p 0 := h0 0
+  have k2 : p 1 := h0 1
+  -- # Proof by contradiction [assume `x : ¬q n`, and derive a contradiction]
+  -- # Direct proof, in preparation, continued
+  -- # Proof by contradiction [assume `x : ¬q n`, and derive a contradiction]
+  intro n <;> by_contra x
+  exact h n x (h0 n)
+
+-- the split and the assumption are one step
+theorem split_before_an_argument (p q r : Prop) (hr : ¬r) (h : p ∨ q → r) : ¬p ∧ ¬q := by
+  -- # Proof by contradiction [the claim comes down to 2 denials: assume each time what is denied, and derive a contradiction]
+  -- # Proof by contradiction [the claim comes down to 2 denials: assume each time what is denied, and derive a contradiction]
+  constructor <;> intro k
+  · exact hr (h (Or.inl k))
+  · exact hr (h (Or.inr k))
 
 /-! ### Where nothing is said -/
 

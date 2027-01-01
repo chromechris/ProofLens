@@ -7,15 +7,20 @@ those lines for a reader, and to say for every sentence which lines it
 restates. Each sentence is then checked on its own against those lines:
 
   1. by fixed rules (no model involved): a line that works backwards is not
-     turned into an established fact, no number appears that the part does not
+     turned into an established fact, no formula appears that the part does not
      have, a variable Lean marked as distinct is not merged with another, no
      Lean jargon where the reader does not know Lean;
   2. by a second model request that sees only the sentence and its lines and
      reports anything the lines do not say.
 
+Some lines are never left to the model: what is given and what is to be proved, and,
+for the readers who do not know Lean, the steps that bring in something new, make an
+assumption or split the proof (see `openings` and `steps`; `_said_by_rule`).
+
 A sentence that fails gets one rewrite. If the rewrite fails too, the sentence
-is dropped and Lean's exact line is shown in its place, as is any line the
-model left out. So what the page shows is either a sentence that passed both
+is dropped and the exact line stands in its place, as for any line the model
+left out: put into words by fixed code (see `steps`), or as it is for the reader
+learning Lean. So what the page shows is either a sentence that passed both
 checks or a line that needs none.
 """
 from __future__ import annotations
@@ -30,8 +35,9 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from .backends import AnswerError, BackendError
-from . import compose, facts, names, openings, plain, safely, signs
-from .model import Document, Node, Theorem, _goal_line, _one_line, _shown, quoted_traps
+from . import compose, facts, matching, names, openings, plain, principles, safely, signs
+from .model import Document, Node, Theorem, _goal_line, _one_line, _shown, meant_in, quoted_traps
+from .steps import sentence as step_sentence, states_anew
 from .stopping import Stopped
 
 PROMPT_VERSION = "17"
@@ -500,7 +506,9 @@ class Sheet:
     around: set[str] = frozenset()  # every name, as shown, of a variable or a fact in this part
     things: set[str] = frozenset()  # those of them that are the name of a variable somewhere in it
     kinds: set[str] = frozenset()  # "name : type", as shown, of these
-    over: dict[str, str] = field(default_factory=dict)  # what a variable after ∃ ranges over, which Lean does not print
+    over: dict[str, str | dict[str, str]] = field(default_factory=dict)  # what a variable after ∃ ranges over: `_ranges`
+    formulas: object = None  # all formulas of the part, once they were needed (see `_formulas_of`)
+    words: dict[int, str] = field(default_factory=dict)  # what fixed code says of a step, by the number of its line: `_step_in_words`
 
     def known(self, numbers: list[int]) -> str:
         """What Lean records as known, and as still to prove, where the first step among these
@@ -709,16 +717,47 @@ def sheet(thm: Theorem, sub: Node, consts: dict) -> Sheet:
         else:
             things.add(name)
             kinds.add(f"{name} : {plain(_one_line(h['type']))}")
-    ranges: dict[str, set[str]] = {}
-    said_of = [holder.get("traps") or () for g in part_goals for holder in (g, *g["hyps"])] + [n.states_traps for n in sub.walk()]
-    for trap in (t for traps in said_of for t in traps if t.startswith("over\t")):
-        _, name, kind = trap.split("\t")
-        ranges.setdefault(name, set()).add(_one_line(kind))
-    # Not said: one letter with two ranges, and a name such as `n_1`, which Lean also gives to a second `n`.
-    over = {name: plain(kind) for name, (kind, *others) in ranges.items()
-            if kind and not others and "✝" not in kind and not re.search(r"_\d+$", name)}
+    over = _ranges([(_one_line(said), holder.get("traps") or ()) for g in part_goals
+                    for holder, said in ((g, g["target"]), *((h, h["type"]) for h in g["hyps"]))]
+                   + [("", n.states_traps) for n in sub.walk()], plain)
     return Sheet(sub, lines, nodes, shown, text, lemmas, numbers, primed, facts, labels, objects, plain, origin,
                  stated, around, things, kinds, over)
+
+
+def _ranges(said_of, plain) -> dict[str, str | dict[str, str]]:
+    """What the variables after ∃ range over, which Lean does not print, from what the extractor found in formulas. `said_of`:
+    each formula with that. By the names, and by a formula where a letter ranges over something else in another one."""
+    ranges: dict[str, set[str]] = {}
+    of_formula: dict[str, dict[str, set[str]]] = {}
+    for said, traps in said_of:
+        for _, name, kind in (trap.split("\t") for trap in traps if trap.startswith("over\t")):
+            for found in (ranges, of_formula.setdefault(said, {})):
+                found.setdefault(name, set()).add(_one_line(kind))
+
+    def sure(found: dict[str, set[str]]) -> dict[str, str]:
+        # Not said: one letter with two ranges, and a name such as `n_1`, which Lean also gives to a second `n`.
+        return {name: plain(kind) for name, (kind, *others) in found.items()
+                if kind and not others and "✝" not in kind and not re.search(r"_\d+$", name)}
+
+    whole, own = sure(ranges), {said: sure(found) for said, found in of_formula.items() if said}
+    return whole | {plain(said): found for said, found in own.items() if found.keys() - whole.keys()}
+
+
+def _names_here(sh: Sheet, number: int) -> dict[str, tuple[str, bool]]:
+    """What the names in the very goal that line `number` states are, and whether that is a
+    statement; for a line on a step, in the goals before and after it. A letter may stand for
+    something else in another step of the part."""
+    step = sh.nodes.get(sh.lines[number - 1]["steps"][0])
+    if step is None or step.no_change or not step.goals_before:
+        return {}
+    own, produced = step.focus()[:2]
+    whole = sh.lines[number - 1]["lean"] or (  # "This step as a whole ...": before it and after it
+        step.id == sh.sub.id and not step.opening_goal())
+    found: dict[str, set[tuple[str, bool]]] = {}
+    for g in [*own, *(produced if whole else [])]:
+        for h in g["hyps"]:
+            found.setdefault(sh.plain(_shown(h["name"])), set()).add((sh.plain(_one_line(h["type"])), bool(h.get("isProp"))))
+    return {name: kind for name, (kind, *others) in found.items() if not others}
 
 
 # ---------------------------------------------------------------------------
@@ -793,7 +832,7 @@ to gets mapsto longmapsto rightarrow leftarrow leftrightarrow Rightarrow Leftarr
 longrightarrow longleftarrow Longrightarrow Longleftarrow Longleftrightarrow hookrightarrow
 twoheadrightarrow uparrow downarrow
 cdot times div pm mp circ ast star bullet oplus otimes ominus odot dagger
-sum prod coprod int iint oint lim limsup liminf sup inf max min arg det dim ker deg gcd lcm exp
+sum prod coprod int iint oint fint lim limsup liminf sup inf max min arg det dim ker deg gcd lcm exp
 log ln sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh Pr hom mod bmod pmod
 frac dfrac tfrac binom dbinom tbinom sqrt overline underline bar hat tilde vec dot ddot widehat
 widetilde overbrace underbrace overset underset stackrel not ggg
@@ -808,7 +847,7 @@ N Z Q R C
 """.split())
 # Lean spellings inside mathematics: method calls such as xs.length, and :: or ++ on lists.
 _LEAN_MATH_RE = re.compile(r"['A-Za-z_)\]}]\.(?:\\(?:text|mathrm|operatorname)\{)?[A-Za-z][A-Za-z_]*|"
-                           r"[A-Za-z_']\.[12](?!\d)|::|\+\+")
+                           r"[A-Za-z_']\.[12](?!\d)|::|\+\+|\\forall\s*\\\{")  # ∀ {x y : ℕ}
 # Words that are also English, or mathematics, when they turn up as the name of a fact or goal.
 _NOT_LABELS = frozenset("""
 a i this that left right zero one two three key main step base case top bot hard easy fact claim
@@ -1211,6 +1250,57 @@ def _settled(text: str, sh: Sheet, lines: list[int], audience: str | None) -> st
     return _own_dots(plain.put_right(text, [sh.shown[n - 1] for n in lines], record, audience == "lean_learner"), sh)
 
 
+def _formulas_of(sh: Sheet) -> matching.Lines:
+    """Every formula of the part: of its lines, and of what is known and to be proved before and after its steps."""
+    if sh.formulas is None:
+        codes = {}
+        for node in sh.sub.walk():
+            for g in node.goals_before + node.goals_after:
+                codes[_one_line(g["target"])] = None
+                codes.update({_shown(h["name"]) + " : " + _one_line(h["type"])
+                              + (" := " + _one_line(h["value"]) if h.get("value") else ""): None for h in g["hyps"]})
+        codes = dict.fromkeys(re.findall(r"`([^`]+)`", " ".join(sh.shown)) + [sh.plain(code) for code in codes])
+        write = openings.writer(sh.stated, sh.around, sh.things, sh.kinds, sh.over, _names_here(sh, 1))
+        sh.formulas = matching.Lines(codes, write, sh.lemmas.values())
+    return sh.formulas
+
+
+def _other_formula(sh: Sheet, quoted: str, text: str) -> str:
+    """A formula of the sentence that this part of the proof does not have, in whatever notation."""
+    found = matching.strange(text, _formulas_of(sh)) if "$" in text else []
+    if not found:
+        return ""
+    formula, how = found[0]
+    near = matching.nearest(formula, re.findall(r"`([^`]+)`", quoted))
+    near = f" The nearest one in these lines is `{near}`." if near and len(near) <= 300 else ""
+    if how == "brackets":
+        return (f"In ${formula.strip()}$ other things stand under a fraction bar than in the lines.{near} "
+                "Give every formula as the line has it, with its brackets.")
+    return (f"The formula ${formula.strip()}$ does not occur in this part of the proof.{near} "
+            "Give every formula as the line has it, sign for sign, and none of your own.")
+
+
+_QUOTED_STEP_RE = re.compile(r"\w+\[(.*?)\]?")
+
+
+def _quote_from_nowhere(sh: Sheet, lines: list[int], text: str) -> str:
+    """Code quoted from Lean that this part of the proof does not have: `f^i` for `f^[i]`, signs gone wrong."""
+    def bare(code: str) -> str:
+        return re.sub(r"_(?=\d)", "", "".join(code.split()).translate(_SUB_SUPER)).replace("✝", "'")
+
+    codes = [code for code in re.findall(r"`([^`\n]+)`", text) if len(code) > 2]
+    if not codes:
+        return ""
+    record = bare(" ".join([sh.text, sh.known(lines), *sh.lemmas, *sh.lemmas.values(), *(line["lean"] for line in sh.lines)]))
+    for code in codes:
+        for piece in re.split(r"…|\.\.\.", bare(code).rstrip(".,;:")):
+            step = _QUOTED_STEP_RE.fullmatch(piece)  # `rw [h]`, for one rule of a longer rewrite
+            if piece not in record and not (step and all(rule in record for rule in step[1].split(","))):
+                return (f"It quotes `{code}`, which is nowhere in this part of the proof. Copy code from the line, "
+                        "sign for sign, or write it as a formula.")
+    return ""
+
+
 def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
     """What a sentence gets wrong that a comparison with Lean's own lines shows: the order of a
     composition, which of two variables of one name is meant, an object taken for another."""
@@ -1218,7 +1308,28 @@ def _against_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
     return [p for p in (compose.problem(text, quoted, sh.text + " " + sh.known(lines)),
                         names.other_list(text, quoted + " " + sh.known(lines)),
                         names.wrong_newcomer(text, quoted), names.misread(text, quoted, sh.text),
-                        facts.problem(text, quoted + " " + sh.known(lines), sh.text + " " + sh.known(lines))) if p]
+                        facts.problem(text, quoted + " " + sh.known(lines), sh.text + " " + sh.known(lines)),
+                        facts.average(text, quoted)) if p]
+
+
+def _not_in_the_record(sh: Sheet, lines: list[int], text: str) -> list[str]:
+    """What a sentence has of its own: a formula, or code quoted from Lean, that the proof does not have."""
+    quoted = " ".join(sh.shown[n - 1] for n in lines)
+    return [p for p in (_quote_from_nowhere(sh, lines, text), _other_formula(sh, quoted, text)) if p]
+
+
+# Lean's own way to write a function, in a formula: \text{fun } x \Rightarrow e, or \lambda x. e.
+_LEANS_FUNCTION_RE = re.compile(r"\\(?:text|mathrm|mathsf|operatorname)\{\s*fun(?![A-Za-z])|(?<![A-Za-z\\{])fun(?![A-Za-z])|"
+                                r"\\lambda\s*[A-Za-z]\w*'*\s*(?:\.\s*[^\s$]|\\(?:Rightarrow|mapsto)(?![A-Za-z])|=>)")
+
+
+def _leans_functions(audience: str, text: str) -> list[str]:
+    """For a reader who does not know Lean: a formula with Lean's notation for a function. Of 19 such
+    sentences that were judged, 15 were called imprecise and 4 wrong."""
+    if audience == "lean_learner" or not any(_LEANS_FUNCTION_RE.search(m) for m in _MATH_RE.findall(text)):
+        return []
+    return ["A formula has Lean's notation for a function (`fun x => e`), which this reader does not know. Write the "
+            "function as $x \\mapsto e$; where it is applied to something, as in `(fun x => e) a`, write its value there."]
 
 
 _ALSO = " Also assumed"  # what earlier versions added to a sentence that left a condition out
@@ -1396,7 +1507,7 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
                              f"for {name}{index}, and give the formula exactly as the line has it.")
                 break
     # A fact's name standing where a number belongs: `a' : b' = a` told as "a' = 2".
-    as_facts = set(re.findall(r"`([A-Za-z]\w*'*) : [^`{]*[=<>≤≥≠∈∣][^`{]*`", " ".join(sh.shown)))
+    as_facts = set(re.findall(r"`([A-Za-z]\w*'*) : (?:(?!:=)[^`{])*[=<>≤≥≠∈∣][^`{]*`", " ".join(sh.shown)))  # `x' : ℚ := y` is none
     for name in sorted(n for n in as_facts if n in sh.facts or n.endswith("'")):  # a': Lean's own name
         if not re.search(rf"`(?:[^`:]* )?{re.escape(name)}(?: [^`:]*)? : (?:ℕ|ℤ|ℚ|ℝ|ℂ)`", sh.text) and any(
                 re.search(rf"(?<![A-Za-z0-9_\\'.^{{(]){re.escape(name)}\s*(?:=|<|>|\\(?:le|ge|lt|gt|ne|leq|geq|neq|in)(?![a-z]))", m)
@@ -1621,12 +1732,13 @@ def sentence_problems(sh: Sheet, audience: str, item: dict, many: bool = False) 
         found.append("A formula has \\not twice in a row, which displays a garbled sign and not "
                      "the relation of the line. Write the relation the line has: \\equiv for a "
                      "congruence, \\ne for an inequality.")
-    return found
+    # Last, as it says the least about what is wrong; and not again of a formula with a number of its own.
+    return found + (_not_in_the_record(sh, lines, text) if not invented else []) + _leans_functions(audience, text)
 
 
 def rule_findings(sh: Sheet, audience: str, items: list[dict]) -> list[dict]:
     """Every problem fixed rules find in a whole answer: {"item": number from 1, or 0 for
-    the answer as a whole, "problem"}."""
+    the answer as a whole, "problem"}. The steps that fixed code speaks for need no item."""
     findings = [{"item": i, "problem": p} for i, item in enumerate(items, 1)
                 for p in sentence_problems(sh, audience, item)]
     reached = 0  # the last line any earlier item restated
@@ -1638,11 +1750,12 @@ def rule_findings(sh: Sheet, audience: str, items: list[dict]) -> list[dict]:
                     "was restated. Keep the items in the order of the lines.")})
             reached = max(reached, item["lines"][-1])
     restated = {n for item in items for n in item["lines"]}
-    missed = [n for n in sh.step_lines() if n not in restated]
+    wanted = [n for n in sh.step_lines() if not _said_by_rule(sh, n, audience)]
+    missed = [n for n in wanted if n not in restated]
     if items and missed:
         findings.append({"item": 0, "problem": "No item restates " + "; ".join(
             f"line {n} [step: {sh.lines[n - 1]['lean']}]" for n in missed)})
-    if not items and sh.step_lines():
+    if not items and wanted:
         findings.append({"item": 0, "problem": "The explanation is empty."})
     return sorted(findings, key=lambda f: f["item"] or len(items) + 1)
 
@@ -1763,6 +1876,8 @@ _RANGE_RE = re.compile(r"([A-Za-z]\w*)\s*(?:\\in|\\text\{\s*in\s*\})\s*(?:" + _U
                        + _UPRIGHT + r"\{(?:Finset\.)?range\s+(\w+)\s*\})\s*")
 _CAST_RE = re.compile(r"\\uparrow\s*(?=(\(|[A-Za-z0-9\\]))")
 _ROUNDS_RE = re.compile(r"/|-|\\bmod|\\%|\\frac|\\div|\\sqrt|\\lfloor")
+# A set that a model writes as a formula and not between dollar signs, where its backslashes would show: \{p, q, a \cdot x\}.
+_SET_OUTSIDE_RE = re.compile(r"(\$[^$]*\$|`[^`]*`)|\\\{(?:[^$`{}\\]|\\[A-Za-z,;!]+|\{[^$`{}]*\})*\\\}")
 
 
 def _closing(text: str, start: int, opening: str, closing: str) -> int:
@@ -1815,11 +1930,16 @@ def _ordinary_notation(math: str, casts: bool) -> str:
     return "".join(out) + math[at:]
 
 
+def _sets_in_maths(text: str) -> str:
+    return _SET_OUTSIDE_RE.sub(lambda m: m[0] if m[1] else f"${m[0]}$", text) if text.count("$") % 2 == 0 else text
+
+
 def _fix_latex(text: str, audience: str | None = None, casts: bool = False) -> str:
     """Undo a JSON accident: a model that writes "\\text" or "\\frac" with a single
     backslash has it read as a tab or form feed followed by "ext" or "rac"."""
     for char, letter in (("\t", "t"), ("\b", "b"), ("\f", "f"), ("\r", "r")):
         text = text.replace(char, "\\" + letter)
+    text = _sets_in_maths(text)
     # The same for "\\nu", "\\neq" and friends, which turn into a line break inside maths.
     text = _MATH_RE.sub(lambda m: re.sub(r"\n(?=[a-z])", r"\\n", m.group(0)), text)
     # The opposite accident: one backslash too many ("\\\\text"), a line break to LaTeX.
@@ -1852,7 +1972,7 @@ def _clean(answer: dict, sh: Sheet, audience: str | None = None) -> dict:
         text = _settled(str(item.get("text", "")), sh, lines, audience)
         if text:
             items.append({"lines": lines, "text": text})
-    return {"title": _fix_latex(str(answer.get("title", ""))), "items": items}
+    return {"items": items}  # (it is asked for a title too, and none is taken from it: see `_title`)
 
 
 def _review_request(sh: Sheet, item: dict) -> str:
@@ -1904,11 +2024,22 @@ def careful_doubt(backend, sh: Sheet, item: dict) -> str:
     return _fix_latex(said) or "It does not say the same as its lines."
 
 
-def _exact_item(sh: Sheet, number: int) -> dict:
-    """Line `number` of the Exact reading, standing in for a sentence."""
+def _step_in_words(sh: Sheet, number: int) -> str:
+    """What fixed code says of the step on line `number` in ordinary words, or "" (see `steps`)."""
+    if number not in sh.words:
+        line = sh.lines[number - 1]
+        sh.words[number] = step_sentence(sh.plain(line["text"]), sh.plain(line["lean"]), sh.stated, sh.around, sh.things,
+                                         sh.kinds, sh.over, _names_here(sh, number))
+    return sh.words[number]
+
+
+def _exact_item(sh: Sheet, number: int, audience: str) -> dict:
+    """Line `number` of the Exact reading, standing in for a sentence. A reader who does not know
+    Lean is shown it in words ("said"), wherever fixed code has words for it."""
     line = sh.lines[number - 1]
+    said = "" if audience == "lean_learner" else _step_in_words(sh, number)
     return {"text": line["text"], "lean": line["lean"], "steps": line["steps"],
-            "lines": [number - 1], "exact": True}
+            "lines": [number - 1], "exact": True, **({"said": said} if said else {})}
 
 
 def _states_a_goal(sh: Sheet, number: int) -> bool:
@@ -1916,19 +2047,64 @@ def _states_a_goal(sh: Sheet, number: int) -> bool:
     return not sh.lines[number - 1]["lean"]
 
 
+def _said_by_rule(sh: Sheet, number: int, audience: str) -> bool:
+    """Whether fixed code speaks for line `number`, whatever a model says of it. It does so for what is given and what
+    is to be proved: where a goal is stated and, for a reader who does not know Lean, where a step brings in something
+    new, makes an assumption or splits the proof, if it has words for all of that step. Of 527 judged sentences of the
+    model that told such a step 79 were wrong (15%), of 1,813 others 170 (9%)."""
+    if _states_a_goal(sh, number):
+        return True
+    if audience == "lean_learner" or not states_anew(sh.lines[number - 1]["text"]):
+        return False
+    said = _step_in_words(sh, number)
+    return bool(said) and "`" not in said
+
+
 def _stand_in(sh: Sheet, number: int, audience: str) -> dict:
-    """What the reader is shown for a line that no sentence of the model speaks for. A line that
-    states a goal is put into words by fixed code (see `openings`); any other is shown as it is."""
-    if not _states_a_goal(sh, number):
-        return _exact_item(sh, number)
-    said = openings.sentence(sh.shown[number - 1], audience, sh.stated, sh.around, sh.things, sh.kinds, sh.over)
+    """What the reader is shown for a line that no sentence of the model speaks for. What is given and to be
+    proved is put into words by fixed code (see `openings`, `steps`); any other line is shown as it is."""
+    if not _said_by_rule(sh, number, audience):
+        return _exact_item(sh, number, audience)
+    said = _step_in_words(sh, number) if not _states_a_goal(sh, number) else openings.sentence(
+        sh.shown[number - 1], audience, sh.stated, sh.around, sh.things, sh.kinds, sh.over, _names_here(sh, number))
     return {"text": said, "steps": sh.lines[number - 1]["steps"], "lines": [number - 1], "fixed": True}
 
 
-def _about_steps(sh: Sheet, items: list[dict]) -> list[dict]:
-    """The model's sentences without those that only state a goal: fixed code says that, and a
-    model gets it wrong too often. `items` have their lines numbered from 1."""
-    return [item for item in items if not item["lines"] or not all(_states_a_goal(sh, n) for n in item["lines"])]
+def _about_steps(sh: Sheet, items: list[dict], audience: str) -> list[dict]:
+    """The model's sentences without those that say only what fixed code says anyway (`_said_by_rule`).
+    `items` have their lines numbered from 1."""
+    return [item for item in items if not item["lines"] or not all(_said_by_rule(sh, n, audience) for n in item["lines"])]
+
+
+def _left_to_the_model(sh: Sheet, lines: list[int], audience: str) -> list[list[int]]:
+    """The lines of one sentence, whole if fixed code speaks for no step among them. Otherwise the steps that are left,
+    a list for each run of them: what stands between two runs is said by fixed code, at its own place."""
+    if not any(_said_by_rule(sh, n, audience) for n in lines if not _states_a_goal(sh, n)):
+        return [lines]
+    runs: list[list[int]] = []
+    for n in lines:
+        if not _said_by_rule(sh, n, audience):
+            if runs and runs[-1][-1] == n - 1:
+                runs[-1].append(n)
+            else:
+                runs.append([n])
+    return runs
+
+
+def _title(thm: Theorem, part: Node, consts: dict, sh: Sheet | None = None) -> str:
+    """What stands above a part in the readings, said by fixed code: what the part proves. The titles a model gave were
+    often about something else: the whole theorem, or a word that a name in Lean reminded it of. "": the page has "Proof"."""
+    if part is thm.root:
+        return ""
+    sh = sh or sheet(thm, part, consts)
+    if thm.roles is None:
+        thm.roles = principles.roles(thm)
+    kind, code = part.proves()
+    start = next((i for i, line in enumerate(sh.lines) if line["lean"]), len(sh.lines))
+    arithmetic, elsewhere = meant_in(code, part.traps)
+    return openings.title(kind, sh.plain(code), thm.roles.get(part.id, ""), sh.stated, sh.around, sh.things, sh.kinds, sh.over,
+                          _names_here(sh, 1) if sh.lines else None, line=" ".join(sh.shown[:start]),
+                          meant=(arithmetic, [(sh.plain(relation), sh.plain(of)) for relation, of in elsewhere]))
 
 
 def _spoken_for(sh: Sheet, items: list[dict]) -> set[int]:
@@ -1938,19 +2114,26 @@ def _spoken_for(sh: Sheet, items: list[dict]) -> set[int]:
     return {n for item in items for n in item["lines"] if n >= opening}
 
 
+def _place(sh: Sheet, item: dict) -> tuple[int, bool]:
+    """Where a sentence stands in its part: at its first step. One that touches on a goal and then tells the step comes after
+    what fixed code says of that goal, or "to prove: …" would follow on a claim that has changed already."""
+    steps = [n for n in item["lines"] if sh.lines[n]["lean"]]
+    return (steps or item["lines"] or [len(sh.lines)])[0], not item.get("fixed")
+
+
 def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: dict,
                      should_stop=lambda: False) -> tuple[dict, list[dict]]:
     """Returns (answer, findings) for one sub-proof and one reader.
 
     The answer's items are, in the order of the lines, either a sentence that passed
-    every check ({"text", "steps", "lines"}), or what fixed code says of a goal ({...,
-    "fixed": True}), or a line of the Exact reading shown in place of a sentence that
+    every check ({"text", "steps", "lines"}), or what fixed code says of a goal and of a step
+    that makes a new one ({..., "fixed": True}), or a line of the Exact reading shown in place of a sentence that
     did not pass ({..., "exact": True}). The findings say why, for each of the last."""
     sh = sheet(thm, sub, consts)
     system = system_prompt(audience)
     # The model is still asked to tell the whole part, openings and all: its other sentences were
     # measured so, and refer back to them. Only what it says of the steps is used.
-    said = lambda reply: {**(a := _clean(reply, sh, audience)), "items": _about_steps(sh, a["items"])}
+    said = lambda reply: {**(a := _clean(reply, sh, audience)), "items": _about_steps(sh, a["items"], audience)}
     turns = [{"role": "user", "content": EXPLAIN_TASK.format(id=sub.id, last=len(sh.lines))}]
 
     # An answer the model fails to give (cut off, or not what was asked for) costs only
@@ -1960,7 +2143,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     try:
         answer = said(backend.complete(system, sh.text, turns, ANSWER_SCHEMA))
     except AnswerError as e:
-        answer, unusable = {"title": "", "items": []}, f"The model gave no usable answer for this part ({e})."
+        answer, unusable = {"items": []}, f"The model gave no usable answer for this part ({e})."
     problems = rule_findings(sh, audience, answer["items"]) if not unusable else []
     if problems:
         # One chance to repair, as a whole, what the rule checks caught.
@@ -1991,24 +2174,28 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     # A sentence for more lines than the rules allow (a `rw` with a dozen rules, told in one
     # breath) cannot be put right by writing that one sentence again. It is asked for in
     # pieces instead, each checked like any other sentence, so that only the pieces that
-    # fail are shown as exact lines and not the whole dozen.
+    # fail are shown as exact lines and not the whole dozen. A sentence that also tells a step which
+    # fixed code speaks for is asked for again without that step.
     pieces: list[dict] = []
     for item in answer["items"]:
-        lines = item["lines"]
-        if len(lines) > MAX_LINES_PER_ITEM:
-            pieces += [dict(item, lines=lines[i:i + LINES_PER_PIECE], whole=len(lines))
-                       for i in range(0, len(lines), LINES_PER_PIECE)]
-        else:
+        runs = _left_to_the_model(sh, item["lines"], audience)
+        if runs == [item["lines"]] and len(item["lines"]) <= MAX_LINES_PER_ITEM:
             pieces.append(item)
+            continue
+        why = (f"It restated {len(item['lines'])} lines at once. " if runs == [item["lines"]] else
+               "It also restated a step that is told elsewhere on the page. ") + (
+            "Write one or two sentences for these lines only, so that each step is said clearly.")
+        for run in runs:
+            size = LINES_PER_PIECE if len(run) > MAX_LINES_PER_ITEM else len(run)
+            pieces += [dict(item, lines=run[i:i + size], why=why) for i in range(0, len(run), size)]
 
-    kept: list[tuple[int, dict]] = []  # (first line, item), sentences and exact lines alike
+    kept: list[dict] = []  # sentences and exact lines alike
     failed: list[tuple[int, str, str]] = []  # (line, problem, source) of each replacement
     for item in pieces:
         if should_stop():
             raise Cancelled("stopped")
-        if item.get("whole"):
-            problem, source = (f"It restated {item['whole']} lines at once. Write one or two sentences "
-                               "for these lines only, so that each step is said clearly."), "rule"
+        if item.get("why"):
+            problem, source = item["why"], "rule"
         else:
             problem, source = check(item)
         if problem and item["lines"]:
@@ -2026,8 +2213,7 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
                 item, problem = again, ""
         if not problem:
             steps = list(dict.fromkeys(s for n in item["lines"] for s in sh.lines[n - 1]["steps"]))
-            kept.append((item["lines"][0], {"text": item["text"], "steps": steps,
-                                           "lines": [n - 1 for n in item["lines"]]}))
+            kept.append({"text": item["text"], "steps": steps, "lines": [n - 1 for n in item["lines"]]})
         else:
             # Fail closed: show what Lean's goals say instead of a sentence in doubt.
             failed += [(n, problem, source) for n in item["lines"]]
@@ -2035,19 +2221,16 @@ def explain_subproof(backend, thm: Theorem, sub: Node, audience: str, consts: di
     # Every line reaches the reader, in a sentence or as it stands. That includes the
     # lines that state a goal: a part whose opening goal is missing uses facts the reader
     # was never given.
-    covered = _spoken_for(sh, [item for _, item in kept])
-    for n in range(1, len(sh.lines) + 1):
-        if n - 1 not in covered:
-            kept.append((n, _stand_in(sh, n, audience)))
-    kept.sort(key=lambda pair: (pair[0], not pair[1].get("fixed")))
-    items = [item for _, item in kept]
+    covered = _spoken_for(sh, kept)
+    items = sorted(kept + [_stand_in(sh, n, audience) for n in range(1, len(sh.lines) + 1) if n - 1 not in covered],
+                   key=lambda item: _place(sh, item))
     findings = []
     for position, item in enumerate(items, 1):
         if item.get("exact"):
             why = next(((p, s) for n, p, s in failed if n == item["lines"][0] + 1), None)
             why = why or (unusable or "The model left this line out.", "rule")
             findings.append({"item": position, "problem": why[0], "source": why[1]})
-    return {"title": answer["title"], "items": items}, findings
+    return {"title": _title(thm, sub, consts, sh), "items": items}, findings
 
 
 class Cancelled(ExplainError, Stopped):
@@ -2068,8 +2251,8 @@ def parts_of(thm: Theorem) -> list[str]:
 
 def _overview_hash(key: str, thm: Theorem, consts: dict) -> str:
     parts = [key, OVERVIEW_VERSION, OVERVIEW_BASE, OVERVIEW_FORMAT, OVERVIEW_TASK, REVIEW_SYSTEM, REVIEW_TASK,
-             *READERS.values(), sheet(thm, thm.root, consts).text]
-    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+             *READERS.values()]
+    return _digest(parts, thm, [thm.root], consts)
 
 
 def _forget_overview(over: dict, audience: str) -> None:
@@ -2266,7 +2449,7 @@ def explain_theorem(backend, thm: Theorem, consts: dict, report=print_report,
             entry["findings"] = [f for f in entry["findings"] if (f.get("subproof"), f.get("audience")) != (sub_id, audience)]
         _no_longer_anew(entry, sub_id, audience)
         part[audience] = answer["items"]
-        part["title"] = part.get("title") or answer["title"]
+        part["title"] = answer["title"]
         entry["findings"] += [dict(f, subproof=sub_id, audience=audience) for f in found]
         checkpoint()
         report({"type": "part", "theorem": thm.id, "subproof": sub_id, "audience": audience,
@@ -2283,9 +2466,18 @@ def _key(backend) -> str:
 def _hash(key: str, thm: Theorem, consts: dict) -> str:
     """Changes whenever the proof, the model (`key`) or the prompts change."""
     parts = [key, PROMPT_VERSION, BASE, FORMAT, EXPLAIN_TASK, REPAIR_TASK, REWRITE_TASK, REWRITE_FORMAT,
-             REVIEW_SYSTEM, REVIEW_TASK, *READERS.values(),
-             *(sheet(thm, sub, consts).text for sub in thm.subproofs())]
-    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+             REVIEW_SYSTEM, REVIEW_TASK, *READERS.values()]
+    return _digest(parts, thm, thm.subproofs(), consts)
+
+
+def _digest(parts: list[str], thm: Theorem, subs: list[Node], consts: dict) -> str:
+    """One number for these instructions and what the model is shown of these parts of a proof, which
+    stay as they are for as long as the file is open."""
+    told = "\n".join(parts)
+    if (told, len(subs)) not in thm.brought:
+        text = "\n".join([told, *(sheet(thm, sub, consts).text for sub in subs)])
+        thm.brought[told, len(subs)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return thm.brought[told, len(subs)]
 
 
 def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
@@ -2294,7 +2486,7 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     right from the lines (`_function_powers`), and a line that no saved sentence covers
     is shown as it stands (earlier versions showed only the lines about steps). A sentence
     that a comparison with Lean's lines now shows to be wrong gives way to those lines, and
-    what a model said of a goal alone gives way to what fixed code says of it.
+    what a model said of a goal, or of a step that makes a new one, gives way to what fixed code says of it.
     Doing it again changes nothing."""
     over = entry.get("overview")
     if over is not None and (not wants_overview(thm)
@@ -2310,31 +2502,64 @@ def brought_up_to_date(entry: dict, thm: Theorem, consts: dict) -> dict:
     elif over is not None:
         for audience in set(over.get("by") or {}) - set(_overviews_by_others(entry, thm, consts)):
             _forget_overview(over, audience)
+        for item in (item for audience in AUDIENCES if isinstance(over.get(audience), list) for item in over[audience]):
+            item["text"] = _sets_in_maths(item["text"])
     for sub in thm.subproofs():
         saved = entry["subproofs"].get(sub.id)
         if not saved:
             continue
-        sh = sheet(thm, sub, consts)
+        sh = None
         for audience in AUDIENCES:
             items = saved.get(audience)
             if not isinstance(items, list):
                 continue
+            # The page is made anew after every part that is written, and all the others are as they were.
+            others, found = _findings_of(entry, sub.id, audience)
+            before = json.dumps([items, found])
+            was, became = thm.brought.get((sub.id, audience), ("", ""))
+            if was == before:
+                saved[audience], found = json.loads(became)
+                entry["findings"] = others + found
+                continue
+            sh = sh or sheet(thm, sub, consts)
             refused = {}  # line, from 0: what a rule of today has against the sentence for it
             passed = []
             for item in items:
                 lines = [n + 1 for n in item["lines"]]
-                if item.get("fixed") or lines and all(_states_a_goal(sh, n) for n in lines):
+                if item.get("fixed") or lines and all(_said_by_rule(sh, n, audience) for n in lines):
                     continue  # said anew by `_give_way`
-                if not item.get("exact"):
+                if _left_to_the_model(sh, lines, audience) != [lines]:
+                    refused.update({n: "The model's sentence for this step also told another one, which is now said by "
+                                       "fixed rules." for n in item["lines"]})
+                    continue
+                if item.get("exact") and lines:  # what it says in words is made anew, like all that fixed code says
+                    item.pop("said", None)
+                    item.update(_exact_item(sh, lines[0], audience))
+                elif not item.get("exact"):
                     text = _settled(item["text"].split(_ALSO)[0], sh, lines, audience)
-                    wrong = _against_the_record(sh, lines, text)
+                    wrong = (_against_the_record(sh, lines, text) + _not_in_the_record(sh, lines, text)
+                             + _leans_functions(audience, text))
                     item["text"] = text
                     if wrong and lines:
                         refused.update({n: " ".join(wrong) for n in item["lines"]})
                         continue
                 passed.append(item)
             _give_way(entry, sub.id, audience, sh, passed, refused, "rule")
+            others, found = _findings_of(entry, sub.id, audience)
+            entry["findings"] = others + found
+            thm.brought[sub.id, audience] = before, json.dumps([saved[audience], found])
+        if sub.id not in thm.titles:
+            thm.titles[sub.id] = _title(thm, sub, consts, sh)
+        saved["title"] = thm.titles[sub.id]
     return entry
+
+
+def _findings_of(entry: dict, sub_id: str, audience: str) -> tuple[list[dict], list[dict]]:
+    """The findings about all else, and those about one reading of one part."""
+    split = ([], [])
+    for finding in entry["findings"]:
+        split[(finding.get("subproof"), finding.get("audience")) == (sub_id, audience)].append(finding)
+    return split
 
 
 def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[dict],
@@ -2349,9 +2574,8 @@ def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[d
     if not missing and len(passed) == len(was):
         return
     now = passed + [_stand_in(sh, n + 1, audience) for n in missing]
-    placed = sorted([(item["lines"][0] if item["lines"] else len(sh.lines), not item.get("fixed"), item) for item in now],
-                    key=lambda entry_: entry_[:2])
-    moved = {id(item): position for position, (_, _, item) in enumerate(placed, 1)}
+    placed = sorted(now, key=lambda item: _place(sh, item))
+    moved = {id(item): position for position, item in enumerate(placed, 1)}
     kept = []
     for finding in entry["findings"]:
         if finding.get("subproof") == sub_id and finding.get("audience") == audience and 1 <= finding["item"] <= len(was):
@@ -2362,9 +2586,9 @@ def _give_way(entry: dict, sub_id: str, audience: str, sh: Sheet, passed: list[d
     entry["findings"] = kept + [
         {"item": position, "problem": refused[item["lines"][0]], "source": source,
          "subproof": sub_id, "audience": audience}
-        for position, (_, _, item) in enumerate(placed, 1)
+        for position, item in enumerate(placed, 1)
         if item.get("exact") and item["lines"][0] in refused and item["lines"][0] in missing]
-    entry["subproofs"][sub_id][audience] = [item for _, _, item in placed]
+    entry["subproofs"][sub_id][audience] = placed
 
 
 def careful_left(entry: dict | None, audience: str) -> int:

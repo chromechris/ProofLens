@@ -106,7 +106,8 @@ def test_opening_a_file_explains_every_proof(controller):
     assert job["done"] == job["total"] == 6  # the parts of the five proofs, for the one reader in view
     assert job["proofs"] == {"all": 5, "wanted": 5, "allSeconds": 0}
     page = safely.read_bytes(controller.page).decode("utf-8")
-    assert "A fake title" in page and "/vendor/katex/katex.min.js" in page
+    assert "It remains to check this." in page and "/vendor/katex/katex.min.js" in page
+    assert "A fake title" not in page  # fixed code writes the titles
     assert '"pending": false' in page
     assert controller.settings.data["recent"] == [str(SAMPLE)]
 
@@ -116,7 +117,7 @@ def test_second_open_reuses_saved_explanations_without_the_model(controller):
     controller.model = FakeModel(fail=True)  # as if Ollama were not running
     job = run(controller)
     assert job["state"] == "done" and controller.model.calls == 0
-    assert "A fake title" in safely.read_bytes(controller.page).decode("utf-8")
+    assert "It remains to check this." in safely.read_bytes(controller.page).decode("utf-8")
 
 
 def test_model_failure_still_shows_what_lean_produced(controller):
@@ -131,16 +132,16 @@ def test_proof_the_model_cannot_finish_is_shown_in_exact_lines(controller):
     controller.model = FakeModel(cut_off="and_swap")
     job = run(controller)
     assert job["state"] == "done" and job["done"] == 6
-    # The 4 steps of and_swap, each shown exactly; its goal is said by fixed code as ever, and
-    # the other proofs are untouched.
-    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 4, "skipped": 0, "unproved": 0}
+    # Two of the 4 steps of and_swap, each shown exactly; its goal, what it assumes and how it splits are
+    # said by fixed code as ever, and the other proofs are untouched.
+    assert job["summary"] == {"proofs": 5, "explained": 5, "flagged": 2, "skipped": 0, "unproved": 0}
     data = json.loads(re.search(
         r'<script id="data" type="application/json">(.*?)</script>',
         safely.read_bytes(controller.page).decode("utf-8"), re.S).group(1))
     assert data["failed"] == {}
     swap = data["explanations"]["t1"]
     goal, *steps = swap["subproofs"]["t1"]["mathematician"]
-    assert goal["fixed"] and len(steps) == 4 and all(it["exact"] for it in steps)
+    assert goal["fixed"] and [bool(it.get("exact")) for it in steps] == [False, False, True, True] and steps[0]["fixed"] and steps[1]["fixed"]
     assert "no usable answer" in swap["findings"][0]["problem"]
     assert not any(e["findings"] for tid, e in data["explanations"].items() if tid != "t1")
 
@@ -270,7 +271,8 @@ def test_only_the_reading_in_view_is_written_and_another_when_it_is_looked_at(co
     controller.update_settings({"readers": "all"})
     wait(controller)
     assert all(v == sorted(READERS) for v in readers_written(controller).values())
-    assert controller.model.calls == 3 * first
+    # For a learner of Lean the model also tells the steps that fixed code says to the others: more to check.
+    assert controller.model.calls > 3 * first
 
 
 def test_a_stopped_job_keeps_every_part_and_goes_on_from_there(controller):

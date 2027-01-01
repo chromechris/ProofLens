@@ -81,7 +81,7 @@ def test_the_file_asks_for_a_heading_of_every_proof_in_it(doc):
     wanted = written_out()
     asked = {name for told in wanted.values() for name in told}
     there = {t.name.removeprefix("Principles.") for t in doc.theorems if t.root is not None}
-    assert there <= asked and len(SECTIONS) == 13 and sum(len(told) for told in wanted.values()) > 150
+    assert there <= asked and len(SECTIONS) == 14 and sum(len(told) for told in wanted.values()) > 150
     # Where Lean's record does not settle the principle, there is no heading at all, or only for a part.
     assert {name for name, told in wanted["Where nothing is said"].items() if not told}
 
@@ -108,6 +108,13 @@ def test_a_mathematician_reads_ordinary_notation_and_a_learner_of_lean_its_own(d
     assert details(automatic, "mathematician") == ["found by an automatic tactic; no intermediate steps are recorded"]
 
 
+def test_an_induction_built_into_a_theorem_is_told_as_one(doc):
+    # Its hypotheses are about one kind of claim: they are no base case and step of the claim that the reader sees.
+    (first, *parts_of_it) = [h for _, _, headings in parts(proof(doc, "induction_built_into_a_theorem")) for h in headings]
+    assert first["about"].startswith("The theorem used here has an induction built into it") and first["text"]["mathematician"]["detail"] == ""
+    assert [h["text"]["exact"]["name"].split(" · ")[0] for h in parts_of_it] == ["Part 1 of 2", "Part 2 of 2"]
+
+
 def test_words_inside_quoted_words_have_quotation_marks_of_their_own():
     goals = [goal("g", "False", ("a", "ℕ", False), ("b", "ℕ", False))]
     say = principles._sayer(goals, "mathematician")
@@ -116,6 +123,20 @@ def test_words_inside_quoted_words_have_quotation_marks_of_their_own():
     # What is not known in ordinary notation, or too long for a heading, is left out there.
     assert say("a✝ = b") is None and say("a = b ∧ " * 30 + "a = b") is None
     assert principles._sayer(goals, "exact")("a✝ = b") == "`a✝ = b`"
+
+
+def test_a_heading_says_where_an_equation_holds_and_how_its_arithmetic_goes():
+    """`↑a = 0` in the field K, which Lean prints without a word on K: "Case 1 of 2: $a = 0$" would be another case."""
+    known = goal("g", "False", ("a", "ℕ", False), ("b", "ℕ", False), ("K", "Type", False), ("h", "↑a = 0", True))
+    known["hyps"][-1]["traps"] = ["hidden\t↑a = 0\tK"]
+    traps = {"↑a = 0": {"hidden\t↑a = 0\tK"}, "¬↑a = 0": {"hidden\t↑a = 0\tK"}, "b < a - 1": {"natSub"}, "b = a - 1": {"natSub"}}
+    say = principles._sayer([known], "mathematician", traps)
+    assert say("↑a = 0") == "$a = 0$ in $K$" and say("¬↑a = 0") == r"$a \ne 0$ in $K$" and say("a = b") == "$a = b$"
+    assert say("↑a = 0 ∨ a = b") is None  # it holds of a part only, and nothing on record says of the rest what it is about
+    assert say("b < a - 1") == "$b < a - 1$ (subtraction of natural numbers stops at 0)"
+    assert principles._sayer([known], "lean_learner", traps)("↑a = 0") == "`↑a = 0`"  # this reader has Lean's own text
+    assert principles._noted_once(f"Case 1 of 2: {say('b < a - 1')}", f"{say('b < a - 1')}, or {say('b = a - 1')}") == [
+        "Case 1 of 2: $b < a - 1$ (subtraction of natural numbers stops at 0)", "$b < a - 1$, or $b = a - 1$"]
 
 
 def test_the_headings_stand_beside_the_reading_and_change_nothing_in_it(doc):
@@ -141,7 +162,8 @@ def test_nothing_is_said_of_a_proof_that_lean_did_not_accept_or_that_was_read_be
     assert unfinished.status == "incomplete" and principles.reading(unfinished) is None
     assert not any(headings for _, _, headings in parts(unfinished))
     # A trace of an older version of ProofLens holds nothing to tell the principles by.
-    for trace in sorted(FIXTURES.glob("*.trace.json")):
+    of_today = {"Patterns", "Names"}
+    for trace in (t for t in sorted(FIXTURES.glob("*.trace.json")) if t.name.partition(".")[0] not in of_today):
         source = next(p for p in (FIXTURES / trace.name.replace(".trace.json", ".lean"),
                                   FIXTURES.parent.parent / "examples" / trace.name.replace(".trace.json", ".lean")) if p.exists())
         old = build_document(json.loads(trace.read_text(encoding="utf-8")), source.read_text(encoding="utf-8"))
@@ -243,6 +265,6 @@ def test_the_documents_have_the_headings_above_the_steps(doc):
 
 
 def test_a_document_without_headings_does_not_speak_of_them():
-    trace = json.loads((FIXTURES / "Patterns.trace.json").read_text(encoding="utf-8"))
-    old = build_document(trace, (FIXTURES / "Patterns.lean").read_text(encoding="utf-8"))
+    trace = json.loads((FIXTURES / "Kinds.trace.json").read_text(encoding="utf-8"))
+    old = build_document(trace, (FIXTURES / "Kinds.lean").read_text(encoding="utf-8"))
     assert "The headings" not in export.collect(old, None, "exact")["made"]

@@ -177,13 +177,13 @@ def test_writer_writes_and_checker_checks():
     doc = build_document(trace, (ROOT / "examples/Basics.lean").read_text(encoding="utf-8"))
     thm = doc.theorems[1]  # and_swap
     writer, checker = Scripted("writer"), Scripted("checker")
-    answer, findings = explain_subproof(WithChecker(writer, checker), thm, thm.root, "mathematician", doc.consts)
+    answer, findings = explain_subproof(WithChecker(writer, checker), thm, thm.root, "lean_learner", doc.consts)
     assert findings == [] and [it.get("fixed", False) for it in answer["items"]] == [True, False, False, False]
     assert (writer.writes, writer.checks) == (1, 0)  # the writer is never asked to check
     assert (checker.writes, checker.checks) == (0, 3)  # one check per sentence, by the checker
     # Without a checker one model does both.
     alone = Scripted("alone")
-    explain_subproof(alone, thm, thm.root, "mathematician", doc.consts)
+    explain_subproof(alone, thm, thm.root, "lean_learner", doc.consts)
     assert (alone.writes, alone.checks) == (1, 3)
 
 
@@ -379,6 +379,26 @@ def test_the_command_line_takes_a_limit_for_all_that_a_run_pays_for(monkeypatch,
     assert run("--backend", "claude") == 1
     with pytest.raises(SystemExit):
         run("--spending-limit", "-3")
+
+
+def test_a_name_that_fits_no_theorem_is_an_error_and_not_an_empty_run(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace as Some
+
+    from prooflens import __main__ as cli
+
+    seen = []
+    doc = Some(theorems=[Some(name=n, id=f"t{i}") for i, n in enumerate(("Imo.descent", "Imo.main", "Other.main", "main_two"))])
+    monkeypatch.setattr(cli, "_load_doc", lambda file: doc)
+    monkeypatch.setattr(cli, "explain_document", lambda doc, out, backend, only=None, **k: seen.append(only))
+    run = lambda *args: cli.main(["explain", str(tmp_path / "x.lean"), *args])
+
+    assert run() == 0 and run("--only", "Imo.main") == 0 and run("--only", "t3") == 0
+    assert run("--only", "descent") == 0  # the end of one name, and of no other
+    assert seen == [None, "Imo.main", "t3", "Imo.descent"]
+    capsys.readouterr()
+    assert run("--only", "main") == 1 and "several theorems of this file are called main: Imo.main, Other.main" in capsys.readouterr().err
+    assert run("--only", "main_too") == 1 and "no theorem called main_too. Did you mean main_two" in capsys.readouterr().err
+    assert run("--only", "xyzzy") == 1 and "no theorem called xyzzy.\n" in capsys.readouterr().err and len(seen) == 4
 
 
 def test_ollama_on_this_computer_is_not_asked_through_a_proxy(monkeypatch):
